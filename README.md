@@ -10,6 +10,19 @@ TgtoDrive（TTD）插件合集，作者 β（增量同步为原作者 shared 收
 | [STRM 增量同步触发](strm-incremental-sync/) | v1.2.0 | 一键触发本体「手动增量同步」全部已保存组（115/123/光鸭），任务冲突自动等待重试，可配 mdc webhook |
 | [APTV 电视直播](tgto-aptv/) | v1.2.1 | 插件虚拟库电视直播，32 分组 2041 频道，本地频道索引支持搜索与订阅更新 |
 
+## 插件市场订阅（单个订阅，不要合集）
+
+TgtoDrive → 实用工具 → 我的插件 → 插件市场 → 来源设置：仓库填 `xcgtb/TgtoDrive-Plugins`，分支填 `main`，目录路径填对应插件那一行（不要填完整链接）：
+
+| 插件 | 目录路径 | raw 链接 |
+|---|---|---|
+| 追更订阅 | `ttd-chase-desk/plugins.json` | https://raw.githubusercontent.com/xcgtb/TgtoDrive-Plugins/main/ttd-chase-desk/plugins.json |
+| 随机选片转盘 | `ttd-wheel/plugins.json` | https://raw.githubusercontent.com/xcgtb/TgtoDrive-Plugins/main/ttd-wheel/plugins.json |
+| 完整性守门分享 | `ttd-share-gate/plugins.json` | https://raw.githubusercontent.com/xcgtb/TgtoDrive-Plugins/main/ttd-share-gate/plugins.json |
+| STRM 增量同步 | `strm-incremental-sync/plugins.json` | https://raw.githubusercontent.com/xcgtb/TgtoDrive-Plugins/main/strm-incremental-sync/plugins.json |
+
+电视直播是插件虚拟库，不走插件市场订阅，订阅方式见下面「安装方法（电视直播）」。
+
 ## 安装方法（工具箱插件：追更/转盘/守门/增量）
 
 1. 把对应目录的 `plugin.py` + `plugin.json` 打成 zip（或用发布 zip 包）
@@ -22,7 +35,7 @@ TgtoDrive（TTD）插件合集，作者 β（增量同步为原作者 shared 收
 影视发现 → 插件虚拟库，添加订阅地址：
 
 ```text
-https://raw.githubusercontent.com/xcgtb/tgto-aptv/main/tgto-aptv/subscription.json
+https://raw.githubusercontent.com/xcgtb/TgtoDrive-Plugins/main/tgto-aptv/subscription.json
 ```
 
 读取目录后选择目标 Emby 反代，勾选「APTV 电视直播」保存。细节见 [tgto-aptv/README.md](tgto-aptv/README.md)。
