@@ -62,7 +62,7 @@ const manifest={schema:1,...descriptor,author:{name:'xcgtb'},minAppVersion:'1.0.
   integrity:{files:{'main.js':'sha256-'+createHash('sha256').update(js).digest('base64')}}};
 const pkg=JSON.stringify({manifest,files:{'main.js':js}});
 assert(Buffer.byteLength(pkg)<2000000);
-const directory={name:'TGTO 电视直播',plugins:[{...descriptor,manifest:'https://raw.githubusercontent.com/xcgtb/TgtoDrive-Plugins/main/tgto-aptv/'+path}]};
+const directory={name:'TGTO 电视直播',plugins:[{...descriptor,manifest:'https://raw.githubusercontent.com/xcgtb/tgto-aptv/main/tgto-aptv/'+path}]};
 mkdirSync(fileURLToPath(new URL('packages/',base)),{recursive:true});
 writeFileSync(new URL(path,base),pkg+'\n');
 writeFileSync(new URL('subscription.json',base),JSON.stringify(directory,null,2)+'\n');

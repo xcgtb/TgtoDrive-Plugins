@@ -7,10 +7,10 @@
 在「影视发现 → 插件虚拟库」添加下面的订阅地址，读取目录后选择目标 Emby 反代，勾选「APTV 电视直播」并保存。
 
 ```text
-https://raw.githubusercontent.com/xcgtb/TgtoDrive-Plugins/main/tgto-aptv/subscription.json
+https://raw.githubusercontent.com/xcgtb/tgto-aptv/main/tgto-aptv/subscription.json
 ```
 
-也可以直接填写[单个插件地址](https://raw.githubusercontent.com/xcgtb/TgtoDrive-Plugins/main/tgto-aptv/packages/aptv.idjplugin)。两个地址任选其一。此前使用本地上传版的用户，切换时请只保留一个来源，避免出现重复入口。
+也可以直接填写[单个插件地址](https://raw.githubusercontent.com/xcgtb/tgto-aptv/main/tgto-aptv/packages/aptv.idjplugin)。两个地址任选其一。此前使用本地上传版的用户，切换时请只保留一个来源，避免出现重复入口。
 
 ## 更新方式
 

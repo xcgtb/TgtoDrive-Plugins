@@ -8,7 +8,7 @@
       "type": "video",
       "adult": false,
       "description": "32 个分组，2041 个频道。使用本地频道表，支持搜索。",
-      "manifest": "https://raw.githubusercontent.com/xcgtb/TgtoDrive-Plugins/main/tgto-aptv/packages/aptv.idjplugin"
+      "manifest": "https://raw.githubusercontent.com/xcgtb/tgto-aptv/main/tgto-aptv/packages/aptv.idjplugin"
     }
   ]
 }

@@ -22,7 +22,7 @@ TgtoDrive（TTD）插件合集，作者 β（增量同步为原作者 shared 收
 影视发现 → 插件虚拟库，添加订阅地址：
 
 ```text
-https://raw.githubusercontent.com/xcgtb/TgtoDrive-Plugins/main/tgto-aptv/subscription.json
+https://raw.githubusercontent.com/xcgtb/tgto-aptv/main/tgto-aptv/subscription.json
 ```
 
 读取目录后选择目标 Emby 反代，勾选「APTV 电视直播」保存。细节见 [tgto-aptv/README.md](tgto-aptv/README.md)。
