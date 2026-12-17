@@ -10,7 +10,7 @@
       "category": "实用工具",
       "homepage": "https://github.com/xcgtb/TgtoDrive-Plugins",
       "download_url": "https://github.com/xcgtb/TgtoDrive-Plugins/releases/download/ttd-share-gate-v0.2.6/ttd-share-gate-0.2.6.zip",
-      "sha256": "7e4720f96b10515defc7336f59fd5c8acfc97d30bdd13e8f77ea7cc7414ff36f",
+      "sha256": "52f23222a12d4da99585bea0180aac2f5ec12bb19c53f3fd2f93a15ea85d4c70",
       "size": 13512,
       "python_requires": ">=3.10",
       "requirements": [],

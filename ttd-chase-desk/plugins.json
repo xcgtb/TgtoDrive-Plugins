@@ -10,7 +10,7 @@
       "category": "实用工具",
       "homepage": "https://github.com/xcgtb/TgtoDrive-Plugins",
       "download_url": "https://github.com/xcgtb/TgtoDrive-Plugins/releases/download/ttd-chase-desk-v1.5.0/ttd-chase-desk-1.5.0.zip",
-      "sha256": "d951fc8a4d7e4f19401cb94d76109c4c24340ed6859ab94336b6d901f3f9c442",
+      "sha256": "6ddf8384898d6bba30f4e55eb10358e0ff7e5b5b2a24f4ba0d52c93d0ea90578",
       "size": 6979,
       "python_requires": ">=3.10",
       "requirements": [],
