@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "id": "ttd-chase-desk",
+  "name": "追更订阅 · 安装侧栏",
+  "version": "1.5.0",
+  "entry": "plugin.py",
+  "timeout": 300,
+  "description": "追更订阅：1先选安装侧栏入口运行一次，重启容器一次，刷新后影视发现出现追更订阅；2切换追更检查转存，填OpenAPI令牌并保存设置；3定时执行设每5分钟（心跳），每部剧按自己设的检查间隔查。网盘可多选（115/光鸭/123同时追），每网盘一条规则分别转存、集数分别去重。识别S01全/更新至X集/1-X集/第X集等写法，集数最新优先，同集数优先已解锁/0分，积分上限每部剧每网盘单独算。",
+  "inputs": [
+    {
+      "name": "action",
+      "label": "运行动作",
+      "type": "select",
+      "default": "install",
+      "options": [
+        {
+          "label": "安装侧栏入口",
+          "value": "install"
+        },
+        {
+          "label": "追更检查转存",
+          "value": "fix"
+        }
+      ]
+    },
+    {
+      "name": "token",
+      "label": "OpenAPI令牌（追更必填）",
+      "type": "password",
+      "help": "系统工具-实用工具-OpenAPI创建，保存在本机settings.json"
+    }
+  ],
+  "ui": {
+    "layout": "stack",
+    "components": [
+      {
+        "type": "alert",
+        "text": "追更订阅：1先选安装侧栏入口运行一次，重启容器一次，刷新后影视发现出现追更订阅；2切换追更检查转存，填OpenAPI令牌并保存设置；3定时执行设每5分钟（心跳），每部剧按自己设的检查间隔查。网盘可多选（115/光鸭/123同时追），每网盘一条规则分别转存、集数分别去重。识别S01全/更新至X集/1-X集/第X集等写法，集数最新优先，同集数优先已解锁/0分，积分上限每部剧每网盘单独算。",
+        "style": {
+          "tone": "warning"
+        }
+      }
+    ]
+  },
+  "author": "β"
+}

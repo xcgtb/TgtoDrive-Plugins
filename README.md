@@ -1,28 +1,33 @@
-# TGTO 电视直播
+# TgtoDrive 插件合集
 
-供 TgtoDrive「插件虚拟库」使用的 APTV 频道插件。插件在本地查找频道和播放地址，支持分组、分页及搜索。播放器仍需连接频道源站。
+TgtoDrive（TTD）插件合集，作者 β（增量同步为原作者 shared 收录，电视直播原仓库 xcgtb/tgto-aptv 迁移）。
 
-## 接入
+| 插件 | 版本 | 干什么的 |
+|---|---|---|
+| [追更订阅](ttd-chase-desk/) | v1.5.0 | 影视发现里追剧，有新集自动转存；115/光鸭/123 可多选同追一部，集数最新优先、不重复解锁 |
+| [随机选片转盘](ttd-wheel/) | v0.5.2 | 不知道看啥？最近入库 50 部抽 8 部海报上转盘，开转停哪部看哪部；只读不转存、无需令牌 |
+| [完整性守门分享](ttd-share-gate/) | v0.2.6 | 只做 115：监控目录电影直接放行、剧集等 TMDB 完结+集齐才生成免转存分享 strm 并删源进回收站；空壳和本地普通 strm 自动清理 |
+| [STRM 增量同步触发](strm-incremental-sync/) | v1.2.0 | 一键触发本体「手动增量同步」全部已保存组（115/123/光鸭），任务冲突自动等待重试，可配 mdc webhook |
+| [APTV 电视直播](tgto-aptv/) | v1.2.1 | 插件虚拟库电视直播，32 分组 2041 频道，本地频道索引支持搜索与订阅更新 |
 
-在「影视发现 → 插件虚拟库」添加下面的订阅地址，读取目录后选择目标 Emby 反代，勾选「APTV 电视直播」并保存。
+## 安装方法（工具箱插件：追更/转盘/守门/增量）
+
+1. 把对应目录的 `plugin.py` + `plugin.json` 打成 zip（或用发布 zip 包）
+2. TgtoDrive → 实用工具 → 我的插件 → 导入 zip，勾信任代码确认
+3. 按各插件目录里的 README 分步教程配置（令牌、定时等）
+4. 追更、转盘装侧边栏入口后需重启 TgtoDrive 容器一次；本体升级后入口消失，重新运行安装+重启
+
+## 安装方法（电视直播，插件虚拟库）
+
+影视发现 → 插件虚拟库，添加订阅地址：
 
 ```text
-https://raw.githubusercontent.com/xcgtb/tgto-aptv/main/subscription.json
+https://raw.githubusercontent.com/xcgtb/TgtoDrive-Plugins/main/tgto-aptv/subscription.json
 ```
 
-也可以直接填写[单个插件地址](https://raw.githubusercontent.com/xcgtb/tgto-aptv/main/packages/aptv.idjplugin)。两个地址任选其一。此前使用本地上传版的用户，切换时请只保留一个来源，避免出现重复入口。
+读取目录后选择目标 Emby 反代，勾选「APTV 电视直播」保存。细节见 [tgto-aptv/README.md](tgto-aptv/README.md)。
 
-## 更新方式
+## 注意
 
-TGTO 可以按设置的周期检查 GitHub 版本。频道表随安装包发布，源站变更不会实时反映到已安装的版本。仓库仅提供频道索引和插件代码，不存储视频。频道的可用性、访问范围和播放速度取决于源站、服务器和客户端。请在有权访问的范围内使用。
-
-## 本地构建
-
-使用 Node.js 20 或更新版本。准备相同格式的 APTV M3U 文件并指定新版本号。构建程序会校验频道 ID 和地址结构，生成订阅目录、插件包及入口脚本的 SHA-256 校验值。请勿提交私人订阅或含个人凭据的地址。
-
-```sh
-node build.mjs playlist.m3u 1.2.2
-node check.mjs
-```
-
-发布时一并更新 `subscription.json` 和 `packages/aptv.idjplugin`。使用自己的仓库时，还需相应修改构建脚本中的目录地址和作者。
+- 令牌只填在自己机器的插件设置里（明文存本机 settings.json，界面遮蔽），不要把填了令牌的设置分享出去
+- 各插件详细规则、设置默认值以各自 README 为准

@@ -1,0 +1,108 @@
+{
+ "author": "β",
+ "description": "两个目录别搞混：本体自建分享侧选任意空目录当中转（不是真目录、勿放文件、关定时扫描，插件自动读自动清空）；插件侧监控目录才是真目录（往里放电影/剧集），填ID或路径。路径格式：从115根目录开始逐层用/分隔，如 影视媒体库/剧集/日韩剧集，不要带开头/、不要带115网盘前缀、目录名与115里完全一致。检查完整性开（默认）：电影直接放行、剧集等TMDB完结且集数齐才放行；关掉则有视频直接放行。放行自动移入本体中转空目录生成免转存分享strm（本体删源进回收站）；未完结/缺集留在监控目录。清理：无视频空文件夹/纯附属10分钟无变化删进115回收站，已放行联动删本地普通strm+字幕+附属（分享strm不删）。",
+ "entry": "plugin.py",
+ "id": "ttd-share-gate",
+ "inputs": [
+  {
+   "default": "check",
+   "label": "运行动作",
+   "name": "action",
+   "options": [
+    {
+     "label": "手动守门检查（立即）",
+     "value": "check"
+    },
+    {
+     "label": "定时守门检查（按间隔）",
+     "value": "scheduled"
+    },
+    {
+     "label": "查看守门记录",
+     "value": "status"
+    }
+   ],
+   "type": "select"
+  },
+  {
+   "help": "系统工具-实用工具-OpenAPI创建，保存在本机settings.json",
+   "label": "OpenAPI令牌（必填）",
+   "name": "token",
+   "type": "password"
+  },
+  {
+   "help": "往这个115文件夹放电影/剧集。可填ID或路径。路径格式：从115根目录开始逐层用/分隔，如 影视媒体库/剧集/日韩剧集；不要带开头/、不要带115网盘前缀、目录名与115里完全一致。同名歧义/找不到报错列候选，不猜",
+   "label": "监控目录（真目录，只填这一个）",
+   "name": "staging_folder_id",
+   "type": "text"
+  },
+  {
+   "help": "不用填：本体自建分享侧选任意空目录当中转（不是真目录、勿放文件、关定时扫描），插件自动读取、自动移入、自动清空",
+   "label": "本体中转目录（自动读取，勿填）",
+   "name": "target_folder_id",
+   "type": "text"
+  },
+  {
+   "default": 30,
+   "help": "定时守门检查时，两轮至少间隔这么久；手动检查不受限",
+   "label": "检查间隔（分钟）",
+   "name": "interval_minutes",
+   "type": "number"
+  },
+  {
+   "default": true,
+   "label": "启用守门",
+   "name": "enabled",
+   "type": "boolean"
+  },
+  {
+   "default": true,
+   "help": "开：电影直接过、剧集TMDB完结+集齐才放行。关：有视频直接放行，不查完结/缺集（清理照常）",
+   "label": "检查完整性",
+   "name": "check_completeness",
+   "type": "boolean"
+  },
+  {
+   "default": true,
+   "help": "无视频空文件夹/纯附属删进115回收站；已放行联动删本地普通strm+字幕+附属，分享strm不删",
+   "label": "启用清理",
+   "name": "cleanup_enabled",
+   "type": "boolean"
+  },
+  {
+   "default": 10,
+   "help": "无视频项目内容指纹连续这么久无变化、无新入库才删；有变化重新计时，防刚转存还没下完误删",
+   "label": "无视频无变化清理（分钟）",
+   "name": "cleanup_delay_minutes",
+   "type": "number"
+  },
+  {
+   "help": "留空自动按本体映射找：ENV_115_STRM_FOLDER_ID源目录名→strm/115网盘/<源目录名>，加manual组的strm_dir+folder_name，不写死目录名；分享影视库/待整理/未识别永不删。映射不对时才手动填覆盖",
+   "label": "本地普通strm库路径（可空）",
+   "name": "local_strm_root",
+   "type": "text"
+  },
+  {
+   "default": false,
+   "label": "演练模式（只判断不移动不删除）",
+   "name": "dry_run",
+   "type": "boolean"
+  }
+ ],
+ "name": "完整性守门分享",
+ "schema_version": 1,
+ "timeout": 600,
+ "ui": {
+  "components": [
+   {
+    "style": {
+     "tone": "warning"
+    },
+    "text": "两个目录别搞混：①本体自建分享侧选任意空目录当中转（不是真目录、勿放文件、关定时扫描）；②插件侧监控目录才是真目录，往里放电影/剧集，填ID或路径。路径格式：从115根目录开始逐层用/分隔，如 影视媒体库/剧集/日韩剧集，不要带开头/、不要带115网盘前缀、目录名与115里完全一致。另填令牌，定时选「定时守门检查」。检查完整性开（默认）：电影直接放行，剧集TMDB完结+集齐才放行；关掉有视频直接放行。分享不要取消，取消strm播不了。",
+    "type": "alert"
+   }
+  ],
+  "layout": "stack"
+ },
+ "version": "0.2.6"
+}
