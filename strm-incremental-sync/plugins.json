@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "plugins": [
+    {
+      "id": "strm-incremental-sync",
+      "name": "STRM 增量同步触发",
+      "description": "一键触发 TTD「手动增量同步」，自动发现并同步已保存的组；同网盘已有任务时自动等待后重试；可配合 mdcng batch_finished webhook 自动同步。",
+      "author": "shared",
+      "version": "1.2.0",
+      "category": "实用工具",
+      "homepage": "https://github.com/xcgtb/TgtoDrive-Plugins",
+      "download_url": "https://github.com/xcgtb/TgtoDrive-Plugins/releases/download/strm-incremental-sync-v1.2.0/strm-incremental-sync-1.2.0.zip",
+      "sha256": "511050229085ec5004c9c301562db2a03f5966f60f322a62c3e722fc63ad605f",
+      "size": 5669,
+      "python_requires": ">=3.10",
+      "requirements": [],
+      "status": "active",
+      "notice": ""
+    }
+  ]
+}

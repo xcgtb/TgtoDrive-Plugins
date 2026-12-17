@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "plugins": [
+    {
+      "id": "ttd-chase-desk",
+      "name": "追更订阅 · 安装侧栏",
+      "description": "追更订阅：1先选安装侧栏入口运行一次，重启容器一次，刷新后影视发现出现追更订阅；2切换追更检查转存，填OpenAPI令牌并保存设置；3定时执行设每5分钟（心跳），每部剧按自己设的检查间隔查。网盘可多选（115/光鸭/123同时追），每网盘一条规则分别转存、集数分别去重。识别S01全/更新至X集/1-X集/第X集等写法，集数最新优先，同集数优先已解锁/0分，积分上限每部剧每网盘单独算。",
+      "author": "β",
+      "version": "1.5.0",
+      "category": "实用工具",
+      "homepage": "https://github.com/xcgtb/TgtoDrive-Plugins",
+      "download_url": "https://github.com/xcgtb/TgtoDrive-Plugins/releases/download/ttd-chase-desk-v1.5.0/ttd-chase-desk-1.5.0.zip",
+      "sha256": "d951fc8a4d7e4f19401cb94d76109c4c24340ed6859ab94336b6d901f3f9c442",
+      "size": 6979,
+      "python_requires": ">=3.10",
+      "requirements": [],
+      "status": "active",
+      "notice": ""
+    }
+  ]
+}

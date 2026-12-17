@@ -19,4 +19,6 @@ for pid in PLUGINS:
       "sha256":hashlib.sha256(data).hexdigest(),"size":len(data),
       "python_requires":">=3.10","requirements":[],"status":"active","notice":""})
 pathlib.Path("plugins.json").write_text(json.dumps({"schema_version":1,"plugins":entries},ensure_ascii=False,indent=2)+"\n")
+for e in entries:
+    pathlib.Path(e["id"],"plugins.json").write_text(json.dumps({"schema_version":1,"plugins":[e]},ensure_ascii=False,indent=2)+"\n")
 print("ok",len(entries))
