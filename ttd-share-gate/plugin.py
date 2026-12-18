@@ -1,9 +1,15 @@
-"""完整性守门分享：115监控目录（填路径名或ID）→判完整→移入本体转存目录→触发本体自建分享扫描。
+"""完整性守门分享 v0.3.0：115监控目录（填路径名或ID，可填影视媒体库主目录全库筛选）→按单个片目判完整→
+移入本体转存目录→触发本体自建分享扫描。
+片目收集：递归下钻，文件夹名带 {tmdb-} 的即片目单元；不带 tmdb 的继续下钻（深度上限4层），
+不带 tmdb 但直属有视频且子目录无 tmdb 片目的文件夹也作片目；监控目录直属视频文件作单元。
+分类/中间层文件夹永远不判定、不移动、不删除；移动/删除前硬护栏断言目标不是分类层。
+分批：账本缓存每片目判定（指纹未变留监控的24小时内跳过重判），每轮最多新判定60个、最多放行20个。
 检查完整性开（默认）：电影直接放行，剧集 TMDB 已完结且集数齐才放行，未完结/缺集/未识别留监控目录。
-检查完整性关：有视频的项目直接放行，不查 TMDB 完结/缺集；清理逻辑照常。
-清理：监控目录里无视频的空文件夹/纯附属项目，内容指纹连续10分钟无变化、无新入库才删除进115回收站（防误删）；
-已放行项目对应的飞牛本地普通strm+字幕+附属文件联动删除，分享strm绝不删。
+检查完整性关：有视频的片目直接放行，不查 TMDB 完结/缺集；清理逻辑照常。
+清理：片目单元无视频（空文件夹/纯附属），内容指纹连续10分钟无变化、无新入库才删除进115回收站（防误删）；
+已放行片目对应的飞牛本地普通strm+字幕+附属文件联动删除，分享strm绝不删。
 不取消分享；放行删源由本体扫描完成。"""
+__version__ = "0.3.0"
 import hashlib, json, os, re, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -15,6 +21,13 @@ SUB_EXTS = {"ass","srt","ssa","sub","vtt"}
 AUX_EXTS = SUB_EXTS | {"nfo","jpg","jpeg","png","webp","gif","bmp","json","txt","xml","md","url","ico"}
 ENDED = {"ended","canceled","cancelled"}
 TZ = timezone(timedelta(hours=8))
+TMDB_RE = re.compile(r"\{tmdb-\d+\}")
+SEASON_RE = re.compile(r"^(season\s*\d+|s\d{1,2}|第\s*\d+\s*季|specials?|extras?)$", re.I)
+MAX_DEPTH = 4            # 片目收集下钻深度上限（监控目录为0层）
+JUDGE_PER_ROUND = 60     # 每轮最多新判定片目数
+RELEASE_PER_ROUND = 20   # 每轮最多放行（移动/演练放行）片目数
+MAX_VIDEOS = 1000        # 单片目视频数超过此值疑似分类层/合集，护栏跳过
+CACHE_TTL = 24*3600      # 指纹未变且留监控的判定缓存有效期（秒）
 
 def now_str():
     return datetime.now(TZ).strftime("%Y-%m-%d %H:%M:%S")
@@ -135,9 +148,9 @@ def ep_of(name):
 def load_ledger(ctx):
     f = ctx.data_dir/"ledger.json"
     try: return json.loads(f.read_text(encoding="utf-8"))
-    except Exception: return {"records":[],"released":{},"last_check":0,"last_trigger":0,"no_video_state":{},"cleaned_local":{},"cleaned_115":{}}
+    except Exception: return {"records":[],"released":{},"last_check":0,"last_trigger":0,"no_video_state":{},"cleaned_local":{},"cleaned_115":{},"judge_cache":{}}
 def save_ledger(ctx, led):
-    led["records"] = led.get("records",[])[-300:]
+    led["records"] = led.get("records",[])[-1000:]
     (ctx.data_dir/"ledger.json").write_text(json.dumps(led,ensure_ascii=False,indent=1),encoding="utf-8")
 
 def judge(ctx, top_name, videos):
@@ -252,11 +265,28 @@ def local_strm_roots(ctx, params):
         return [], "找不到本地普通strm库映射（本体ENV_115_STRM_FOLDER_ID/manual组均无），跳过本地清理不删，可在设置手动填路径"
     return roots, "本地普通strm库映射："+"；".join(srcs)
 
-def find_local_dirs(roots, name):
+def build_local_index(roots):
+    """一次遍历普通strm库建 {tmdb-id}/同名索引，供本轮多个片目联动清理复用，
+    避免每个片目都全库 os.walk。分享目录不进索引。"""
+    index={"tag":{},"name":{}}
+    for root in roots:
+        if not root.is_dir(): continue
+        for dp,dn,fn in os.walk(root):
+            dn[:]=[d for d in dn if d not in SHARE_DIR_NAMES]
+            base=os.path.basename(dp)
+            if base in SHARE_DIR_NAMES: continue
+            index["name"].setdefault(base,[]).append(Path(dp))
+            m=re.search(r"\{tmdb-\d+\}", base)
+            if m: index["tag"].setdefault(m.group(0),[]).append(Path(dp))
+    return index
+
+def find_local_dirs(roots, name, index=None):
     """在映射出的普通strm库里按 {tmdb-id}（优先）或同名找项目目录。
     分享影视库/分享strm待整理/未识别不在搜索根内，绝不会匹配到。"""
     m=re.search(r"\{tmdb-(\d+)\}", name)
     tag="{tmdb-%s}"%m.group(1) if m else None
+    if index is not None:
+        return list(index["tag"].get(tag,[])) if tag else list(index["name"].get(name,[]))
     hits=[]
     for root in roots:
         if not root.is_dir(): continue
@@ -269,12 +299,12 @@ def find_local_dirs(roots, name):
         if hits: break
     return hits
 
-def clean_local(roots, name, dry):
+def clean_local(roots, name, dry, index=None):
     """删已放行/已清理项目对应的本地普通strm+字幕+附属。返回说明或None(无本地目录)。
     核对：目录内每个.strm内容必须是普通play115，出现play115share整目录跳过。"""
     if not roots:
         return "无本地普通strm库映射，跳过不删"
-    hits=find_local_dirs(roots,name)
+    hits=find_local_dirs(roots,name,index)
     if not hits: return None
     if len(hits)>1:
         return "本地普通strm匹配到%d个目录不确定，跳过不删：%s"%(len(hits),"；".join(str(h) for h in hits))
@@ -320,6 +350,126 @@ def no_video_decide(led, fid, name, fp, now_ts, delay_min):
     return waited>=delay_min, waited, False
 
 
+def _item_meta(it):
+    """父目录列表里该项的指纹原料：修改时间+大小（不下钻也能算，缓存判定用）。"""
+    return [str((it or {}).get(k) or "") for k in ("t","te","tu","tp","s")]
+
+def unit_fingerprint(unit):
+    rows=[unit.get("path",""),unit.get("name",""),unit.get("parent_id","")]+list(unit.get("meta") or [])
+    return hashlib.sha256(json.dumps(rows,ensure_ascii=False).encode()).hexdigest()
+
+def collect_units(ctx, staging, staging_name):
+    """从监控目录递归收集片目单元。返回 (units, stats)。
+    - 文件夹名带 {tmdb-}：片目单元，不再下钻收集（片目内季子目录不算独立片目）。
+    - 不带 tmdb：继续下钻（深度上限 MAX_DEPTH）；直属有视频且子目录无 tmdb 片目，
+      或子目录全是季目录（Season 1/S01/第x季）时，该文件夹本身作片目单元。
+    - 监控目录直属视频文件作文件单元；中间层直属视频忽略（不判定不动）。
+    - 空/纯附属叶子文件夹先记候选，收集完按片目层级决定是不是片目：
+      候选层级不浅于最浅片目层级才算片目（全库监控时空分类层不算，分类监控时空片目算）。
+    分类/中间层永远不进 units。"""
+    units=[]; empty_candidates=[]; stats={"intermediate":0,"ignored_direct_videos":0}
+    def make_unit(fid,name,path,parent_id,depth,is_dir,item,direct_subdirs,is_root=False):
+        return {"fid":str(fid),"name":name,"path":path,"parent_id":str(parent_id or ""),
+                "depth":depth,"is_dir":is_dir,"meta":_item_meta(item),
+                "direct_subdirs":list(direct_subdirs or []),"is_root":is_root}
+    def scan(cid,name,path,depth,parent_id,item,is_root=False):
+        """返回该子树是否含 {tmdb-} 文件夹。"""
+        children=ctx.list115(cid)
+        subdirs=[it for it in children if not it.get("fid")]
+        files=[it for it in children if it.get("fid")]
+        direct_videos=[it for it in files if (it.get("n") or "").rsplit(".",1)[-1].lower() in VIDEO_EXTS]
+        subdir_names=[it.get("n") or "" for it in subdirs]
+        if TMDB_RE.search(name or ""):
+            units.append(make_unit(cid,name,path,parent_id,depth,True,item,subdir_names,is_root))
+            return True
+        if depth>=MAX_DEPTH:
+            if direct_videos:
+                units.append(make_unit(cid,name,path,parent_id,depth,True,item,subdir_names,is_root))
+            elif not subdirs and not is_root:
+                empty_candidates.append(make_unit(cid,name,path,parent_id,depth,True,item,[],False))
+            else:
+                stats["intermediate"]+=1
+            return False
+        before=len(units); before_empty=len(empty_candidates)
+        contains_tmdb=False
+        for it in subdirs:
+            sub_name=it.get("n") or ""
+            sub_path=(path+"/"+sub_name) if path and not is_root else sub_name
+            if scan(str(it.get("cid") or ""),sub_name,sub_path,depth+1,cid,it):
+                contains_tmdb=True
+        new_units=units[before:]
+        if contains_tmdb:
+            # 分类/中间层：不判定不动；直属视频只有监控目录直属才作文件单元
+            stats["intermediate"]+=1
+            if is_root:
+                for it in direct_videos:
+                    units.append(make_unit(it.get("fid"),it.get("n") or "",it.get("n") or "",
+                                           cid,depth+1,False,it,[]))
+            else:
+                stats["ignored_direct_videos"]+=len(direct_videos)
+            return True
+        # 子树无 tmdb 片目
+        if new_units and all(SEASON_RE.match(u["name"] or "") for u in new_units):
+            # 季目录的父文件夹才是片目（如 片名/Season 1），替换季单元
+            del units[before:]; del empty_candidates[before_empty:]
+            units.append(make_unit(cid,name,path,parent_id,depth,True,item,subdir_names,is_root))
+            return False
+        if direct_videos and not new_units:
+            del empty_candidates[before_empty:]
+            units.append(make_unit(cid,name,path,parent_id,depth,True,item,subdir_names,is_root))
+            return False
+        if not subdirs and not is_root:
+            # 空/纯附属/未知文件叶子：候选片目，收集完按层级定夺
+            empty_candidates.append(make_unit(cid,name,path,parent_id,depth,True,item,[],False))
+            return False
+        if is_root and direct_videos and not new_units:
+            units.append(make_unit(cid,name,path,parent_id,depth,True,item,subdir_names,True))
+            return False
+        stats["intermediate"]+=1
+        if is_root:
+            for it in direct_videos:
+                units.append(make_unit(it.get("fid"),it.get("n") or "",it.get("n") or "",
+                                       cid,depth+1,False,it,[]))
+        else:
+            stats["ignored_direct_videos"]+=len(direct_videos)
+        return False
+    scan(staging,staging_name,staging_name,0,"",None,is_root=True)
+    # 空叶子候选定夺：层级不浅于最浅片目层级才算片目，避免空分类层被当片目清理
+    tmdb_units=[u for u in units if u["is_dir"] and TMDB_RE.search(u["name"] or "")]
+    dir_units=[u for u in units if u["is_dir"]]
+    if tmdb_units:
+        threshold=min(u["depth"] for u in tmdb_units)
+    elif dir_units:
+        threshold=min(u["depth"] for u in dir_units)
+    else:
+        threshold=1
+    for cand in empty_candidates:
+        if cand["depth"]>=threshold:
+            units.append(cand)
+        else:
+            stats["intermediate"]+=1
+    # 去重（同一 fid 只保留一个单元）并按路径排序，轮转判定顺序稳定
+    seen=set(); deduped=[]
+    for u in units:
+        if u["fid"] in seen: continue
+        seen.add(u["fid"]); deduped.append(u)
+    deduped.sort(key=lambda u:u["path"])
+    stats["empty_candidates"]=len(empty_candidates)
+    return deduped, stats
+
+def guard_reason(unit, entries, videos):
+    """移动/删除前硬护栏：返回拒绝原因，空串=通过。分类层永远过不了这关。"""
+    if len(videos)>MAX_VIDEOS:
+        return "视频%d个超过单片目上限%d，疑似分类层/合集，护栏跳过不移动不删除" % (len(videos),MAX_VIDEOS)
+    if entries is not None:
+        direct_subdirs=[e["name"] for e in entries if e.get("is_dir") and "/" not in (e.get("path") or "")]
+    else:
+        direct_subdirs=unit.get("direct_subdirs") or []
+    tmdb_subs=[n for n in direct_subdirs if TMDB_RE.search(n or "")]
+    if tmdb_subs:
+        return "直接子目录含{tmdb-}片目（%s），疑似分类层，护栏拒绝移动/删除" % "、".join(tmdb_subs[:5])
+    return ""
+
 def ui_table(records):
     rows = [[r.get("time",""),r.get("name",""),r.get("action",""),r.get("detail","")] for r in records[-30:][::-1]]
     return {"type":"table","label":"最近记录","headers":["时间","项目","动作","说明"],"rows":rows} if rows else {"type":"text","text":"暂无记录"}
@@ -327,17 +477,31 @@ def ui_table(records):
 def run(params, context):
     ctx = Ctx(params, context)
     led = load_ledger(ctx)
+    led.setdefault("judge_cache",{})
     action = (params or {}).get("action") or "check"
     if action == "status":
-        msg = "守门记录共%d条，已放行%d项，已清本地%d项，已清115无视频%d项。上次检查：%s" % (
-            len(led["records"]), len(led.get("released",{})), len(led.get("cleaned_local",{})), len(led.get("cleaned_115",{})),
+        queued_ok = sum(1 for c in led["judge_cache"].values() if c.get("result")=="ok")
+        msg = "守门记录共%d条，已放行%d项，排队待放行%d项，判定缓存%d项，已清本地%d项，已清115无视频%d项。上次检查：%s" % (
+            len(led["records"]), len(led.get("released",{})), queued_ok, len(led["judge_cache"]),
+            len(led.get("cleaned_local",{})), len(led.get("cleaned_115",{})),
             datetime.fromtimestamp(led["last_check"],TZ).strftime("%Y-%m-%d %H:%M:%S") if led.get("last_check") else "从未")
-        return {"message":msg,"ui":[{"type":"heading","text":"完整性守门分享"},{"type":"alert","text":msg,"style":{"tone":"success"}},ui_table(led["records"])]}
+        return {"message":msg,"ui":[{"type":"heading","text":"完整性守门分享"},
+                {"type":"alert","text":msg,"style":{"tone":"success"}},ui_table(led["records"])]}
     if not ctx.token:
         raise RuntimeError("请填 OpenAPI 令牌（系统工具-实用工具-OpenAPI创建）并保存设置。")
     if params.get("enabled") is False:
         return {"message":"插件已停用（启用开关关），本轮不检查。","ui":[{"type":"alert","text":"已停用，本轮不检查。","style":{"tone":"warning"}}]}
     staging, staging_desc = resolve_staging(ctx, params.get("staging_folder_id"), led)
+    # 监控目录名（片目路径与单片目监控判定用）：路径填法取最后一段，ID填法解析目录名
+    raw_staging=(params.get("staging_folder_id") or "").strip().strip("/")
+    if raw_staging and not raw_staging.isdigit():
+        staging_name=[x.strip() for x in re.split(r"[/\\]",raw_staging) if x.strip()][-1]
+    else:
+        try:
+            r=ctx.api("GET","/api/directory-selector/resolve?provider=115&folder_id=%s" % staging)
+            staging_name=((r.get("item") or {}).get("name") or "").strip() or staging
+        except Exception:
+            staging_name=staging
     interval = int(params.get("interval_minutes") or 30)
     if action == "scheduled" and led.get("last_check") and time.time()-led["last_check"] < interval*60:
         return {"message":"距上次检查不足%d分钟，跳过。" % interval,"ui":[{"type":"text","text":"距上次检查不足%d分钟，跳过。" % interval}]}
@@ -348,11 +512,18 @@ def run(params, context):
         raise RuntimeError("监控目录不能和本体中转目录相同。")
     dry = bool(params.get("dry_run"))
     cleanup = params.get("cleanup_enabled") is not False
+    check_comp = params.get("check_completeness") is not False
     delay_min = int(params.get("cleanup_delay_minutes") or 10)
     led.pop("no_video_seen",None)  # 旧口径(连续观察)作废，改指纹无变化计时
     led["last_check"] = int(time.time())
     roots, roots_desc = local_strm_roots(ctx, params) if cleanup else ([], "")
     lines, moved = [staging_desc] + ([roots_desc] if cleanup else []), 0
+    # 本地普通strm索引只建一次，本轮联动清理复用
+    _local_index=[None]
+    def local_index():
+        if _local_index[0] is None:
+            _local_index[0]=build_local_index(roots) if roots else {"tag":{},"name":{}}
+        return _local_index[0]
     # 本体目录还有未清理项目：说明上轮扫描未完/失败，先等，不叠加移动
     target_items = ctx.list115(target)
     if target_items and not dry:
@@ -365,110 +536,193 @@ def run(params, context):
         led["records"].append({"time":now_str(),"name":"本体转存目录","action":"等待","detail":lines[-1]})
         save_ledger(ctx,led)
         return {"message":"；".join(lines),"ui":[{"type":"alert","text":"；".join(lines),"style":{"tone":"warning"}},ui_table(led["records"])]}
-    # 本体转存目录已空=上轮分享扫描完成，此时联动清已放行项目的本地普通strm
+    # 本体转存目录已空=上轮分享扫描完成，此时联动清已放行片目的本地普通strm
     if cleanup:
         for fid,info in list(led.get("released",{}).items()):
             if fid in led.get("cleaned_local",{}): continue
             try:
-                desc = clean_local(roots, info.get("name",""), dry)
+                desc = clean_local(roots, info.get("name",""), dry, local_index())
             except Exception as e:
                 desc = "本地清理失败：%s，下一轮重试"%e
             if desc is None:
                 if not dry: led.setdefault("cleaned_local",{})[fid]={"name":info.get("name"),"time":now_str(),"detail":"无本地普通strm目录"}
                 continue
             lines.append("《%s》%s"%(info.get("name"),desc))
-            led["records"].append({"time":now_str(),"name":info.get("name"),"action":"演练清理本地" if dry else "清理本地","detail":desc})
+            led["records"].append({"time":now_str(),"name":info.get("path") or info.get("name"),"action":"演练清理本地" if dry else "清理本地","detail":desc})
             if not dry and ("已删" in desc):
                 led.setdefault("cleaned_local",{})[fid]={"name":info.get("name"),"time":now_str(),"detail":desc}
-    tops = ctx.list115(staging)
-    # 指纹状态只保留本轮仍在待检的项目，消失后重现重新计时
-    _present={str(it.get("fid") or it.get("cid") or "") for it in tops}
+    # 收集片目单元（分类/中间层不进 units，永远不判定不动）
+    units, collect_stats = collect_units(ctx, staging, staging_name)
+    units=[u for u in units if u["fid"] not in led.get("released",{})
+           and u["fid"] not in led.get("cleaned_115",{})]
+    _present={u["fid"] for u in units}
     led["no_video_state"]={k:v for k,v in led.get("no_video_state",{}).items() if k in _present}
-    if not tops:
-        lines.append("监控目录为空。")
+    # 判定缓存清理：片目已消失且缓存超7天的删掉，防账本无限涨
+    now_ts=time.time()
+    led["judge_cache"]={k:v for k,v in led["judge_cache"].items()
+                        if k in _present or now_ts-(v.get("judged_at") or 0) < 7*86400}
     target_names = { (it.get("n") or "") for it in target_items }
-    for it in tops:
-        name = it.get("n") or ""
-        is_dir = not it.get("fid")
-        fid = str(it.get("fid") or it.get("cid") or "")
-        if fid in led.get("released",{}):
-            continue
-        if is_dir:
-            entries = ctx.walk(fid)
+    # 按缓存分流：已判可放行→放行队列；留监控未过期→跳过；其余→待判定
+    cache=led["judge_cache"]
+    release_queue=[]   # (judged_at, unit, detail) 已判可放行，含本轮新判
+    candidates=[]      # (judged_at, unit) 本轮待判定
+    cache_skipped=0
+    for u in units:
+        u["fp"]=unit_fingerprint(u)
+        c=cache.get(u["fid"])
+        if (not c or c.get("fp")!=u["fp"]
+                or c.get("check_completeness")!=check_comp
+                or c.get("cleanup_enabled")!=cleanup):
+            candidates.append((0,u)); continue
+        result=c.get("result")
+        if result=="ok":
+            release_queue.append((c.get("judged_at") or 0,u,c.get("detail") or ""))
+        elif result in ("stay","guard") and now_ts-(c.get("judged_at") or 0) < CACHE_TTL:
+            cache_skipped+=1
         else:
-            entries = [{"fid":fid,"name":name,"size":it.get("s"),"path":name,
-                        "mtime":it.get("t") or it.get("te") or it.get("tu") or "","is_dir":False}]
-        files = [f for f in entries if not f.get("is_dir")]
-        videos = [f for f in files if f["name"].rsplit(".",1)[-1].lower() in VIDEO_EXTS]
+            # novideo（清理计时要逐轮跟）、transient（接口失败重试）、缓存过期：重新判定
+            candidates.append((c.get("judged_at") or 0,u))
+    candidates.sort(key=lambda x:(x[0],x[1]["path"]))
+    judge_now=candidates[:JUDGE_PER_ROUND]
+    judge_queued=len(candidates)-len(judge_now)
+    stats={"judged":0,"stay":0,"novideo":0,"guard":0,"new_ok":0,"released":0,"dry_released":0}
+    def set_cache(u,result,detail,info=None,video_count=0):
+        cache[u["fid"]]={"name":u["name"],"path":u["path"],"fp":u["fp"],"result":result,
+                         "detail":detail,"info":info or {},"video_count":video_count,
+                         "judged_at":int(time.time()),
+                         "check_completeness":check_comp,"cleanup_enabled":cleanup}
+    # 判定阶段：每轮最多 JUDGE_PER_ROUND 个（上次判定最旧优先轮转）
+    for _,u in judge_now:
+        name,path,fid=u["name"],u["path"],u["fid"]
+        stats["judged"]+=1
+        if u["is_dir"]:
+            entries=ctx.walk(fid)
+        else:
+            entries=[{"fid":fid,"name":name,"size":None,"path":name,"mtime":"","is_dir":False}]
+        files=[f for f in entries if not f.get("is_dir")]
+        videos=[f for f in files if f["name"].rsplit(".",1)[-1].lower() in VIDEO_EXTS]
+        guard=guard_reason(u,entries,videos)
+        if guard:
+            stats["guard"]+=1
+            set_cache(u,"guard",guard,video_count=len(videos))
+            lines.append("《%s》%s"%(path,guard))
+            led["records"].append({"time":now_str(),"name":path,"action":"护栏跳过","detail":guard})
+            continue
         if cleanup and not videos:
+            stats["novideo"]+=1
             unknown=[f for f in files if f["name"].rsplit(".",1)[-1].lower() not in AUX_EXTS]
             if unknown:
                 detail="没有视频文件，但含未知类型文件（%s），不动"%unknown[0]["name"]
-                lines.append(detail); led["records"].append({"time":now_str(),"name":name,"action":"留监控目录","detail":detail}); continue
+                set_cache(u,"novideo",detail,video_count=0)
+                led["records"].append({"time":now_str(),"name":path,"action":"留监控目录","detail":detail}); continue
             fp=content_fingerprint(name,entries)
             can_del,waited,changed=no_video_decide(led,fid,name,fp,time.time(),delay_min)
             what="空文件夹" if not files else "只有字幕/附属文件%d个"%len(files)
             if not can_del:
                 detail="没有视频文件（%s），%s内容已稳定%.0f/%d分钟，满%d分钟无变化无新入库再清理"%(
                     what,"刚有变化/新入库，重新计时；" if changed else "",waited,delay_min,delay_min)
-                lines.append(detail); led["records"].append({"time":now_str(),"name":name,"action":"留监控目录","detail":detail}); continue
+                set_cache(u,"novideo",detail,video_count=0)
+                led["records"].append({"time":now_str(),"name":path,"action":"留监控目录","detail":detail}); continue
+            if u["is_root"]:
+                detail="没有视频文件（%s），但这是监控目录本身，不删除"%what
+                set_cache(u,"novideo",detail,video_count=0)
+                led["records"].append({"time":now_str(),"name":path,"action":"留监控目录","detail":detail}); continue
             if dry:
                 detail="[演练] 没有视频文件（%s），将删除进115回收站并联动清本地普通strm"%what
-                lines.append(detail); led["records"].append({"time":now_str(),"name":name,"action":"演练清理115","detail":detail})
+                set_cache(u,"novideo",detail,video_count=0)
+                lines.append("《%s》%s"%(path,detail))
+                led["records"].append({"time":now_str(),"name":path,"action":"演练清理115","detail":detail})
                 try:
-                    desc=clean_local(roots,name,True)
-                    if desc: lines.append("《%s》%s"%(name,desc)); led["records"].append({"time":now_str(),"name":name,"action":"演练清理本地","detail":desc})
+                    desc=clean_local(roots,name,True,local_index())
+                    if desc: lines.append("《%s》%s"%(path,desc)); led["records"].append({"time":now_str(),"name":path,"action":"演练清理本地","detail":desc})
                 except Exception as e: lines.append("本地清理演练失败：%s"%e)
                 continue
-            r=ctx.api115("POST","https://webapi.115.com/rb/delete",{"pid":staging,"fid[]":fid})
+            r=ctx.api115("POST","https://webapi.115.com/rb/delete",{"pid":u["parent_id"],"fid[]":fid})
             if not r.get("state"):
-                detail="无视频项目删除失败：%s（%s），下一轮重试"%(name,r.get("error") or r)
-                lines.append(detail); led["records"].append({"time":now_str(),"name":name,"action":"清理失败","detail":detail}); continue
+                detail="无视频片目删除失败：%s（%s），下一轮重试"%(path,r.get("error") or r)
+                set_cache(u,"transient",detail,video_count=0)
+                lines.append(detail)
+                led["records"].append({"time":now_str(),"name":path,"action":"清理失败","detail":detail}); continue
             detail="没有视频文件（%s），已删除进115回收站"%what
-            lines.append(detail); led["records"].append({"time":now_str(),"name":name,"action":"清理115","detail":detail})
-            led.setdefault("cleaned_115",{})[fid]={"name":name,"time":now_str(),"detail":detail}
+            lines.append("《%s》%s"%(path,detail))
+            led["records"].append({"time":now_str(),"name":path,"action":"清理115","detail":detail})
+            led.setdefault("cleaned_115",{})[fid]={"name":name,"path":path,"time":now_str(),"detail":detail}
             led.get("no_video_state",{}).pop(fid,None)
+            cache.pop(fid,None)
             try:
-                desc=clean_local(roots,name,False)
+                desc=clean_local(roots,name,False,local_index())
                 if desc:
-                    lines.append("《%s》%s"%(name,desc)); led["records"].append({"time":now_str(),"name":name,"action":"清理本地","detail":desc})
+                    lines.append("《%s》%s"%(path,desc)); led["records"].append({"time":now_str(),"name":path,"action":"清理本地","detail":desc})
             except Exception as e:
-                lines.append("《%s》本地清理失败：%s"%(name,e)); led["records"].append({"time":now_str(),"name":name,"action":"清理失败","detail":str(e)})
+                lines.append("《%s》本地清理失败：%s"%(path,e)); led["records"].append({"time":now_str(),"name":path,"action":"清理失败","detail":str(e)})
             continue
         if videos:
             led.get("no_video_state",{}).pop(fid,None)
-        if videos and params.get("check_completeness") is False:
+        if videos and not check_comp:
             ok, detail, info = True, "《%s》未检查完整性，有视频%d个直接放行" % (name, len(videos)), {}
         else:
             ok, detail, info = judge(ctx, name, videos)
         if not ok:
-            lines.append(detail)
-            led["records"].append({"time":now_str(),"name":name,"action":"留监控目录","detail":detail})
+            transient=any(k in detail for k in ("识别接口失败","识别上游失败","TMDB详情失败"))
+            set_cache(u,"transient" if transient else "stay",detail,info,len(videos))
+            stats["stay"]+=1
+            led["records"].append({"time":now_str(),"name":path,"action":"留监控目录","detail":detail})
+            continue
+        set_cache(u,"ok",detail,info,len(videos))
+        stats["new_ok"]+=1
+        release_queue.append((cache[fid]["judged_at"],u,detail))
+    # 放行阶段：已判可放行排队，每轮最多 RELEASE_PER_ROUND 个（判定最早优先）
+    release_queue.sort(key=lambda x:(x[0],x[1]["path"]))
+    release_queued=[]
+    for judged_at,u,detail in release_queue:
+        name,path,fid=u["name"],u["path"],u["fid"]
+        if moved>=RELEASE_PER_ROUND:
+            release_queued.append(u); continue
+        # 缓存放行也要过护栏（用收集到的直接子目录+缓存视频数，不重新 walk）
+        cached_videos=(cache.get(fid) or {}).get("video_count") or 0
+        guard=guard_reason(u,None,[None]*cached_videos)
+        if guard:
+            stats["guard"]+=1
+            set_cache(u,"guard",guard,video_count=cached_videos)
+            lines.append("《%s》%s"%(path,guard))
+            led["records"].append({"time":now_str(),"name":path,"action":"护栏跳过","detail":guard})
             continue
         if name in target_names:
-            detail2 = "《%s》本体转存目录已有同名项目，留监控目录防冲突" % name
+            detail2="《%s》本体转存目录已有同名项目，留监控目录防冲突" % path
             lines.append(detail2)
-            led["records"].append({"time":now_str(),"name":name,"action":"留监控目录","detail":detail2})
-            continue
+            led["records"].append({"time":now_str(),"name":path,"action":"留监控目录","detail":detail2})
+            release_queued.append(u); continue
         if dry:
-            lines.append("[演练] "+detail+"，将移入本体转存目录")
-            led["records"].append({"time":now_str(),"name":name,"action":"演练放行","detail":detail})
+            moved+=1; stats["dry_released"]+=1
+            lines.append("[演练] %s（%s），将移入本体转存目录"%(detail,path))
+            led["records"].append({"time":now_str(),"name":path,"action":"演练放行","detail":detail})
             continue
-        r = ctx.api115("POST","https://webapi.115.com/files/move",{"fid[]":fid,"pid":target})
+        r=ctx.api115("POST","https://webapi.115.com/files/move",{"fid[]":fid,"pid":target})
         if not r.get("state"):
-            detail2 = "移动失败：%s（%s），下一轮重试" % (name, r.get("error") or r)
+            detail2="移动失败：%s（%s），下一轮重试" % (path, r.get("error") or r)
             lines.append(detail2)
-            led["records"].append({"time":now_str(),"name":name,"action":"移动失败","detail":detail2})
-            continue
-        moved += 1
-        led.setdefault("released",{})[fid] = {"name":name,"time":now_str(),"detail":detail}
-        lines.append(detail+"，已移入本体转存目录")
-        led["records"].append({"time":now_str(),"name":name,"action":"放行","detail":detail})
+            led["records"].append({"time":now_str(),"name":path,"action":"移动失败","detail":detail2})
+            if fid in cache: cache[fid]["judged_at"]=int(time.time())
+            release_queued.append(u); continue
+        moved+=1; stats["released"]+=1
+        led.setdefault("released",{})[fid]={"name":name,"path":path,"time":now_str(),"detail":detail}
+        cache.pop(fid,None)
+        lines.append("%s（%s），已移入本体转存目录"%(detail,path))
+        led["records"].append({"time":now_str(),"name":path,"action":"放行","detail":detail})
     if moved and not dry:
-        r = ctx.api("POST","/api/115-self-share-strm/run",{})
-        led["last_trigger"] = int(time.time())
+        r=ctx.api("POST","/api/115-self-share-strm/run",{})
+        led["last_trigger"]=int(time.time())
         lines.append("已触发本体自建分享扫描（%s）：%s" % (target_src, r.get("message","")))
+    summary=("本轮收集片目%d个（中间层%d个未判定），判定%d个，缓存跳过%d个，排队待判定%d个，"
+             "留监控%d个，无视频%d个，护栏跳过%d个，%s%d个，排队待放行%d个" % (
+             len(units),collect_stats.get("intermediate",0),stats["judged"],cache_skipped,
+             judge_queued,stats["stay"],stats["novideo"],stats["guard"],
+             "演练放行" if dry else "放行",moved,len(release_queued)))
+    if release_queued:
+        summary+="（如 %s）" % "、".join(u["path"] for u in release_queued[:3])
+    lines.append(summary)
+    led["records"].append({"time":now_str(),"name":"本轮汇总","action":"演练汇总" if dry else "汇总","detail":summary})
     save_ledger(ctx,led)
-    msg = "守门检查完成：" + ("；".join(lines) if lines else "无新项目")
+    msg="守门检查完成："+"；".join(lines)
     return {"message":msg,"ui":[{"type":"heading","text":"完整性守门分享"},
             {"type":"alert","text":msg,"style":{"tone":"success" if moved else "default"}},ui_table(led["records"])]}
