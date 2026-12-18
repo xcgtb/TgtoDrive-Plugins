@@ -1,4 +1,27 @@
-// Preordered channel directory. No host API calls.
+// Preordered channel directory. Playback refreshes stream tokens from the public subscription.
+const SUB_URL='https://caonima.898757.xyz/sub/tQBENyz6nyAt/playlist.m3u?profile=aptv';
+let freshCache=null, freshAt=0;
+async function freshUrls() {
+  if(freshCache && Date.now()-freshAt<30*60*1000) return freshCache;
+  const res=await fetch(SUB_URL);
+  if(!res.ok) throw Error('订阅拉取失败');
+  const text=await res.text();
+  const map={};
+  let key=null;
+  for(const raw of text.split(/\r?\n/)) {
+    const line=raw.trim();
+    if(line.startsWith('#EXTINF:')) {
+      const m=/tvg-id="stream-([a-f0-9-]+)"/.exec(line);
+      key=m?m[1].replace(/-/g,''):null;
+    } else if(key && /^https?:\/\//.test(line)) {
+      map[key]=line.replace(/^http:/,'https:');
+      key=null;
+    }
+  }
+  if(!Object.keys(map).length) throw Error('订阅为空');
+  freshCache=map; freshAt=Date.now();
+  return map;
+}
 const categories=__CATEGORIES__;
 const sizes=__SIZES__;
 const channels=__CHANNELS__;
@@ -56,8 +79,13 @@ export default {
   },
   async play({id,episodeId}) {
     const ep=String(episodeId||'').replace(/^ua-/,'');
-    const row=channels[keyOf(ep.startsWith('ch-')?ep:id)];
-    const url='https://caonima.898757.xyz/l/'+row[3]+(row[4]?'/play':'/index.m3u8');
+    const key=keyOf(ep.startsWith('ch-')?ep:id);
+    const row=channels[key];
+    let url='https://caonima.898757.xyz/l/'+row[3]+(row[4]?'/play':'/index.m3u8');
+    try {
+      const fresh=await freshUrls();
+      if(fresh && fresh[key]) url=fresh[key];
+    } catch(e) {}
     return {streams:[{name:'直播',url,format:'hls'}]};
   }
 };

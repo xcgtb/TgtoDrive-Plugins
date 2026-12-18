@@ -55,7 +55,7 @@ const js=readFileSync(new URL('src/main.js',base),'utf8').replace(/\r\n/g,'\n')
   .replace('__CHANNELS__',()=>JSON.stringify(table));
 const path='packages/aptv.idjplugin';
 const descriptor={id:'local.aptv.tgtolive',name:'APTV 电视直播',version,type:'video',adult:false,
-  description:categories.length+' 个分组，'+keys.size+' 个频道。使用本地频道表，支持搜索。'};
+  description:categories.length+' 个分组，'+keys.size+' 个频道。本地频道表加播放时自动刷新令牌，支持搜索。'};
 const manifest={schema:1,...descriptor,author:{name:'xcgtb'},minAppVersion:'1.0.0',entry:'main.js',
   permissions:{http:[host],media:[...domains].sort(),storage:false},
   capabilities:['home','category','search','detail','play'],
