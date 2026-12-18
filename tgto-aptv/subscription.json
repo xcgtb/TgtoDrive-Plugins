@@ -4,10 +4,10 @@
     {
       "id": "local.aptv.tgtolive",
       "name": "APTV 电视直播",
-      "version": "1.2.1",
+      "version": "1.2.2",
       "type": "video",
       "adult": false,
-      "description": "32 个分组，2041 个频道。使用本地频道表，支持搜索。",
+      "description": "31 个分组，1994 个频道。使用本地频道表，支持搜索。",
       "manifest": "https://raw.githubusercontent.com/xcgtb/tgto-aptv/main/tgto-aptv/packages/aptv.idjplugin"
     }
   ]
