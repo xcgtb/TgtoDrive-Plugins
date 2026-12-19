@@ -1,4 +1,4 @@
-"""完整性守门分享 v0.3.1：115监控目录（填路径名或ID，可填影视媒体库主目录全库筛选）→按单个片目判完整→
+"""完整性守门分享 v0.3.2：115监控目录（填路径名或ID，可填影视媒体库主目录全库筛选）→按单个片目判完整→
 移入本体转存目录→触发本体自建分享扫描。
 片目收集：递归下钻，文件夹名带 {tmdb-} 的即片目单元；不带 tmdb 的继续下钻（深度上限4层），
 不带 tmdb 但直属有视频且子目录无 tmdb 片目的文件夹也作片目；监控目录直属视频文件作单元。
@@ -7,9 +7,9 @@
 检查完整性开（默认）：电影直接放行，剧集 TMDB 已完结且集数齐才放行，未完结/缺集/未识别留监控目录。
 检查完整性关：有视频的片目直接放行，不查 TMDB 完结/缺集；清理逻辑照常。
 清理：片目单元无视频（空文件夹/纯附属），内容指纹连续10分钟无变化、无新入库才删除进115回收站（防误删）；
-已放行片目对应的飞牛本地普通strm+字幕+附属文件联动删除，分享strm绝不删。
+已放行片目对应的网盘侧本地普通strm+字幕+附属文件（含mediainfo.json）联动删除并清空壳目录；每轮另扫网盘侧已放行片目只剩mediainfo.json的空壳一并清掉。分享侧（分享影视库）只读不碰，分享strm绝不删。
 不取消分享；放行删源由本体扫描完成。"""
-__version__ = "0.3.1"
+__version__ = "0.3.2"
 import hashlib, json, os, re, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -243,6 +243,13 @@ def _env_value(key):
 def _is_share_path(path):
     return any(part in SHARE_DIR_NAMES for part in Path(path).parts)
 
+def _is_mediainfo(name):
+    """本体刮削生成的媒体信息文件：mediainfo.json 或 <片名>-mediainfo.json。
+    分享strm入库会重新读取媒体信息，网盘侧旧文件留着只会留空壳，随本地strm一起带走。
+    只在网盘侧普通strm库内删除，分享侧同名文件绝不碰。"""
+    n=(name or "").lower()
+    return n=="mediainfo.json" or n.endswith("-mediainfo.json")
+
 def local_strm_roots(ctx, params):
     """本地普通strm库是映射性目录，不写死名字。返回 (roots, 来源说明)。
     顺序：①设置手动填覆盖；②本体 ENV_115_STRM_FOLDER_ID 源目录逐个解析目录名，
@@ -332,6 +339,8 @@ def clean_local(roots, name, dry, index=None):
     if len(hits)>1:
         return "本地普通strm匹配到%d个目录不确定，跳过不删：%s"%(len(hits),"；".join(str(h) for h in hits))
     d=hits[0]
+    if _is_share_path(d):
+        return "本地目录在分享侧，整目录跳过不删：%s"%d
     files=[p for p in d.rglob("*") if p.is_file()]
     for f in files:
         if f.suffix.lower()==".strm":
@@ -342,7 +351,9 @@ def clean_local(roots, name, dry, index=None):
             if "play115" not in txt:
                 return "本地strm内容无法确认是普通play115，跳过不删：%s"%f
     counts={}
-    for f in files: counts[f.suffix.lower().lstrip(".") or "无扩展"]=counts.get(f.suffix.lower().lstrip(".") or "无扩展",0)+1
+    for f in files:
+        k="mediainfo.json" if _is_mediainfo(f.name) else (f.suffix.lower().lstrip(".") or "无扩展")
+        counts[k]=counts.get(k,0)+1
     desc="、".join("%s %d个"%(k,v) for k,v in sorted(counts.items())) or "空目录"
     if dry:
         return "[演练] 将删本地普通strm目录 %s（%s）"%(d,desc)
@@ -351,6 +362,61 @@ def clean_local(roots, name, dry, index=None):
         try: os.rmdir(dp)
         except OSError: pass
     return "已删本地普通strm目录 %s（%s）"%(d,desc)
+
+def sweep_local_shells(roots, led, protected_names, protected_tags, dry, index=None):
+    """清网盘侧普通strm库里已放行/已清115片目只剩 mediainfo.json 的空壳目录。
+    红线：只扫 roots（网盘侧普通strm库，分享目录不在根内且逐目录再断言），
+    分享侧（分享影视库）只读不碰；仍在监控目录的片目（protected）不动；
+    目录内只要有 strm/视频/字幕/其他文件就不算空壳，整目录跳过。
+    返回 (空壳数, 说明)。"""
+    if not roots:
+        return 0, "无本地普通strm库映射，跳过空壳清理"
+    done_names=set(); done_tags=set()
+    for src in (led.get("released",{}), led.get("cleaned_115",{})):
+        for info in src.values():
+            n=(info or {}).get("name") or ""
+            if n: done_names.add(n)
+            m=TMDB_ID_RE.search(n)
+            if m: done_tags.add(m.group(1))
+    if index is None:
+        index=build_local_index(roots)
+    shells=[]
+    seen=set()
+    for base, dirs in index["name"].items():
+        m=TMDB_ID_RE.search(base)
+        tag=m.group(1) if m else None
+        if base in protected_names or (tag and tag in protected_tags):
+            continue
+        if base not in done_names and not (tag and tag in done_tags):
+            continue
+        for d in dirs:
+            if str(d) in seen or _is_share_path(d):
+                continue
+            seen.add(str(d))
+            files=[p for p in d.rglob("*") if p.is_file()]
+            if files and not all(_is_mediainfo(f.name) for f in files):
+                continue
+            shells.append((d, len(files)))
+    if not shells:
+        return 0, "网盘侧无已放行空壳（只剩mediainfo.json的目录0个），分享侧未碰"
+    total_media=sum(n for _,n in shells)
+    if dry:
+        return len(shells), ("[演练] 将清网盘侧空壳目录%d个（mediainfo.json共%d个），"
+                             "未完结留监控片目不动，分享侧未碰" % (len(shells), total_media))
+    removed=0
+    for d,_ in shells:
+        if _is_share_path(d):
+            continue
+        for f in [p for p in d.rglob("*") if p.is_file()]:
+            if _is_mediainfo(f.name):
+                f.unlink()
+        for dp,dn,fn in os.walk(d,topdown=False):
+            try: os.rmdir(dp)
+            except OSError: pass
+        if not d.exists():
+            removed+=1
+    return removed, ("已清网盘侧空壳目录%d个（mediainfo.json共%d个），"
+                     "未完结留监控片目未动，分享侧未碰" % (removed, total_media))
 
 def content_fingerprint(top_name, entries):
     """无视频项目内容指纹：路径/类型/fid/大小/修改时间任一变化都算内容变化。"""
@@ -578,6 +644,21 @@ def run(params, context):
     units, collect_stats = collect_units(ctx, staging, staging_name)
     units=[u for u in units if u["fid"] not in led.get("released",{})
            and u["fid"] not in led.get("cleaned_115",{})]
+    # 空壳清理：只清网盘侧已放行片目只剩mediainfo.json的目录，监控中片目受保护，分享侧不碰
+    if cleanup:
+        protected_names={u["name"] for u in units}
+        protected_tags=set()
+        for u in units:
+            m=TMDB_ID_RE.search(u["name"] or "")
+            if m: protected_tags.add(m.group(1))
+        try:
+            shell_n, shell_desc = sweep_local_shells(roots, led, protected_names, protected_tags, dry, local_index())
+        except Exception as e:
+            shell_n, shell_desc = 0, "空壳清理失败：%s，下一轮重试" % e
+        lines.append(shell_desc)
+        led["records"].append({"time":now_str(),"name":"网盘侧空壳","action":"演练清理空壳" if dry else "清理空壳","detail":shell_desc})
+        if not dry and shell_n:
+            led["shells_cleaned_total"]=int(led.get("shells_cleaned_total") or 0)+shell_n
     _present={u["fid"] for u in units}
     led["no_video_state"]={k:v for k,v in led.get("no_video_state",{}).items() if k in _present}
     # 判定缓存清理：片目已消失且缓存超7天的删掉，防账本无限涨
