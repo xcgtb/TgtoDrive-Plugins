@@ -37,8 +37,8 @@ mdcng 刮削完一整批
 
 ### 第 2 步：导入插件
 
-1. 把 `strm-incremental-sync.py` 存到本地（单文件版直接导入；也可以用 plugin.py + plugin.json 打 zip 导入）。
-2. TTD「实用工具 → 我的插件 → 导入插件」→ 选择该文件 → 勾选确认信任。
+1. 下载 `strm-incremental-sync-v1.2.0.zip`（不要解压，不要只导入里面的 .py，单 py 缺文件会报错）。
+2. TTD「实用工具 → 我的插件 → 导入插件」→ 选择该 zip → 勾选确认信任。
 3. 导入后出现插件「STRM 增量同步触发」。
 
 ### 第 3 步：插件参数
