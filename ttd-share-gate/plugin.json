@@ -89,7 +89,7 @@
    "type": "boolean"
   },
   {
-   "default": "http://192.168.3.55:8096",
+   "default": "",
    "help": "Emby地址，批次结束自动增量刷新用；留空自动读本体已配的Emby刷新地址",
    "label": "Emby地址",
    "name": "emby_url",

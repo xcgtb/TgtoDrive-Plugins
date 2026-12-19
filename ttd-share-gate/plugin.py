@@ -570,7 +570,7 @@ STRM_BASES = ("/app/strm", "/vol1/1000/TgtoDrive/strm")
 def emby_cfg(params):
     """Emby配置：插件设置优先，留空自动读本体已配的分享整理Emby刷新
     （ENV_115_SHARE_STRM_ORGANIZE_EMBY_HOST/API_KEY/PATH_MAPPING），都没有才不通知。"""
-    url=(params.get("emby_url") or "").strip() or _env_value("ENV_115_SHARE_STRM_ORGANIZE_EMBY_HOST") or "http://192.168.3.55:8096"
+    url=(params.get("emby_url") or "").strip() or _env_value("ENV_115_SHARE_STRM_ORGANIZE_EMBY_HOST") or "http://127.0.0.1:8096"
     key=(params.get("emby_api_key") or "").strip() or _env_value("ENV_115_SHARE_STRM_ORGANIZE_EMBY_API_KEY")
     mapping=_env_value("ENV_115_SHARE_STRM_ORGANIZE_EMBY_PATH_MAPPING")
     host=(params.get("emby_host_prefix") or "").strip().rstrip("/")
