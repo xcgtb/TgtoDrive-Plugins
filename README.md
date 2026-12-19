@@ -1,6 +1,6 @@
 # TgtoDrive 插件合集
 
-TgtoDrive（TTD）插件合集，作者 β（增量同步为原作者 shared 收录，电视直播原仓库 xcgtb/tgto-aptv 迁移）。
+TgtoDrive（TTD）插件合集，作者 β（电视直播原仓库 xcgtb/tgto-aptv 迁移）。
 
 | 插件 | 版本 | 干什么的 | 下载 |
 |---|---|---|---|

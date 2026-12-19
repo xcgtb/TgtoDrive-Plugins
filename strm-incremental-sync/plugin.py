@@ -32,7 +32,7 @@ PLUGIN_MANIFEST = {
     "name": "STRM 增量同步触发",
     "version": "1.2.0",
     "description": "一键触发 TTD「手动增量同步」，自动发现并同步已保存的组；同网盘已有任务时自动等待后重试；可配合 mdcng batch_finished webhook 自动同步。",
-    "author": "shared",
+    "author": "β",
     "timeout": 600,
     "inputs": [
         {
