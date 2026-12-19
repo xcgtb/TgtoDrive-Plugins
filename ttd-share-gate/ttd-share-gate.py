@@ -1,4 +1,4 @@
-"""完整性守门分享 v0.3.0：115监控目录（填路径名或ID，可填影视媒体库主目录全库筛选）→按单个片目判完整→
+"""完整性守门分享 v0.3.1：115监控目录（填路径名或ID，可填影视媒体库主目录全库筛选）→按单个片目判完整→
 移入本体转存目录→触发本体自建分享扫描。
 片目收集：递归下钻，文件夹名带 {tmdb-} 的即片目单元；不带 tmdb 的继续下钻（深度上限4层），
 不带 tmdb 但直属有视频且子目录无 tmdb 片目的文件夹也作片目；监控目录直属视频文件作单元。
@@ -13,7 +13,7 @@
 PLUGIN_MANIFEST = {'author': 'β',
  'description': '两个目录别搞混：本体自建分享侧选任意空目录当中转（不是真目录、勿放文件、关定时扫描，插件自动读自动清空）；插件侧监控目录才是真目录，可填影视媒体库主目录全库筛选，也可填子分类或单个片目目录，填ID或路径。路径格式：从115根目录开始逐层用/分隔，如 '
                 '影视媒体库 或 '
-                '影视媒体库/剧集/日韩剧集，不要带开头/、不要带115网盘前缀、目录名与115里完全一致。插件自动下钻按单个片目（文件夹名带{tmdb-}的即片目）筛选，分类/中间层文件夹永远不判定、不移动、不删除，移动/删除前有硬护栏断言。每轮最多新判定60个片目、最多放行20个，判定结果缓存24小时（指纹未变留监控的跳过重判），首次全库扫描需要多轮。检查完整性开（默认）：电影直接放行、剧集TMDB完结+集齐才放行；关掉则有视频直接放行。放行自动移入本体中转空目录生成免转存分享strm（本体删源进回收站）；未完结/缺集留在监控目录。清理：片目无视频空文件夹/纯附属10分钟无变化删进115回收站，已放行联动删本地普通strm+字幕+附属（分享strm不删）。',
+                '影视媒体库/剧集/日韩剧集，不要带开头/、不要带115网盘前缀、目录名与115里完全一致。插件自动下钻按单个片目（文件夹名带{tmdb-}的即片目）筛选，分类/中间层文件夹永远不判定、不移动、不删除，移动/删除前有硬护栏断言。每轮最多新判定60个片目、最多放行20个，判定结果缓存24小时（指纹未变留监控的跳过重判），首次全库扫描需要多轮。检查完整性开（默认）：文件夹名带{tmdb-编号}或[tmdb-编号]优先按编号查TMDB判电影/剧集（文件名特殊字符识别失败也不卡），没编号才按文件名识别；电影直接放行、剧集TMDB完结+集齐才放行；关掉则有视频直接放行。放行自动移入本体中转空目录生成免转存分享strm（本体删源进回收站）；未完结/缺集留在监控目录。清理：片目无视频空文件夹/纯附属10分钟无变化删进115回收站，已放行联动删本地普通strm+字幕+附属（分享strm不删）。',
  'id': 'ttd-share-gate',
  'inputs': [{'default': 'check',
              'label': '运行动作',
@@ -61,17 +61,9 @@ PLUGIN_MANIFEST = {'author': 'β',
              'name': 'local_strm_root',
              'type': 'text'},
             {'default': False, 'label': '演练模式（只判断不移动不删除）', 'name': 'dry_run', 'type': 'boolean'}],
- 'name': '完整性守门分享',
- 'schema_version': 1,
- 'timeout': 600,
- 'ui': {'components': [{'style': {'tone': 'warning'},
-                        'text': '两个目录别搞混：①本体自建分享侧选任意空目录当中转（不是真目录、勿放文件、关定时扫描）；②插件侧监控目录才是真目录，可填影视媒体库主目录全库筛选，也可填子分类或单个片目目录，填ID或路径。路径格式：从115根目录开始逐层用/分隔，如 '
-                                '影视媒体库 或 '
-                                '影视媒体库/剧集/日韩剧集，不要带开头/、不要带115网盘前缀、目录名与115里完全一致。插件自动下钻按单个片目筛选，分类/中间层文件夹永远不会被判定、移动或删除。每轮最多新判定60个、放行20个，首次全库扫描需要多轮。另填令牌，定时选「定时守门检查」。检查完整性开（默认）：电影直接放行，剧集TMDB完结+集齐才放行；关掉有视频直接放行。分享不要取消，取消strm播不了。',
-                        'type': 'alert'}],
-        'layout': 'stack'},
- 'version': '0.3.0'}
-__version__ = "0.3.0"
+ 'name': '完整性守门分享'}
+
+__version__ = "0.3.1"
 import hashlib, json, os, re, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -83,7 +75,8 @@ SUB_EXTS = {"ass","srt","ssa","sub","vtt"}
 AUX_EXTS = SUB_EXTS | {"nfo","jpg","jpeg","png","webp","gif","bmp","json","txt","xml","md","url","ico"}
 ENDED = {"ended","canceled","cancelled"}
 TZ = timezone(timedelta(hours=8))
-TMDB_RE = re.compile(r"\{tmdb-\d+\}")
+TMDB_RE = re.compile(r"[{\[]tmdb-\d+[}\]]")
+TMDB_ID_RE = re.compile(r"[{\[]tmdb-(\d+)[}\]]")
 SEASON_RE = re.compile(r"^(season\s*\d+|s\d{1,2}|第\s*\d+\s*季|specials?|extras?)$", re.I)
 MAX_DEPTH = 4            # 片目收集下钻深度上限（监控目录为0层）
 JUDGE_PER_ROUND = 60     # 每轮最多新判定片目数
@@ -220,9 +213,30 @@ def judge(ctx, top_name, videos):
     if not videos:
         return False, "没有视频文件，等待", {}
     sample = videos[0]["name"]
-    # 文件夹名带 tmdb 标签优先
-    rec = None
-    m = re.search(r"\{tmdb-(\d+)\}", top_name)
+    eps = [ep_of(v["name"]) for v in videos]
+    eps = [e for e in eps if e and e[0] > 0]
+    # 文件夹名带 tmdb 编号优先：按编号查详情判电影/剧集，不依赖文件名识别
+    # （文件名带间隔号等特殊字符时本体识别会失败，如《熊出没·重返地球》）
+    m = TMDB_ID_RE.search(top_name or "")
+    if m:
+        tmdb_id = m.group(1)
+        folder_title = TMDB_ID_RE.sub("", top_name).strip()
+        # 有集数标记先查剧集，没有先查电影，避免同编号电影/剧集撞号误判
+        kinds = ("tv","movie") if eps else ("movie","tv")
+        d = None; kind = ""
+        for k in kinds:
+            try:
+                data = ctx.api("GET","/api/media/details/tmdb/%s/%s" % (k, tmdb_id)).get("data") or {}
+            except Exception:
+                continue
+            if data.get("title") or data.get("name"):
+                d, kind = data, k; break
+        if d is not None:
+            title = d.get("title") or d.get("name") or folder_title
+            if kind == "movie":
+                return True, "电影《%s》直接放行（文件夹tmdb编号）" % title, {"title":title,"tmdb_id":tmdb_id,"type":"电影"}
+            return _judge_tv(title, tmdb_id, d, eps)
+        # 编号查不到详情：落回文件名识别，不直接判死
     try:
         rec = ctx.api("POST","/api/ai-media-parser/recognize",
                       {"filename":sample,"parent_name":top_name})
@@ -234,8 +248,6 @@ def judge(ctx, top_name, videos):
         return False, "未识别，留监控目录（改成标准命名后自动再判）", {}
     tmdb_id, mtype = str(rec.get("tmdb_id") or ""), (rec.get("media_type") or "").upper()
     title = rec.get("standard_title") or top_name
-    eps = [ep_of(v["name"]) for v in videos]
-    eps = [e for e in eps if e and e[0] > 0]
     if mtype == "MOVIE" or not eps:
         return True, "电影《%s》直接放行" % title, {"title":title,"tmdb_id":tmdb_id,"type":"电影"}
     # 剧集
@@ -243,6 +255,9 @@ def judge(ctx, top_name, videos):
         d = ctx.api("GET","/api/media/details/tmdb/tv/%s" % tmdb_id).get("data") or {}
     except Exception as e:
         return False, "TMDB详情失败，下一轮重试：%s" % e, {"title":title}
+    return _judge_tv(title, tmdb_id, d, eps)
+
+def _judge_tv(title, tmdb_id, d, eps):
     status = str(d.get("status") or "")
     total = int(d.get("number_of_episodes") or 0)
     have = sorted(set(eps))
@@ -338,14 +353,14 @@ def build_local_index(roots):
             base=os.path.basename(dp)
             if base in SHARE_DIR_NAMES: continue
             index["name"].setdefault(base,[]).append(Path(dp))
-            m=re.search(r"\{tmdb-\d+\}", base)
+            m=TMDB_RE.search(base)
             if m: index["tag"].setdefault(m.group(0),[]).append(Path(dp))
     return index
 
 def find_local_dirs(roots, name, index=None):
     """在映射出的普通strm库里按 {tmdb-id}（优先）或同名找项目目录。
     分享影视库/分享strm待整理/未识别不在搜索根内，绝不会匹配到。"""
-    m=re.search(r"\{tmdb-(\d+)\}", name)
+    m=TMDB_ID_RE.search(name)
     tag="{tmdb-%s}"%m.group(1) if m else None
     if index is not None:
         return list(index["tag"].get(tag,[])) if tag else list(index["name"].get(name,[]))
