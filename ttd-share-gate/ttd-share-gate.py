@@ -1,4 +1,4 @@
-"""完整性守门分享 v0.3.2：115监控目录（填路径名或ID，可填影视媒体库主目录全库筛选）→按单个片目判完整→
+"""完整性守门分享 v0.3.3：115监控目录（填路径名或ID，可填影视媒体库主目录全库筛选）→按单个片目判完整→
 移入本体转存目录→触发本体自建分享扫描。
 片目收集：递归下钻，文件夹名带 {tmdb-} 的即片目单元；不带 tmdb 的继续下钻（深度上限4层），
 不带 tmdb 但直属有视频且子目录无 tmdb 片目的文件夹也作片目；监控目录直属视频文件作单元。
@@ -8,12 +8,17 @@
 检查完整性关：有视频的片目直接放行，不查 TMDB 完结/缺集；清理逻辑照常。
 清理：片目单元无视频（空文件夹/纯附属），内容指纹连续10分钟无变化、无新入库才删除进115回收站（防误删）；
 已放行片目对应的网盘侧本地普通strm+字幕+附属文件（含mediainfo.json）联动删除并清空壳目录；每轮另扫网盘侧已放行片目只剩mediainfo.json的空壳一并清掉。分享侧（分享影视库）只读不碰，分享strm绝不删。
-不取消分享；放行删源由本体扫描完成。"""
+不取消分享；放行删源由本体扫描完成。
+Emby增量刷新（v0.3.3）：每轮放行/清理的变化路径存账本累积，批次结束（中转清空且本轮无新放行）
+一次性通知Emby路径级刷新（/Library/Media/Updated），没变化零调用；通知失败保留重试，
+连续失败3轮降级一次全库刷新。Emby密钥留空=不通知；演练只记录不发。分享侧只通知刷新、文件永不删。"""
 
 PLUGIN_MANIFEST = {'author': 'β',
  'description': '两个目录别搞混：本体自建分享侧选任意空目录当中转（不是真目录、勿放文件、关定时扫描，插件自动读自动清空）；插件侧监控目录才是真目录，可填影视媒体库主目录全库筛选，也可填子分类或单个片目目录，填ID或路径。路径格式：从115根目录开始逐层用/分隔，如 '
                 '影视媒体库 或 '
-                '影视媒体库/剧集/日韩剧集，不要带开头/、不要带115网盘前缀、目录名与115里完全一致。插件自动下钻按单个片目（文件夹名带{tmdb-}的即片目）筛选，分类/中间层文件夹永远不判定、不移动、不删除，移动/删除前有硬护栏断言。每轮最多新判定60个片目、最多放行20个，判定结果缓存24小时（指纹未变留监控的跳过重判），首次全库扫描需要多轮。检查完整性开（默认）：文件夹名带{tmdb-编号}或[tmdb-编号]优先按编号查TMDB判电影/剧集（文件名特殊字符识别失败也不卡），没编号才按文件名识别；电影直接放行、剧集TMDB完结+集齐才放行；关掉则有视频直接放行。放行自动移入本体中转空目录生成免转存分享strm（本体删源进回收站）；未完结/缺集留在监控目录。清理：片目无视频空文件夹/纯附属10分钟无变化删进115回收站，已放行联动删网盘侧本地普通strm+字幕+附属（含mediainfo.json）并清空壳目录，每轮另扫已放行只剩mediainfo.json的空壳一并清；分享侧（分享影视库）只读不碰、分享strm不删。',
+                '影视媒体库/剧集/日韩剧集，不要带开头/、不要带115网盘前缀、目录名与115里完全一致。插件自动下钻按单个片目（文件夹名带{tmdb-}的即片目）筛选，分类/中间层文件夹永远不判定、不移动、不删除，移动/删除前有硬护栏断言。每轮最多新判定60个片目、最多放行20个，判定结果缓存24小时（指纹未变留监控的跳过重判），首次全库扫描需要多轮。检查完整性开（默认）：文件夹名带{tmdb-编号}或[tmdb-编号]优先按编号查TMDB判电影/剧集（文件名特殊字符识别失败也不卡），没编号才按文件名识别；电影直接放行、剧集TMDB完结+集齐才放行；关掉则有视频直接放行。放行自动移入本体中转空目录生成免转存分享strm（本体删源进回收站）；未完结/缺集留在监控目录。清理：片目无视频空文件夹/纯附属10分钟无变化删进115回收站，已放行联动删网盘侧本地普通strm+字幕+附属（含mediainfo.json）并清空壳目录，每轮另扫已放行只剩mediainfo.json的空壳一并清；分享侧（分享影视库）只读不碰、分享strm不删。 '
+                'Emby增量刷新：批次结束（中转清空且无新放行）自动通知Emby只刷变化路径，没变化不扫；Emby地址/密钥留空自动读本体已配的Emby刷新配置，连续失败3轮降级一次全库刷新。',
+ 'entry': 'plugin.py',
  'id': 'ttd-share-gate',
  'inputs': [{'default': 'check',
              'label': '运行动作',
@@ -60,7 +65,24 @@ PLUGIN_MANIFEST = {'author': 'β',
              'label': '本地普通strm库路径（可空）',
              'name': 'local_strm_root',
              'type': 'text'},
-            {'default': False, 'label': '演练模式（只判断不移动不删除）', 'name': 'dry_run', 'type': 'boolean'}],
+            {'default': False, 'label': '演练模式（只判断不移动不删除）', 'name': 'dry_run', 'type': 'boolean'},
+            {'default': 'http://192.168.3.55:8096',
+             'help': 'Emby地址，批次结束自动增量刷新用；留空自动读本体已配的Emby刷新地址',
+             'label': 'Emby地址',
+             'name': 'emby_url',
+             'type': 'text'},
+            {'help': 'Emby网页→设置→高级→API密钥→新建。留空自动读本体已配的Emby刷新密钥，都没有才不通知。保存在本机settings.json，不要分享',
+             'label': 'Emby API密钥（可空）',
+             'name': 'emby_api_key',
+             'type': 'password'},
+            {'help': 'Emby容器内strm根目录。留空自动读本体路径映射（默认/strm），映射不同才改',
+             'label': 'Emby侧strm根路径',
+             'name': 'emby_path_prefix',
+             'type': 'text'},
+            {'help': '留空自动认/app/strm和/vol1/1000/TgtoDrive/strm；路径换算不对才填',
+             'label': '本机strm根路径（可空）',
+             'name': 'emby_host_prefix',
+             'type': 'text'}],
  'name': '完整性守门分享',
  'schema_version': 1,
  'timeout': 600,
@@ -69,8 +91,9 @@ PLUGIN_MANIFEST = {'author': 'β',
                                 '影视媒体库 或 '
                                 '影视媒体库/剧集/日韩剧集，不要带开头/、不要带115网盘前缀、目录名与115里完全一致。插件自动下钻按单个片目筛选，分类/中间层文件夹永远不会被判定、移动或删除。每轮最多新判定60个、放行20个，首次全库扫描需要多轮。另填令牌，定时选「定时守门检查」。检查完整性开（默认）：电影直接放行，剧集TMDB完结+集齐才放行；关掉有视频直接放行。分享不要取消，取消strm播不了。',
                         'type': 'alert'}],
-        'layout': 'stack'}}
-__version__ = "0.3.2"
+        'layout': 'stack'},
+ 'version': '0.3.3'}
+__version__ = "0.3.3"
 import hashlib, json, os, re, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -390,7 +413,7 @@ def find_local_dirs(roots, name, index=None):
         if hits: break
     return hits
 
-def clean_local(roots, name, dry, index=None):
+def clean_local(roots, name, dry, index=None, changed=None):
     """删已放行/已清理项目对应的本地普通strm+字幕+附属。返回说明或None(无本地目录)。
     核对：目录内每个.strm内容必须是普通play115，出现play115share整目录跳过。"""
     if not roots:
@@ -422,9 +445,10 @@ def clean_local(roots, name, dry, index=None):
     for dp,dn,fn in os.walk(d,topdown=False):
         try: os.rmdir(dp)
         except OSError: pass
+    if changed is not None: changed.append((str(d),"Deleted"))
     return "已删本地普通strm目录 %s（%s）"%(d,desc)
 
-def sweep_local_shells(roots, led, protected_names, protected_tags, dry, index=None):
+def sweep_local_shells(roots, led, protected_names, protected_tags, dry, index=None, changed=None):
     """清网盘侧普通strm库里已放行/已清115片目只剩 mediainfo.json 的空壳目录。
     红线：只扫 roots（网盘侧普通strm库，分享目录不在根内且逐目录再断言），
     分享侧（分享影视库）只读不碰；仍在监控目录的片目（protected）不动；
@@ -476,6 +500,7 @@ def sweep_local_shells(roots, led, protected_names, protected_tags, dry, index=N
             except OSError: pass
         if not d.exists():
             removed+=1
+            if changed is not None: changed.append((str(d),"Deleted"))
     return removed, ("已清网盘侧空壳目录%d个（mediainfo.json共%d个），"
                      "未完结留监控片目未动，分享侧未碰" % (removed, total_media))
 
@@ -620,6 +645,127 @@ def guard_reason(unit, entries, videos):
         return "直接子目录含{tmdb-}片目（%s），疑似分类层，护栏拒绝移动/删除" % "、".join(tmdb_subs[:5])
     return ""
 
+
+# ---------- Emby 路径式增量刷新 ----------
+STRM_BASES = ("/app/strm", "/vol1/1000/TgtoDrive/strm")
+def emby_cfg(params):
+    """Emby配置：插件设置优先，留空自动读本体已配的分享整理Emby刷新
+    （ENV_115_SHARE_STRM_ORGANIZE_EMBY_HOST/API_KEY/PATH_MAPPING），都没有才不通知。"""
+    url=(params.get("emby_url") or "").strip() or _env_value("ENV_115_SHARE_STRM_ORGANIZE_EMBY_HOST") or "http://192.168.3.55:8096"
+    key=(params.get("emby_api_key") or "").strip() or _env_value("ENV_115_SHARE_STRM_ORGANIZE_EMBY_API_KEY")
+    mapping=_env_value("ENV_115_SHARE_STRM_ORGANIZE_EMBY_PATH_MAPPING")
+    host=(params.get("emby_host_prefix") or "").strip().rstrip("/")
+    prefix=(params.get("emby_path_prefix") or "").strip().rstrip("/")
+    if mapping and "=>" in mapping:
+        mh,mp=[x.strip().rstrip("/") for x in mapping.split("=>",1)]
+        host=host or mh; prefix=prefix or mp
+    return {"url":url.rstrip("/"),"key":key,"host":host,"prefix":prefix or "/strm"}
+
+def emby_convert(path, params):
+    """宿主/TgtoDrive容器内strm路径 → Emby容器内路径。认不出返回空串。"""
+    path=str(path); cfg=emby_cfg(params)
+    bases=[cfg["host"]] if cfg["host"] else []
+    for b in STRM_BASES:
+        if b not in bases: bases.append(b)
+    for b in bases:
+        if b and (path==b or path.startswith(b+"/")):
+            rel=path[len(b):].lstrip("/")
+            return cfg["prefix"]+("/"+rel if rel else "")
+    return ""
+
+def share_roots():
+    """分享侧根目录（只读定位新生成分享strm用，绝不删）。"""
+    out=[]
+    for base in STRM_BASES:
+        bp=Path(base)
+        if not bp.is_dir(): continue
+        for name in SHARE_DIR_NAMES:
+            d=bp/name
+            if d.is_dir() and d not in out: out.append(d)
+        # 分享目录也可能在 115网盘 子层
+        for sub in bp.iterdir():
+            if sub.is_dir():
+                for name in SHARE_DIR_NAMES:
+                    d=sub/name
+                    if d.is_dir() and d not in out: out.append(d)
+    return out
+
+def find_share_dir(name):
+    """在分享侧按{tmdb-}或同名定位片目目录（只读）。找不到返回空串。"""
+    m=TMDB_ID_RE.search(name or "")
+    tag="{tmdb-%s}"%m.group(1) if m else None
+    for root in share_roots():
+        for dp,dn,fn in os.walk(root):
+            base=os.path.basename(dp)
+            if (tag and tag in base) or (not tag and base==name):
+                return dp
+    return ""
+
+def emby_post(params, path, body=None):
+    cfg=emby_cfg(params); url=cfg["url"]; key=cfg["key"]
+    req=urllib.request.Request(url+path, method="POST",
+        data=json.dumps(body).encode() if body is not None else b"",
+        headers={"Content-Type":"application/json","X-Emby-Token":key})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        r.read()
+        return r.status
+
+def emby_flush(led, params, dry, lines):
+    """批次结束时把账本累积的变化路径一次性通知Emby。返回说明或空串。
+    没累积/没填密钥=零调用；失败保留累积，连续3轮失败降级全库刷新后清累积。"""
+    pending=led.get("emby_pending") or []
+    if not pending:
+        return ""
+    if not emby_cfg(params)["key"]:
+        return "Emby未填API密钥且本体未配Emby刷新，%d个变化路径只累积不通知（填密钥后批次结束自动增量刷新）" % len(pending)
+    updates=[]; unresolved=[]
+    for e in pending:
+        path=e.get("path") or ""
+        if e.get("share_name") and not path:
+            path=find_share_dir(e["share_name"])
+            if not path:
+                e["tries"]=int(e.get("tries") or 0)+1
+                if e["tries"]>=3:
+                    roots=share_roots()
+                    path=str(roots[0]) if roots else ""
+                    e["type"]="Modified"
+                if not path:
+                    unresolved.append(e); continue
+            e["path"]=path
+        conv=emby_convert(path, params)
+        if not conv:
+            unresolved.append(e); continue
+        updates.append({"Path":conv,"UpdateType":e.get("type") or "Modified"})
+    # 去重
+    seen=set(); uniq=[]
+    for u in updates:
+        k=(u["Path"],u["UpdateType"])
+        if k not in seen: seen.add(k); uniq.append(u)
+    if dry:
+        return "[演练] 批次结束将通知Emby增量刷新%d个路径（未resolved %d个），不实际发送" % (len(uniq),len(unresolved))
+    if not uniq:
+        led["emby_pending"]=unresolved
+        return "Emby变化路径%d个暂未定位到分享目录，保留下轮重试" % len(unresolved)
+    try:
+        emby_post(params,"/Library/Media/Updated",{"Updates":uniq})
+    except Exception as ex:
+        led["emby_fail_count"]=int(led.get("emby_fail_count") or 0)+1
+        if led["emby_fail_count"]>=3:
+            try:
+                emby_post(params,"/Library/Refresh",None)
+                led["emby_pending"]=[]; led["emby_fail_count"]=0
+                return "Emby路径通知连续失败3轮，已降级触发一次全库刷新并清累积（%d个路径）" % len(uniq)
+            except Exception as ex2:
+                led["emby_pending"]=pending
+                return "Emby路径通知与全库刷新均失败（%s），保留累积下轮重试" % ex2
+        led["emby_pending"]=pending
+        return "Emby路径通知失败（%s），保留%d个变化路径下轮重试（连续失败%d/3）" % (ex,len(pending),led["emby_fail_count"])
+    led["emby_pending"]=unresolved
+    led["emby_fail_count"]=0
+    msg="已通知Emby增量刷新%d个变化路径（只扫变化处，不全库）" % len(uniq)
+    if unresolved: msg+="；另%d个未定位保留下轮" % len(unresolved)
+    return msg
+
 def ui_table(records):
     rows = [[r.get("time",""),r.get("name",""),r.get("action",""),r.get("detail","")] for r in records[-30:][::-1]]
     return {"type":"table","label":"最近记录","headers":["时间","项目","动作","说明"],"rows":rows} if rows else {"type":"text","text":"暂无记录"}
@@ -631,9 +777,9 @@ def run(params, context):
     action = (params or {}).get("action") or "check"
     if action == "status":
         queued_ok = sum(1 for c in led["judge_cache"].values() if c.get("result")=="ok")
-        msg = "守门记录共%d条，已放行%d项，排队待放行%d项，判定缓存%d项，已清本地%d项，已清115无视频%d项。上次检查：%s" % (
+        msg = "守门记录共%d条，已放行%d项，排队待放行%d项，判定缓存%d项，已清本地%d项，已清115无视频%d项，Emby待通知变化路径%d个。上次检查：%s" % (
             len(led["records"]), len(led.get("released",{})), queued_ok, len(led["judge_cache"]),
-            len(led.get("cleaned_local",{})), len(led.get("cleaned_115",{})),
+            len(led.get("cleaned_local",{})), len(led.get("cleaned_115",{})), len(led.get("emby_pending") or []),
             datetime.fromtimestamp(led["last_check"],TZ).strftime("%Y-%m-%d %H:%M:%S") if led.get("last_check") else "从未")
         return {"message":msg,"ui":[{"type":"heading","text":"完整性守门分享"},
                 {"type":"alert","text":msg,"style":{"tone":"success"}},ui_table(led["records"])]}
@@ -668,6 +814,15 @@ def run(params, context):
     led["last_check"] = int(time.time())
     roots, roots_desc = local_strm_roots(ctx, params) if cleanup else ([], "")
     lines, moved = [staging_desc] + ([roots_desc] if cleanup else []), 0
+    changed=[]  # 本轮变化路径 (路径, Created/Deleted)，批次结束通知Emby
+    def note_changed():
+        if dry or not changed: return
+        pend=led.setdefault("emby_pending",[])
+        have={(e.get("path"),e.get("type")) for e in pend}
+        for path,typ in changed:
+            if (path,typ) not in have:
+                pend.append({"path":path,"type":typ,"time":now_str()}); have.add((path,typ))
+        changed.clear()
     # 本地普通strm索引只建一次，本轮联动清理复用
     _local_index=[None]
     def local_index():
@@ -691,7 +846,7 @@ def run(params, context):
         for fid,info in list(led.get("released",{}).items()):
             if fid in led.get("cleaned_local",{}): continue
             try:
-                desc = clean_local(roots, info.get("name",""), dry, local_index())
+                desc = clean_local(roots, info.get("name",""), dry, local_index(), changed)
             except Exception as e:
                 desc = "本地清理失败：%s，下一轮重试"%e
             if desc is None:
@@ -713,7 +868,7 @@ def run(params, context):
             m=TMDB_ID_RE.search(u["name"] or "")
             if m: protected_tags.add(m.group(1))
         try:
-            shell_n, shell_desc = sweep_local_shells(roots, led, protected_names, protected_tags, dry, local_index())
+            shell_n, shell_desc = sweep_local_shells(roots, led, protected_names, protected_tags, dry, local_index(), changed)
         except Exception as e:
             shell_n, shell_desc = 0, "空壳清理失败：%s，下一轮重试" % e
         lines.append(shell_desc)
@@ -815,7 +970,7 @@ def run(params, context):
             led.get("no_video_state",{}).pop(fid,None)
             cache.pop(fid,None)
             try:
-                desc=clean_local(roots,name,False,local_index())
+                desc=clean_local(roots,name,False,local_index(),changed)
                 if desc:
                     lines.append("《%s》%s"%(path,desc)); led["records"].append({"time":now_str(),"name":path,"action":"清理本地","detail":desc})
             except Exception as e:
@@ -871,6 +1026,9 @@ def run(params, context):
             release_queued.append(u); continue
         moved+=1; stats["released"]+=1
         led.setdefault("released",{})[fid]={"name":name,"path":path,"time":now_str(),"detail":detail}
+        pend=led.setdefault("emby_pending",[])
+        if not any(e.get("share_name")==name for e in pend):
+            pend.append({"share_name":name,"type":"Created","time":now_str()})
         cache.pop(fid,None)
         lines.append("%s（%s），已移入本体转存目录"%(detail,path))
         led["records"].append({"time":now_str(),"name":path,"action":"放行","detail":detail})
@@ -878,6 +1036,18 @@ def run(params, context):
         r=ctx.api("POST","/api/115-self-share-strm/run",{})
         led["last_trigger"]=int(time.time())
         lines.append("已触发本体自建分享扫描（%s）：%s" % (target_src, r.get("message","")))
+    note_changed()
+    # 批次结束=中转已空（本轮能走到这里）且本轮无新放行 → 一次性通知Emby增量刷新
+    if moved==0:
+        try:
+            emby_msg=emby_flush(led, params, dry, lines)
+        except Exception as e:
+            emby_msg="Emby增量刷新异常：%s，累积保留下轮重试" % e
+        if emby_msg:
+            lines.append(emby_msg)
+            led["records"].append({"time":now_str(),"name":"Emby刷新","action":"演练通知" if dry else "增量刷新","detail":emby_msg})
+    elif led.get("emby_pending"):
+        lines.append("Emby变化路径已累积%d个，批次结束（中转清空且无新放行）时一次性增量刷新" % len(led["emby_pending"]))
     summary=("本轮收集片目%d个（中间层%d个未判定），判定%d个，缓存跳过%d个，排队待判定%d个，"
              "留监控%d个，无视频%d个，护栏跳过%d个，%s%d个，排队待放行%d个" % (
              len(units),collect_stats.get("intermediate",0),stats["judged"],cache_skipped,
