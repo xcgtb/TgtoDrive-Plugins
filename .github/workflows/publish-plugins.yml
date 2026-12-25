@@ -1,0 +1,16 @@
+name: Publish plugins
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["ttd-chase-desk/**","ttd-wheel/**","ttd-share-gate/**","strm-incremental-sync/**","scripts/publish_plugins.py",".github/workflows/publish-plugins.yml"]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/publish_plugins.py
+        env:
+          GH_TOKEN: ${{ github.token }}
