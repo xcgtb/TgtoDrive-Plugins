@@ -1,10 +1,13 @@
-"""完整性守门分享 v0.3.4：115监控目录（填路径名或ID，可填影视媒体库主目录全库筛选）→按单个片目判完整→
+"""完整性守门分享 v0.3.5：115监控目录（填路径名或ID，可填影视媒体库主目录全库筛选）→按单个片目判完整→
 移入本体转存目录→触发本体自建分享扫描。
 片目收集：递归下钻，文件夹名带 {tmdb-} 的即片目单元；不带 tmdb 的继续下钻（深度上限4层），
 不带 tmdb 但直属有视频且子目录无 tmdb 片目的文件夹也作片目；监控目录直属视频文件作单元。
 分类/中间层文件夹永远不判定、不移动、不删除；移动/删除前硬护栏断言目标不是分类层。
 分批：账本缓存每片目判定（指纹未变留监控的24小时内跳过重判），每轮最多新判定60个、最多放行20个。
 检查完整性开（默认）：电影直接放行；剧集整部完结且集齐放行，整部未完结但已入库的每一季都季完结（该季集数齐且下一集不在本季）也放行（v0.3.4，国产剧/留第二季钩子的剧不用等整部完结）；季未完结/缺集/未识别留监控目录。
+v0.3.5 按季判定真正落地：本体详情接口不给季数据（只有总集数/总季数），改读本体 user.env 里已配的
+TMDB API Key 直连 TMDB 拿每季集数与下一集，只存一季的长剧（如11季只存第11季26集）该季集齐无缺号即放行；
+多季混合时已入库每一季都必须集齐，有一季缺集整部不放行（放行单位是整个片目目录，不拆季移动）。
 检查完整性关：有视频的片目直接放行，不查 TMDB 完结/缺集；清理逻辑照常。
 清理：片目单元无视频（空文件夹/纯附属），内容指纹连续10分钟无变化、无新入库才删除进115回收站（防误删）；
 已放行片目对应的网盘侧本地普通strm+字幕+附属文件（含mediainfo.json）联动删除并清空壳目录；每轮另扫网盘侧已放行片目只剩mediainfo.json的空壳一并清掉。分享侧（分享影视库）只读不碰，分享strm绝不删。
@@ -12,7 +15,8 @@
 Emby增量刷新（v0.3.3）：每轮放行/清理的变化路径存账本累积，批次结束（中转清空且本轮无新放行）
 一次性通知Emby路径级刷新（/Library/Media/Updated），没变化零调用；通知失败保留重试，
 连续失败3轮降级一次全库刷新。Emby密钥留空=不通知；演练只记录不发。分享侧只通知刷新、文件永不删。"""
-__version__ = "0.3.4"
+__version__ = "0.3.5"
+LOGIC_VERSION = "0.3.5-season"  # 判定逻辑版本：变化时旧判定缓存失效重判
 import hashlib, json, os, re, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -206,6 +210,36 @@ def judge(ctx, top_name, videos):
         return False, "TMDB详情失败，下一轮重试：%s" % e, {"title":title}
     return _judge_tv(title, tmdb_id, d, eps)
 
+_TMDB_CACHE = {}
+def tmdb_tv_seasons(tmdb_id):
+    """本体详情接口不给季数据：读本体 user.env 已配的 TMDB Key 直连 TMDB 拿每季集数/下一集。
+    Key 只从本体配置读、不写进插件包。返回 dict 或 None（拿不到不猜，退回旧判定）。"""
+    if not tmdb_id:
+        return None
+    if tmdb_id in _TMDB_CACHE:
+        return _TMDB_CACHE[tmdb_id]
+    key = _env_value("ENV_TMDB_API_KEY")
+    if not key:
+        return None
+    base = (_env_value("ENV_TMDB_API_BASE_URL") or "https://api.themoviedb.org/3").rstrip("/")
+    url = "%s/tv/%s?api_key=%s&language=zh-CN" % (base, tmdb_id, urllib.parse.quote(key))
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent":"Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            d = json.load(r)
+    except Exception:
+        return None
+    seasons = {}
+    for sd in d.get("seasons") or []:
+        try: seasons[int(sd.get("season_number"))] = int(sd.get("episode_count") or 0)
+        except (TypeError,ValueError): pass
+    out = {"seasons":seasons, "next_episode_to_air":d.get("next_episode_to_air"),
+           "last_episode_to_air":d.get("last_episode_to_air"),
+           "status":d.get("status") or "", "number_of_episodes":d.get("number_of_episodes"),
+           "number_of_seasons":d.get("number_of_seasons")}
+    _TMDB_CACHE[tmdb_id] = out
+    return out
+
 def _judge_tv(title, tmdb_id, d, eps):
     status = str(d.get("status") or "")
     total = int(d.get("number_of_episodes") or 0)
@@ -219,51 +253,53 @@ def _judge_tv(title, tmdb_id, d, eps):
     for s,es in sorted(by_season.items()):
         miss = [x for x in range(1,max(es)+1) if x not in es]
         if miss: gaps.append("S%02d缺%s" % (s,",".join(str(x) for x in miss[:20])))
-    if status.lower() in ENDED:
-        if not total:
-            return False, "《%s》TMDB无总集数，留监控目录" % info["title"], info
-        if len(have) < total:
-            return False, "《%s》已完结但缺集：已有%d/%d集%s，留监控目录" % (
-                info["title"],len(have),total,("；"+ "；".join(gaps)) if gaps else ""), info
-        if gaps:
-            return False, "《%s》集数够但有缺号：%s，留监控目录" % (info["title"],"；".join(gaps)), info
+    present = sorted(s for s in by_season if s >= 1)
+    if status.lower() in ENDED and total and len(have) >= total and not gaps:
         return True, "《%s》已完结且集齐（%d/%d集），放行" % (info["title"],len(have),total), info
-    # 整部未完结：已入库的每一季都季完结也放行（国产剧/留第二季钩子不用等整部完结）
-    # 季完结 = 该季集数达到TMDB该季总集数、无缺号，且下一集不在本季（在下一季或暂无下一集）
+    # 按季判定（v0.3.5）：已入库的每一季都季完结集齐就放行，不要求整部完结/存全所有季。
+    # 季完结 = 该季集号连续1..N、N达到TMDB该季总集数，且下一集不在已入库季（在下一季或暂无下一集）。
+    # 多季混合有一季缺集整部不放行：放行单位是整个片目目录移入中转，不拆季移动，护栏优先。
     seasons = {}
     for sd in d.get("seasons") or []:
         try: seasons[int(sd.get("season_number"))] = int(sd.get("episode_count") or 0)
         except (TypeError,ValueError): pass
-    present = sorted(s for s in by_season if s >= 1)
-    nxt = d.get("next_episode_to_air") or {}
-    last = d.get("last_episode_to_air") or {}
-    # 本体详情接口不给季数据/下一集（2026-12-25实测只有总集数/总季数）：
-    # 退用总集数判定——已有集数达到TMDB总集数、入库季数达到总季数、无缺号即季完结放行。
-    # TMDB总集数一般是整季规划集数，在播剧集齐前达不到总数，不会提前放行。
-    if not present or not seasons:
+    nxt = d.get("next_episode_to_air")
+    if not seasons:
+        # 本体详情接口不给季数据（2026-12-25实测只有总集数/总季数，季集接口409未启用）：
+        # 直连TMDB拿季数据（Key读本体user.env已配的ENV_TMDB_API_KEY，不写进插件包）
+        td = tmdb_tv_seasons(tmdb_id)
+        if td:
+            seasons = td["seasons"]; nxt = td.get("next_episode_to_air")
+            if not status: status = td.get("status") or ""
+            if not total: total = int(td.get("number_of_episodes") or 0)
+    if not present:
+        return False, "《%s》无季集标记，留监控目录" % info["title"], info
+    if not seasons:
+        # TMDB直连也拿不到（没配Key/网络失败）：退回v0.3.4总集数判定，不猜季集数
         n_seasons = int(d.get("number_of_seasons") or 0)
-        if present and total and len(have) >= total and n_seasons and len(present) >= n_seasons and not gaps:
+        if total and len(have) >= total and n_seasons and len(present) >= n_seasons and not gaps:
             return True, "《%s》整部未完结（%s）但集齐总集数（%d/%d集、%d季），季完结放行" % (
                 info["title"],status or "未知",len(have),total,n_seasons), info
-        return False, "《%s》TMDB未完结（%s），已有%d/%s集，留监控目录" % (
+        return False, "《%s》TMDB未完结（%s），已有%d/%s集（季数据不可用，退总集数判定），留监控目录" % (
             info["title"],status or "未知",len(have),total or "?"), info
-    if "next_episode_to_air" not in d and "last_episode_to_air" not in d:
-        return False, "《%s》TMDB未完结（%s），已有%d集，留监控目录" % (info["title"],status or "未知",len(have)), info
     if gaps:
         return False, "《%s》有缺号：%s，留监控目录" % (info["title"],"；".join(gaps)), info
     for s in present:
         want = seasons.get(s) or 0
-        if not want or len(by_season[s]) < want:
-            return False, "《%s》S%02d未集齐：已有%d/%s集，留监控目录" % (
-                info["title"],s,len(by_season[s]),want or "?"), info
+        if not want:
+            return False, "《%s》S%02d在TMDB无该季集数，留监控目录" % (info["title"],s), info
+        if len(by_season[s]) < want or max(by_season[s]) < want:
+            return False, "《%s》S%02d未集齐：已有%d/%d集，留监控目录" % (
+                info["title"],s,len(by_season[s]),want), info
+    nxt = nxt or {}
     try: nxt_season = int(nxt.get("season_number")) if nxt else None
     except (TypeError,ValueError): nxt_season = None
     if nxt_season is not None and nxt_season in present:
         return False, "《%s》S%02d还在播（下一集E%s），季未完结留监控目录" % (
             info["title"],nxt_season,nxt.get("episode_number") or "?"), info
-    return True, "《%s》整部未完结（%s）但已入库季完结集齐（%s，共%d集），放行" % (
+    return True, "《%s》整部未完结（%s）但已入库季完结集齐（%s，共%d集），按季放行" % (
         info["title"],status or "未知",
-        "、".join("S%02d %d集" % (s,len(by_season[s])) for s in present),len(have)), info
+        "、".join("S%02d %d/%d集" % (s,len(by_season[s]),seasons[s]) for s in present),len(have)), info
 
 # 分享strm固定目录名（本体写死在 strm/115网盘 下），永不进入删除搜索根
 SHARE_DIR_NAMES = {"分享影视库","分享strm待整理","分享strm未识别"}
@@ -845,6 +881,7 @@ def run(params, context):
         u["fp"]=unit_fingerprint(u)
         c=cache.get(u["fid"])
         if (not c or c.get("fp")!=u["fp"]
+                or c.get("logic_version")!=LOGIC_VERSION
                 or c.get("check_completeness")!=check_comp
                 or c.get("cleanup_enabled")!=cleanup):
             candidates.append((0,u)); continue
@@ -863,7 +900,7 @@ def run(params, context):
     def set_cache(u,result,detail,info=None,video_count=0):
         cache[u["fid"]]={"name":u["name"],"path":u["path"],"fp":u["fp"],"result":result,
                          "detail":detail,"info":info or {},"video_count":video_count,
-                         "judged_at":int(time.time()),
+                         "judged_at":int(time.time()),"logic_version":LOGIC_VERSION,
                          "check_completeness":check_comp,"cleanup_enabled":cleanup}
     # 判定阶段：每轮最多 JUDGE_PER_ROUND 个（上次判定最旧优先轮转）
     for _,u in judge_now:
