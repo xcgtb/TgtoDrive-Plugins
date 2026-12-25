@@ -1,10 +1,10 @@
-"""完整性守门分享 v0.3.3：115监控目录（填路径名或ID，可填影视媒体库主目录全库筛选）→按单个片目判完整→
+"""完整性守门分享 v0.3.4：115监控目录（填路径名或ID，可填影视媒体库主目录全库筛选）→按单个片目判完整→
 移入本体转存目录→触发本体自建分享扫描。
 片目收集：递归下钻，文件夹名带 {tmdb-} 的即片目单元；不带 tmdb 的继续下钻（深度上限4层），
 不带 tmdb 但直属有视频且子目录无 tmdb 片目的文件夹也作片目；监控目录直属视频文件作单元。
 分类/中间层文件夹永远不判定、不移动、不删除；移动/删除前硬护栏断言目标不是分类层。
 分批：账本缓存每片目判定（指纹未变留监控的24小时内跳过重判），每轮最多新判定60个、最多放行20个。
-检查完整性开（默认）：电影直接放行，剧集 TMDB 已完结且集数齐才放行，未完结/缺集/未识别留监控目录。
+检查完整性开（默认）：电影直接放行；剧集整部完结且集齐放行，整部未完结但已入库的每一季都季完结（该季集数齐且下一集不在本季）也放行（v0.3.4，国产剧/留第二季钩子的剧不用等整部完结）；季未完结/缺集/未识别留监控目录。
 检查完整性关：有视频的片目直接放行，不查 TMDB 完结/缺集；清理逻辑照常。
 清理：片目单元无视频（空文件夹/纯附属），内容指纹连续10分钟无变化、无新入库才删除进115回收站（防误删）；
 已放行片目对应的网盘侧本地普通strm+字幕+附属文件（含mediainfo.json）联动删除并清空壳目录；每轮另扫网盘侧已放行片目只剩mediainfo.json的空壳一并清掉。分享侧（分享影视库）只读不碰，分享strm绝不删。
@@ -12,7 +12,7 @@
 Emby增量刷新（v0.3.3）：每轮放行/清理的变化路径存账本累积，批次结束（中转清空且本轮无新放行）
 一次性通知Emby路径级刷新（/Library/Media/Updated），没变化零调用；通知失败保留重试，
 连续失败3轮降级一次全库刷新。Emby密钥留空=不通知；演练只记录不发。分享侧只通知刷新、文件永不删。"""
-__version__ = "0.3.3"
+__version__ = "0.3.4"
 import hashlib, json, os, re, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -212,23 +212,58 @@ def _judge_tv(title, tmdb_id, d, eps):
     have = sorted(set(eps))
     info = {"title":d.get("title") or title,"tmdb_id":tmdb_id,"type":"剧集",
             "status":status,"total":total,"have":len(have)}
-    if status.lower() not in ENDED:
-        return False, "《%s》TMDB未完结（%s），已有%d集，留监控目录" % (info["title"],status or "未知",len(have)), info
-    if not total:
-        return False, "《%s》TMDB无总集数，留监控目录" % info["title"], info
-    # 缺集：每季从1连续，且总数齐
+    # 缺集：每季从1连续
     by_season = {}
     for s,e in have: by_season.setdefault(s,[]).append(e)
     gaps = []
     for s,es in sorted(by_season.items()):
         miss = [x for x in range(1,max(es)+1) if x not in es]
         if miss: gaps.append("S%02d缺%s" % (s,",".join(str(x) for x in miss[:20])))
-    if len(have) < total:
-        return False, "《%s》已完结但缺集：已有%d/%d集%s，留监控目录" % (
-            info["title"],len(have),total,("；"+ "；".join(gaps)) if gaps else ""), info
+    if status.lower() in ENDED:
+        if not total:
+            return False, "《%s》TMDB无总集数，留监控目录" % info["title"], info
+        if len(have) < total:
+            return False, "《%s》已完结但缺集：已有%d/%d集%s，留监控目录" % (
+                info["title"],len(have),total,("；"+ "；".join(gaps)) if gaps else ""), info
+        if gaps:
+            return False, "《%s》集数够但有缺号：%s，留监控目录" % (info["title"],"；".join(gaps)), info
+        return True, "《%s》已完结且集齐（%d/%d集），放行" % (info["title"],len(have),total), info
+    # 整部未完结：已入库的每一季都季完结也放行（国产剧/留第二季钩子不用等整部完结）
+    # 季完结 = 该季集数达到TMDB该季总集数、无缺号，且下一集不在本季（在下一季或暂无下一集）
+    seasons = {}
+    for sd in d.get("seasons") or []:
+        try: seasons[int(sd.get("season_number"))] = int(sd.get("episode_count") or 0)
+        except (TypeError,ValueError): pass
+    present = sorted(s for s in by_season if s >= 1)
+    nxt = d.get("next_episode_to_air") or {}
+    last = d.get("last_episode_to_air") or {}
+    # 本体详情接口不给季数据/下一集（2026-12-25实测只有总集数/总季数）：
+    # 退用总集数判定——已有集数达到TMDB总集数、入库季数达到总季数、无缺号即季完结放行。
+    # TMDB总集数一般是整季规划集数，在播剧集齐前达不到总数，不会提前放行。
+    if not present or not seasons:
+        n_seasons = int(d.get("number_of_seasons") or 0)
+        if present and total and len(have) >= total and n_seasons and len(present) >= n_seasons and not gaps:
+            return True, "《%s》整部未完结（%s）但集齐总集数（%d/%d集、%d季），季完结放行" % (
+                info["title"],status or "未知",len(have),total,n_seasons), info
+        return False, "《%s》TMDB未完结（%s），已有%d/%s集，留监控目录" % (
+            info["title"],status or "未知",len(have),total or "?"), info
+    if "next_episode_to_air" not in d and "last_episode_to_air" not in d:
+        return False, "《%s》TMDB未完结（%s），已有%d集，留监控目录" % (info["title"],status or "未知",len(have)), info
     if gaps:
-        return False, "《%s》集数够但有缺号：%s，留监控目录" % (info["title"],"；".join(gaps)), info
-    return True, "《%s》已完结且集齐（%d/%d集），放行" % (info["title"],len(have),total), info
+        return False, "《%s》有缺号：%s，留监控目录" % (info["title"],"；".join(gaps)), info
+    for s in present:
+        want = seasons.get(s) or 0
+        if not want or len(by_season[s]) < want:
+            return False, "《%s》S%02d未集齐：已有%d/%s集，留监控目录" % (
+                info["title"],s,len(by_season[s]),want or "?"), info
+    try: nxt_season = int(nxt.get("season_number")) if nxt else None
+    except (TypeError,ValueError): nxt_season = None
+    if nxt_season is not None and nxt_season in present:
+        return False, "《%s》S%02d还在播（下一集E%s），季未完结留监控目录" % (
+            info["title"],nxt_season,nxt.get("episode_number") or "?"), info
+    return True, "《%s》整部未完结（%s）但已入库季完结集齐（%s，共%d集），放行" % (
+        info["title"],status or "未知",
+        "、".join("S%02d %d集" % (s,len(by_season[s])) for s in present),len(have)), info
 
 # 分享strm固定目录名（本体写死在 strm/115网盘 下），永不进入删除搜索根
 SHARE_DIR_NAMES = {"分享影视库","分享strm待整理","分享strm未识别"}
