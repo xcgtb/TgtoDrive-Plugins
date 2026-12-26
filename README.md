@@ -9,7 +9,6 @@ TgtoDrive（TTD）插件合集，作者 β（电视直播原仓库 xcgtb/tgto-ap
 | [随机选片转盘](ttd-wheel/) | v0.7.2 | 最近入库 50 部抽 8 部上海报转盘，停哪部看哪部，只读不转存、无需令牌。 | [ttd-wheel-v0.7.2.zip](releases/ttd-wheel-v0.7.2.zip) |
 | [完整性守门分享](ttd-share-gate/) | v0.3.6 | 115 剧集按季/整部集齐才生成免转存分享 strm 并清理空壳，分享侧不碰。 | [ttd-share-gate-v0.3.6.zip](releases/ttd-share-gate-v0.3.6.zip) |
 | [STRM 增量同步触发](strm-incremental-sync/) | v1.2.4 | 一键/定时/mdc webhook 触发全部手动增量组，任务冲突自动等待重试。 | [strm-incremental-sync-v1.2.4.zip](releases/strm-incremental-sync-v1.2.4.zip) |
-| [聚影 Juying](ttd-juying/) | v1.0.3 | 聚影资源站适配（群友 G、执风作品收录）：影视探索搜 115/光鸭/磁力/电驴，填自己 API Key，含每日签到。 | [ttd-juying-v1.0.3.zip](releases/ttd-juying-v1.0.3.zip) |
 | [APTV 电视直播](tgto-aptv/) | v1.2.4 | 电视直播虚拟库，32 分组 2041 频道，支持搜索与订阅更新。 | 虚拟库订阅，见下 |
 
 ## 安装
