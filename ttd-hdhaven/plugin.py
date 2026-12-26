@@ -1529,6 +1529,22 @@ def handle_message(message, context):
 
 # ---------- 插件页运行 ----------
 
+def _heartbeat(context):
+    try: _save_json(_data_dir(context) / "heartbeat.json", {"at": int(time.time())})
+    except Exception: pass
+
+def _reset_saved_action(context):
+    """保存的运行动作永远纠正回定时签到，防心跳重复执行按钮动作。"""
+    try:
+        doc=_page_load_doc(context); params=dict(doc.get("params") or {})
+        if params.get("action")!="scheduled":
+            params["action"]="scheduled"; doc["params"]=params
+            path=_page_settings_path(context)
+            tmp=path.with_suffix(".tmp.%s"%os.getpid())
+            tmp.write_text(json.dumps(doc,ensure_ascii=False),encoding="utf-8")
+            os.chmod(tmp,0o600); os.replace(tmp,path)
+    except Exception: pass
+
 def run(params, context):
     params = params or {}
     action = params.get("action") or "test"
@@ -1552,6 +1568,7 @@ def run(params, context):
     elif action == "checkin":
         msg = _checkin(params, context, scheduled=False)
     elif action == "scheduled":
+        _heartbeat(context)
         retry_msg = ""
         try:
             retry_msg = _retry_pending(params, context)
@@ -1572,6 +1589,7 @@ def run(params, context):
             me.get("nickname"), ("（%s）" % level) if level else "",
             me.get("points"), "已" if me.get("checkin_today") else "未",
             _quota_usage_text(context, me.get("api_daily_limit"))))
+    if action != "scheduled": _reset_saved_action(context)
     return {"message": msg,
             "ui": [{"type": "alert", "text": msg, "style": {"tone": "success"}}]}
 
@@ -1584,6 +1602,17 @@ def _page_status(params, context):
         state.get("last_checkin_date") == _today() or state.get("last_date") == _today())
     lines.append("今日签到：" + ("已签" if done else "未签（本地记录）"))
     lines.append("今日额度：" + _quota_usage_text(context))
+    act_ok = params.get("action") in (None, "scheduled")
+    lines.append("定时自检 ①运行动作：" + ("定时签到 ✓" if act_ok else "已自动纠正为定时签到 ✓"))
+    lines.append("定时自检 ②自动签到：" + ("开 ✓" if params.get("auto_checkin", True) else "关 ✗ 打开下方开关保存"))
+    hb = _load_json(_data_dir(context) / "heartbeat.json", {})
+    at = hb.get("at") if isinstance(hb, dict) else None
+    if at and time.time() - at < 660:
+        lines.append("定时自检 ③心跳计划：正常 ✓（%d 分钟前跑过）" % max(0,int((time.time()-at)//60)))
+    elif at:
+        lines.append("定时自检 ③心跳计划：%d 分钟没跑 ✗ 检查本体「定时执行」计划是否启用" % int((time.time()-at)//60))
+    else:
+        lines.append("定时自检 ③心跳计划：还没建 ✗ 按下方三步建（没建也能用插件时补签）")
     return lines
 
 
@@ -1671,6 +1700,7 @@ def _page_status_lines(params, context):
 
 
 def _page_get(context):
+    _reset_saved_action(context)
     params = _page_params(context)
     values, saved = _page_public(params)
     return {"values": values, "secret_saved": saved,
@@ -1716,6 +1746,7 @@ def _page_save(payload, context):
                     r"^([01]?\d|2[0-3]):[0-5]\d$", v):
                 raise ValueError("签到时间填 HH:MM，如 00:05。")
             new[name] = v
+    new["action"] = "scheduled"  # 动作自动纠正，保存永远是定时签到
     doc["params"] = new
     doc["saved_at"] = int(time.time())
     path = _page_settings_path(context)

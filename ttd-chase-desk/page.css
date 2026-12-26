@@ -206,3 +206,8 @@ html,body{margin:0;padding:0;width:100%;max-width:none}
 .cd-modal-box{padding:18px 16px;border-radius:18px}
 #cd-settings-form{padding:16px}
 }
+
+.cd-timer{border:1px solid var(--cd-line,#8884);border-radius:14px;padding:12px 14px;font-size:14px}
+.cd-timer ol{margin:8px 0;padding-left:20px}.cd-timer li{padding:3px 0}
+.cd-timer code{background:#8882;padding:2px 8px;border-radius:8px}
+.cd-check-line{padding:2px 0}

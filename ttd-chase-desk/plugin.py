@@ -349,6 +349,11 @@ def run(params, context):
     msg = chase_fix(params, context)
     if changed and note:
         msg = msg + '\n' + note
+    try:
+        import json as _j, time as _t
+        _dd = Path(context.get('data_dir') or '.'); _dd.mkdir(parents=True, exist_ok=True)
+        atomic(_dd / 'heartbeat.json', _j.dumps({'at': int(_t.time())}).encode())
+    except Exception: pass
     _record_history(context, msg)
     return {"message": msg, "ui": [{"type": "alert", "text": msg, "style": {"tone": "success"}}]}
 
@@ -1094,6 +1099,8 @@ def _list_subs(params, context):
             'token_saved': bool((params.get('token') or '').strip()),
             'hdhaven_token_saved': bool(
                 (params.get('hdhaven_token') or '').strip()),
+            'action': params.get('action') or 'fix',
+            'heartbeat_at': _heartbeat_at(context),
         },
     }
 
@@ -1141,6 +1148,15 @@ def _history(params, context):
     return {'runs': rows[:30], 'ledger': ledger_rows[:30], 'body': body}
 
 
+def _heartbeat_at(context):
+    import json
+    try:
+        return json.loads((Path((context or {}).get('data_dir') or '.')
+                           / 'heartbeat.json').read_text(encoding='utf-8')).get('at')
+    except Exception:
+        return None
+
+
 def _settings_path(context):
     return Path((context or {}).get('data_dir') or '.').parent / 'settings.json'
 
@@ -1166,7 +1182,7 @@ def _save_settings(params, payload, context):
     if pts < 0 or pts > 100000:
         raise ValueError('栖影全局积分上限超出范围。')
     new['hdhaven_global_max_points'] = pts
-    new.setdefault('action', 'fix')
+    new['action'] = 'fix'  # 动作自动纠正，保存永远是追更检查
     path = _settings_path(context)
     doc = {}
     try:

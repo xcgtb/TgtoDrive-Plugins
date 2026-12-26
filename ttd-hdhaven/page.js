@@ -1,5 +1,5 @@
 'use strict';
-const CONFIG = {"fields": [{"name": "action", "label": "运行动作", "type": "select", "help": "日常保持「定时签到」，定时计划复用已保存设置。", "options": [{"label": "手动授权① 生成授权链接（内网兜底）", "value": "authorize"}, {"label": "手动授权② 用授权码完成授权", "value": "exchange"}, {"label": "测试连接", "value": "test"}, {"label": "立即签到", "value": "checkin"}, {"label": "定时签到（给定时执行用）", "value": "scheduled"}, {"label": "发送签到通知测试", "value": "notify_test"}]}, {"name": "auth_code", "label": "授权码（手动兜底）", "type": "password", "help": "粘贴授权跳转后的完整链接，再点下方「完成授权」。", "secret": true}, {"name": "enable_115", "label": "启用 115 资源", "type": "boolean"}, {"name": "enable_guangya", "label": "启用光鸭资源", "type": "boolean"}, {"name": "enable_ed2k", "label": "启用 ED2K 资源", "type": "boolean", "help": "解锁后离线到目标网盘。"}, {"name": "enable_magnet", "label": "启用磁力资源", "type": "boolean", "help": "解锁后离线到目标网盘。"}, {"name": "ed2k_target", "label": "ED2K/磁力 离线到", "type": "select", "help": "探索/转发离线到的网盘。", "options": [{"label": "115", "value": "115"}, {"label": "光鸭", "value": "guangya"}]}, {"name": "auto_checkin", "label": "每日自动签到", "type": "boolean", "help": "到签到时间自动签，没建心跳时用插件顺带补签。"}, {"name": "checkin_mode", "label": "签到方式", "type": "select", "help": "普通稳得积分，赌狗随机倍数可能扣分。", "options": [{"label": "普通签到（稳得积分）", "value": "normal"}, {"label": "赌狗签到（可能扣分）", "value": "gamble"}]}, {"name": "checkin_time", "label": "签到时间（北京时间）", "type": "text", "help": "HH:MM，心跳计划 */5 * * * *。"}, {"name": "notify_checkin", "label": "签到机器人通知", "type": "boolean", "help": "签到后机器人推送，需填下方令牌。"}, {"name": "ttd_token", "label": "TTD OpenAPI 令牌（仅签到通知用，可选）", "type": "password", "help": "仅签到通知用，勿分享。", "secret": true}], "buttons": [{"action": "authorize", "label": "① 生成授权链接"}, {"action": "exchange", "label": "② 完成授权", "reload": true}, {"action": "test", "label": "测试连接", "saveFirst": true}, {"action": "checkin", "label": "立即签到", "saveFirst": true}, {"action": "notify_test", "label": "通知测试", "saveFirst": true}]};
+const CONFIG = {"fields": [{"name": "auth_code", "label": "授权码（手动兜底）", "type": "password", "help": "粘贴授权跳转后的完整链接，再点下方「完成授权」。", "secret": true}, {"name": "enable_115", "label": "启用 115 资源", "type": "boolean"}, {"name": "enable_guangya", "label": "启用光鸭资源", "type": "boolean"}, {"name": "enable_ed2k", "label": "启用 ED2K 资源", "type": "boolean", "help": "解锁后离线到目标网盘。"}, {"name": "enable_magnet", "label": "启用磁力资源", "type": "boolean", "help": "解锁后离线到目标网盘。"}, {"name": "ed2k_target", "label": "ED2K/磁力 离线到", "type": "select", "help": "探索/转发离线到的网盘。", "options": [{"label": "115", "value": "115"}, {"label": "光鸭", "value": "guangya"}]}, {"name": "auto_checkin", "label": "每日自动签到", "type": "boolean", "help": "到签到时间自动签，没建心跳时用插件顺带补签。"}, {"name": "checkin_mode", "label": "签到方式", "type": "select", "help": "普通稳得积分，赌狗随机倍数可能扣分。", "options": [{"label": "普通签到（稳得积分）", "value": "normal"}, {"label": "赌狗签到（可能扣分）", "value": "gamble"}]}, {"name": "checkin_time", "label": "签到时间（北京时间）", "type": "text", "help": "HH:MM，心跳计划 */5 * * * *。"}, {"name": "notify_checkin", "label": "签到机器人通知", "type": "boolean", "help": "签到后机器人推送，需填下方令牌。"}, {"name": "ttd_token", "label": "TTD OpenAPI 令牌（仅签到通知用，可选）", "type": "password", "help": "仅签到通知用，勿分享。", "secret": true}], "buttons": [{"action": "authorize", "label": "① 生成授权链接"}, {"action": "exchange", "label": "② 完成授权", "reload": true}, {"action": "test", "label": "测试连接", "saveFirst": true}, {"action": "checkin", "label": "立即签到", "saveFirst": true}, {"action": "notify_test", "label": "通知测试", "saveFirst": true}]};
 const root = TTD.root;
 const $ = (s) => root.querySelector(s);
 const esc = (x) => String(x == null ? '' : x).replace(/[&<>"']/g, (k) =>
@@ -131,3 +131,15 @@ CONFIG.buttons.forEach((b) => {
   $('#sp-btns').appendChild(btn);
 });
 load();
+
+$('#sp-copy-cron').addEventListener('click', async (ev) => {
+  const btn = ev.currentTarget;
+  try { await navigator.clipboard.writeText('*/5 * * * *'); }
+  catch (e) {
+    const t = document.createElement('textarea');
+    t.value = '*/5 * * * *'; document.body.appendChild(t);
+    t.select(); document.execCommand('copy'); t.remove();
+  }
+  btn.textContent = '已复制 ✓';
+  setTimeout(() => { btn.textContent = '复制'; }, 2000);
+});

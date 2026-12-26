@@ -46,3 +46,9 @@ border:1px solid var(--sp-line);border-radius:14px;font-size:14px;white-space:pr
 .sp-rec{padding:8px 0;border-bottom:1px solid var(--sp-line);white-space:normal}
 .sp-rec:last-child{border-bottom:0}
 .sp-rec .t{color:var(--ttd-sub);font-size:12.5px}
+
+.sp-timer{margin-top:14px;padding:12px 14px;background:var(--sp-surface);border:1px solid var(--sp-line);border-radius:14px;font-size:14px}
+.sp-timer ol{margin:8px 0;padding-left:20px}.sp-timer li{padding:3px 0}
+.sp-timer code{background:var(--sp-surface-2);padding:2px 8px;border-radius:8px;font-size:14px}
+.sp-timer p{margin:6px 0 0;color:var(--ttd-sub);font-size:13px}
+.sp-btn.small{padding:4px 12px;min-height:30px;font-size:13px;margin-left:6px}
