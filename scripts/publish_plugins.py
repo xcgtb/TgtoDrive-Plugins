@@ -1,4 +1,4 @@
-import json, subprocess, zipfile, pathlib
+import json, subprocess, zipfile, pathlib, time
 # ttd-chase-desk 源码不内置栖影应用凭证（占位符），完整包只在 tgto 群分发，Actions 不打包它。
 # ttd-hdhaven 源码同样占位，完整包 zip 手动传 releases/，Actions 不打包，避免占位包覆盖完整包。
 PLUGINS=["ttd-wheel","ttd-share-gate","strm-incremental-sync"]
@@ -10,12 +10,34 @@ for pid in PLUGINS:
     files=["plugin.json","plugin.py","README.md"]+(page or sorted(f.name for f in d.glob("*.js")))
     with zipfile.ZipFile(zname,"w",zipfile.ZIP_DEFLATED) as z:
         for f in files:
-            if (d/f).exists(): z.write(d/f,f)
+            if (d/f).exists():
+                # 固定时间戳：内容没变 zip 字节就不变，避免每次运行都产生假 diff
+                info=zipfile.ZipInfo(f,date_time=(2020,1,1,0,0,0))
+                info.external_attr=0o644<<16
+                info.compress_type=zipfile.ZIP_DEFLATED
+                z.writestr(info,(d/f).read_bytes())
     print(zname, zname.stat().st_size, files)
-subprocess.run(["git","config","user.name","github-actions[bot]"],check=True)
-subprocess.run(["git","config","user.email","41898282+github-actions[bot]@users.noreply.github.com"],check=True)
-subprocess.run(["git","add","releases"],check=True)
+def git(*args,check=True):
+    return subprocess.run(["git",*args],check=check)
+git("config","user.name","github-actions[bot]")
+git("config","user.email","41898282+github-actions[bot]@users.noreply.github.com")
+git("add","releases")
 if subprocess.run(["git","diff","--cached","--quiet"]).returncode:
-    subprocess.run(["git","commit","-m","打包插件zip到releases（含侧栏js）"],check=True)
-    subprocess.run(["git","push"],check=True)
+    git("commit","-m","打包插件zip到releases（含侧栏js）")
+    # 并发提交（手动上传 zip 等）会让 push 被拒：拉取变基后重试
+    for attempt in range(5):
+        if subprocess.run(["git","push"]).returncode==0:
+            break
+        print(f"push 被拒，第 {attempt+1} 次变基重试")
+        time.sleep(5)
+        git("fetch","origin","main")
+        if subprocess.run(["git","rebase","origin/main"]).returncode:
+            # 同名 zip 冲突：保留本次生成的（rebase 中 theirs 是正在重放的本地提交）
+            git("checkout","--theirs","releases",check=False)
+            git("add","releases")
+            env={"GIT_EDITOR":"true"}
+            import os
+            subprocess.run(["git","rebase","--continue"],env={**os.environ,**env},check=True)
+    else:
+        raise SystemExit("push 重试 5 次仍失败")
 print("ok")
