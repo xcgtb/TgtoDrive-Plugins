@@ -416,6 +416,23 @@ def chase_fix(params, context=None):
             key = (ent.get('subscription_id'), ent.get('target'))
             have[key] = max(have.get(key, 0), int(ent.get('episode') or 0))
     best = {}
+    # 运行记录详细明细：每部剧每个网盘查了多少候选、最新集、跳过原因、积分
+    detail = {}
+    for _sid, _sub in subs.items():
+        if not _sub.get('enabled'):
+            continue
+        for _rule in rules_of(_sub):
+            _pref = {**(_sub.get('preferences') or {}),
+                     **(_rule.get('preferences') or {})}
+            _cap = _rule.get('max_points')
+            if _cap is None:
+                _cap = _pref.get('max_points') or max_pts
+            detail[(_sid, _rule['target_provider'])] = {
+                'count': 0, 'latest': 0, 'sources': set(), 'reasons': {},
+                'min_pts': None, 'cap': _cap, 'have': have.get(
+                    (_sid, _rule['target_provider']), 0)}
+    def _reason(st, why):
+        st['reasons'][why] = st['reasons'].get(why, 0) + 1
     for c in cands:
         if c['status'] != 'skipped':
             continue
@@ -424,8 +441,6 @@ def chase_fix(params, context=None):
             continue
         cand = c.get('candidate') or {}
         info = _cand_episode(c)
-        if _season_mismatch(subs[sid], info['season']):
-            continue
         e = info['end']
         pts = cand.get('unlock_points') or 0
         for rule in rules_of(subs[sid]):
@@ -443,23 +458,46 @@ def chase_fix(params, context=None):
                     continue
             elif cand_target(c, subs[sid]) != target:
                 continue
+            st = detail.setdefault((sid, target), {
+                'count': 0, 'latest': 0, 'sources': set(), 'reasons': {},
+                'min_pts': None, 'cap': max_pts,
+                'have': have.get((sid, target), 0)})
+            st['count'] += 1
+            st['latest'] = max(st['latest'], e)
+            _src = str(cand.get('source') or c.get('source') or
+                       cand.get('provider') or '').strip()
+            if _src:
+                st['sources'].add(_src)
+            if _season_mismatch(subs[sid], info['season']):
+                _reason(st, '季号不符')
+                continue
             pref = {**(subs[sid].get('preferences') or {}), **(rule.get('preferences') or {})}
             sharer = (pref.get('sharer') or '').strip()
             if sharer and sharer not in (cand.get('sharer') or (cand.get('raw') or {}).get('user', {}).get('nickname', '')):
+                _reason(st, '分享者不符')
                 continue
             kws = pref.get('must_contain') or rule.get('must_contain') or []
             if kws and not all(k.lower() in (cand.get('remark') or '').lower() for k in kws):
+                _reason(st, '必含关键词不符')
                 continue
             cap = rule.get('max_points')
             if cap is None:
                 cap = pref.get('max_points') or max_pts
-            if e <= have.get((sid, target), 0) or pts > cap:
+            st['cap'] = cap
+            if e <= have.get((sid, target), 0):
+                _reason(st, '已有集数不低于候选')
+                continue
+            if st['min_pts'] is None or pts < st['min_pts']:
+                st['min_pts'] = pts
+            if pts > cap:
+                _reason(st, '积分超上限')
                 continue
             key = (-e, pts)
             bkey = (sid, target)
             if bkey not in best or key < best[bkey][0]:
                 best[bkey] = (key, c, e, pts)
     lines = []
+    transfer_result = {}
     for (sid, target), (key, c, e, pts) in sorted(best.items()):
         cand = c.get('candidate') or {}
         try:
@@ -468,14 +506,46 @@ def chase_fix(params, context=None):
                      'target_provider': target,
                      'slug': cand.get('slug'), 'share_url': cand.get('share_url'),
                      'candidate_item_id': c['id']})
-            lines.append('%s→%s 第%s集 %s分 %s' % (subs[sid]['title'], disk_label.get(target, target), e, pts, r.get('message', '已转存')))
+            transfer_result[(sid, target)] = (
+                '已转存第%s集，%s分：%s' % (e, pts, r.get('message', '已转存')))
             have[(sid, target)] = max(have.get((sid, target), 0), e)
         except Exception as exc:
-            lines.append('%s→%s 第%s集 转存失败：%s' % (subs[sid]['title'], disk_label.get(target, target), e, exc))
+            transfer_result[(sid, target)] = (
+                '第%s集转存失败（%s分）：%s' % (e, pts, exc))
+    for sid in sorted(subs):
+        sub = subs[sid]
+        if not sub.get('enabled'):
+            lines.append('《%s》已暂停，跳过（未查 TG/Re0、栖影）'
+                         % sub.get('title'))
+            continue
+        for rule in rules_of(sub):
+            target = rule['target_provider']
+            st = detail.get((sid, target)) or {
+                'count': 0, 'latest': 0, 'sources': set(), 'reasons': {},
+                'min_pts': None, 'cap': max_pts, 'have': 0}
+            latest = ('第%s集' % st['latest']) if st['latest'] else '集数未知'
+            src = '、'.join(sorted(st['sources'])) or 'TG/Re0'
+            pts_txt = ('新集候选最低%s分，上限%s分'
+                       % (st['min_pts'], st['cap'])
+                       if st['min_pts'] is not None
+                       else '上限%s分' % st['cap'])
+            if (sid, target) in transfer_result:
+                result = transfer_result[(sid, target)]
+            elif not st['count']:
+                result = '无候选，跳过'
+            else:
+                why = '、'.join(
+                    '%s%s' % (k, '×%d' % v if v > 1 else '')
+                    for k, v in st['reasons'].items()) or '无新集'
+                result = '无新集，跳过：' + why
+            lines.append(
+                'TG/Re0·《%s》→%s：来源%s，候选%d条，最新%s，已有第%s集，'
+                '%s；%s' % (sub.get('title'), disk_label.get(target, target),
+                            src, st['count'], latest, st['have'],
+                            pts_txt, result))
     lines += hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                            req, ledger, ledger_path)
-    head = '追更完成：'
-    return head + ('；'.join(lines) if lines else '没有需要补转的新集')
+    return '追更完成：\n' + '\n'.join(lines)
 
 
 def _hdhaven_token(params, context):
@@ -598,8 +668,24 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             _due = True
             break
     if not _due:
-        return ['栖影联动无到期订阅跳过（子预算 %d/%d）'
-                % (state.get('quota_used', 0), budget)]
+        out = []
+        for _sid in sorted(subs):
+            _sub = subs[_sid]
+            if not _sub.get('enabled'):
+                continue
+            try:
+                _iv = max(30, min(int(_sub.get('interval_minutes') or 360),
+                                  10080))
+            except (TypeError, ValueError):
+                _iv = 360
+            _left = max(0, _iv - (now - int(
+                state['last_check'].get(str(_sid)) or 0)) // 60)
+            out.append('栖影·《%s》跳过：未到检查间隔（每%d分钟查，'
+                       '约%d分钟后再查），本轮未查最新集'
+                       % (_sub.get('title'), _iv, _left))
+        out.append('栖影联动子预算 %d/%d'
+                   % (state.get('quota_used', 0), budget))
+        return out
     lines = []
     balance = None
     try:
@@ -620,6 +706,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             continue
         rules = [r for r in rules_of(sub) if r['target_provider'] in pan_of]
         if not rules:
+            lines.append('栖影·《%s》跳过：栖影联动只查 115/光鸭，'
+                         '本订阅网盘不在内' % sub.get('title'))
             continue
         try:
             interval = int(sub.get('interval_minutes') or 360)
@@ -629,6 +717,10 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         last = int(state['last_check'].get(str(sid)) or 0)
         if now - last < interval * 60:
             skipped_not_due += 1
+            lines.append('栖影·《%s》跳过：未到检查间隔（每%d分钟查，'
+                         '约%d分钟后再查），本轮未查最新集'
+                         % (sub.get('title'), interval,
+                            max(0, interval - (now - last) // 60)))
             continue
         # 一部剧一次查询（不带 pan），本地分网盘；30 分钟缓存
         cache_key = 'v2:%s:%s' % (tmdb, sub.get('media_type') or 'tv')
@@ -712,14 +804,18 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             new = [c for c in cands if c[0] > have_ep]
             if not new:
                 top = cands[0][0] if cands else 0
-                lines.append('栖影·%s→%s 无新集：栖影最新第%s集，已有第%s集'
-                             % (sub.get('title'), label, top, have_ep))
+                lines.append('栖影·《%s》→%s：来源栖影，候选%d条，'
+                             '最新第%s集，已有第%s集，上限%s分；'
+                             '无新集，跳过'
+                             % (sub.get('title'), label, len(cands),
+                                top, have_ep, cap))
                 continue
             e, cost, row, info = new[0]
             pts = int(row.get('unlock_points') or 0)
             owned = bool(row.get('is_unlocked'))
-            desc = ('栖影·%s→%s 第%s集（%s）%s %s分 分享者%s 已有第%s集 上限%s分'
-                    % (sub.get('title'), label, e,
+            desc = ('栖影·《%s》→%s：来源栖影，候选%d条，最新第%s集（%s）'
+                    '%s %s分 分享者%s 已有第%s集 上限%s分'
+                    % (sub.get('title'), label, len(cands), e,
                        row.get('title') or '',
                        row.get('resolution') if isinstance(
                            row.get('resolution'), str) else ' '.join(
@@ -774,8 +870,6 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             except Exception as exc:
                 lines.append(desc + ' 解锁/转存失败：%s' % exc)
     save_state()
-    if skipped_not_due:
-        lines.append('栖影联动 %d 部未到检查间隔跳过' % skipped_not_due)
     used = state.get('quota_used', 0)
     if used >= budget:
         lines.append('栖影联动子预算已用完（%d/%d），今日停联动保频道额度'
@@ -830,7 +924,7 @@ def _record_history(context, message):
         if not isinstance(rows, list):
             rows = []
         rows.insert(0, {'at': int(time.time()), 'drill': False,
-                        'message': str(message)[:2000]})
+                        'message': str(message)[:8000]})
         _save_json_locked(path, rows[:50])
     except Exception:
         pass

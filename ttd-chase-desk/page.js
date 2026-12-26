@@ -172,7 +172,7 @@ function runSegments(msg) {
     .split(/[；\n]/).map((x) => x.trim()).filter(Boolean);
 }
 function isNoNewSeg(seg) {
-  return /无新集|没有需要补转的新集|无到期订阅跳过|未到检查间隔跳过|栖影联动已关闭/.test(seg) ||
+  return /无新集|无候选，跳过|已暂停，跳过|没有需要补转的新集|无到期订阅跳过|未到检查间隔|栖影联动已关闭/.test(seg) ||
     /^栖影联动子预算 \d+\/\d+$/.test(seg) || /^栖影积分余额/.test(seg);
 }
 function summarizeRun(r) {
