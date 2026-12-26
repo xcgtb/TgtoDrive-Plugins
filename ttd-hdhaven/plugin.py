@@ -1,7 +1,7 @@
 """栖影 HDHaven 站点适配插件（作者 β）。
 
 影视探索站点接入（与 Re0 并排）+ 每日自动签到（普通/赌狗可选、时间可设、机器人通知）。
-每位用户授权自己的栖影账号，积分花自己的。v0.4.0 起适配 TgtoDrive 新插件协议：
+每位用户授权自己的栖影账号，积分花自己的。v0.4.4 恢复手动粘贴授权兜底（内网 http 用户用），基础配置 OAuth 为主路。v0.4.0 起适配 TgtoDrive 新插件协议：
 基础配置 OAuth 自动授权；检索只读查价、绝不扣分，
 付费资源显示积分，用户点转存/复制并确认后才按需解锁扣分；机器人/频道转发
 栖影资源链接可识别查价，由本体按单次/每日限额决定是否解锁转存。
@@ -21,13 +21,15 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # 打包时由构建脚本注入真实值；源码仓库里保持占位。
-CLIENT_ID = "__HDHAVEN_CLIENT_ID__"
-APP_KEY = "__HDHAVEN_APP_KEY__"
+CLIENT_ID = "aeb13342-38f4-447d-aa45-6fad0fc45a21"
+APP_KEY = "hda_c1c8ea3ac047f764321213709e827b75ec74feb12a1af12ed63652557b7f4e21"
 
 API = "https://hdhaven.com/api/openapi/v1"
 TOKEN_URL = "https://hdhaven.com/api/openapi/oauth/token"
 AUTHORIZE_URL = "https://hdhaven.com/oauth/authorize"
-REDIRECT_URI = "https://example.com/hdhaven-callback"
+# 手动兜底专用：授权后跳到此地址，用户复制地址栏完整链接粘贴回来。
+# 基础配置 OAuth 主路不用它，回调地址由本体写入 context。
+MANUAL_REDIRECT_URI = "https://example.com/hdhaven-callback"
 SCOPES = "account:read checkin:write resources:read resources:unlock"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0 Safari/537.36")
@@ -129,7 +131,10 @@ def _authorize_link(context, redirect_uri=None, state=None):
     challenge = base64.urlsafe_b64encode(
         hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
     state = state or secrets.token_hex(8)
-    redirect_uri = redirect_uri or REDIRECT_URI
+    if not redirect_uri:
+        raise RuntimeError(
+            "本体未提供 OAuth 回调地址（redirect_uri），无法生成授权链接；"
+            "请改用插件设置页「手动授权（内网兜底）」，或升级 TgtoDrive 后重试。")
     _save_json(_data_dir(context) / "oauth_pending.json",
                {"code_verifier": verifier, "state": state,
                 "redirect_uri": redirect_uri, "at": int(time.time())})
@@ -142,12 +147,29 @@ def _authorize_link(context, redirect_uri=None, state=None):
 
 def _exchange_code(code, context, redirect_uri=None):
     pending = _load_json(_data_dir(context) / "oauth_pending.json", {})
+    # 换 Token 的 redirect_uri 必须与授权请求时完全一致：优先用生成授权链接时
+    # 存下的 pending 值。回调 context 里的地址经反代/frp 后 host 可能不同，
+    # 用它换 Token 会被栖影判 INVALID_GRANT（基础配置登录失败根因）。
+    redirect_uri = pending.get("redirect_uri") or redirect_uri
+    if not redirect_uri:
+        raise RuntimeError(
+            "缺少 OAuth 回调地址（redirect_uri），无法换 Token；"
+            "请重新生成授权链接后再授权。")
     body = {"grant_type": "authorization_code", "code": code,
-            "redirect_uri": redirect_uri or pending.get("redirect_uri")
-            or REDIRECT_URI}
+            "client_id": CLIENT_ID, "redirect_uri": redirect_uri}
     if pending.get("code_verifier"):
         body["code_verifier"] = pending["code_verifier"]
-    payload = _request("POST", TOKEN_URL, body=body, timeout=15)
+    try:
+        payload = _request("POST", TOKEN_URL, body=body, timeout=15)
+    except Exception as e:
+        try:
+            host = urllib.parse.urlparse(redirect_uri).netloc
+            with open(_data_dir(context) / "oauth_debug.log", "a", encoding="utf-8") as f:
+                f.write("%s exchange failed redirect_host=%s err=%s\n" % (
+                    datetime.now(CST).isoformat(timespec="seconds"), host, e))
+        except OSError:
+            pass
+        raise
     token = payload.get("access_token") or (payload.get("data") or {}).get("access_token")
     if not token:
         raise RuntimeError("换 Token 失败：栖影没有返回 access_token。")
@@ -160,6 +182,17 @@ def _exchange_code(code, context, redirect_uri=None):
         pass
     return payload
 
+
+
+def _exchange_manual(params, context):
+    raw = ((params or {}).get("auth_code") or "").strip()
+    m = re.search(r"hdc_[a-f0-9]{64}", raw)
+    if not m:
+        raise RuntimeError(
+            "授权码框里没找到 hdc_ 开头的授权码，请粘贴授权跳转后的完整链接；"
+            "若刚粘贴，先点保存设置再点「② 完成授权」。")
+    return _exchange_code(m.group(0), context,
+                          redirect_uri=MANUAL_REDIRECT_URI)
 
 
 def _status_payload(me):
@@ -212,6 +245,10 @@ def build_oauth_url(context):
     本体随后覆盖也一致）；栖影为动态回调，接受本体回调地址。
     """
     context = context or {}
+    if not context.get("redirect_uri"):
+        raise RuntimeError(
+            "本体未提供 OAuth 回调地址（redirect_uri），基础配置登录无法继续；"
+            "内网 http 访问请改用插件设置页「手动授权（内网兜底）」。")
     return _authorize_link(context,
                            redirect_uri=context.get("redirect_uri"),
                            state=context.get("state"))
@@ -683,7 +720,27 @@ def handle_message(message, context):
 def run(params, context):
     params = params or {}
     action = params.get("action") or "test"
-    if action == "checkin":
+    if action == "authorize":
+        link = _authorize_link(context, redirect_uri=MANUAL_REDIRECT_URI)
+        msg = ("手动授权（内网兜底）：点下面链接，登录栖影并确认授权（四项权限全勾，"
+               "授权码 10 分钟有效）。授权后页面会跳转到 example.com，"
+               "把地址栏的完整链接复制，粘贴到本插件「授权码」框，"
+               "再点「② 完成授权」。若提示没找到授权码，先点保存设置再点「② 完成授权」。"
+               "用 https 域名访问 TgtoDrive 的用户优先用基础配置登录，不用手动。")
+        return {"message": msg, "ui": [
+            {"type": "alert", "text": msg, "style": {"tone": "warning"}},
+            {"type": "link", "href": link, "label": "打开栖影授权页",
+             "style": {"tone": "primary", "size": "large"}},
+            {"type": "text", "text": "授权链接（点不开时复制到浏览器打开）：\n" + link}]}
+    elif action == "exchange":
+        _exchange_manual(params, context)
+        me = _api("GET", "/me", _require_token(params, context), timeout=15)
+        msg = ("手动授权成功：栖影账号 %s，积分 %s，今日%s签到。"
+               "现在去影视探索搜片，栖影会和 Re0 并排出现；"
+               "记得把「运行动作」改回「定时签到」并保存。" % (
+                   me.get("nickname"), me.get("points"),
+                   "已" if me.get("checkin_today") else "未"))
+    elif action == "checkin":
         msg = _checkin(params, context, scheduled=False)
     elif action == "scheduled":
         msg = _checkin(params, context, scheduled=True)
