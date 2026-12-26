@@ -1,6 +1,6 @@
 """聚影（jying.top）站点适配插件。
 
-按《实用工具 · Python 插件开发》与影视站点接入协议实现，参考栖影 HDHaven 插件结构：
+按《实用工具 · Python 插件开发》与影视站点接入协议实现，结构对齐栖影 HDHaven 现行版（补签兜底/动作纠正/定时自检）：
 - 每位用户填自己的聚影个人 X-API-Key，不申请 AppID、不走 OAuth，Key 只存本机 settings.json。
 - 影视探索只读检索：/api/read/v1/movies/ + /api/read/v1/movie/<id>/resources/，
   映射 115 / 光鸭分享链接及磁力 / 电驴离线链接，绝不执行上传、发布等写入。
@@ -8,6 +8,8 @@
 - 每日签到与机器人通知：/api/key/v1/checkin/stats/、POST /api/key/v1/checkin/do/。
 公开接口文档：https://jying.top/api-developer-guide
 """
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -137,6 +139,32 @@ def _save_json(path, obj, mode=0o600):
     tmp.write_text(json.dumps(obj, ensure_ascii=False), encoding="utf-8")
     os.chmod(tmp, mode)
     os.replace(tmp, path)
+
+
+@contextlib.contextmanager
+def _file_lock(path):
+    """多入口并发写同一 JSON 时串行化，防读-改-写丢更新。"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path) + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def _update_json(path, default, fn):
+    """锁内读-改-写：fn(旧值) 返回新值。"""
+    with _file_lock(path):
+        new = fn(_load_json(path, default))
+        _save_json(path, new)
+        return new
+
+
+def _today():
+    return datetime.now(CST).strftime("%Y-%m-%d")
 
 
 def _ctx_params(params, context):
@@ -551,6 +579,7 @@ def search_resources(query, params, context):
     if not (params.get("enable_115", True) or params.get("enable_guangya", True)
             or params.get("enable_magnet", True)):
         return {"items": []}
+    _maybe_checkin(params, context)
     provider = str(query.get("provider") or "").strip()
     if provider == "115" and not params.get("enable_115", True):
         return {"items": []}
@@ -651,6 +680,7 @@ def handle_message(message, context):
     if not key:
         return {"claimed": True,
                 "summary": "已识别聚影影片链接，但未配置聚影个人 API Key，未转存。"}
+    _maybe_checkin(params, context)
     try:
         res = _retry_api("GET", READ_MOVIE_RESOURCES % m.group(1), key,
                          timeout=7, context=context)
@@ -757,7 +787,7 @@ def _send_notify(params, text):
         return "机器人通知发送失败：%s" % type(e).__name__
 
 
-def _checkin(params, context, scheduled=False):
+def _checkin(params, context, scheduled=False, quick=False):
     params = params or {}
     if scheduled and not params.get("auto_checkin", True):
         return "自动签到已关闭，跳过。"
@@ -765,41 +795,129 @@ def _checkin(params, context, scheduled=False):
     today = now.strftime("%Y-%m-%d")
     state_path = _data_dir(context) / "checkin.json"
     state = _load_json(state_path, {})
+    if not isinstance(state, dict):
+        state = {}
+    # 先读本地记录：今天已签直接跳过，不打接口（手动/定时一致）
+    if state.get("last_date") == today:
+        return "聚影今日已签到（本地记录 %s），跳过。" % today
     if scheduled:
-        if state.get("last_date") == today:
-            return "今日已签到（%s），跳过。" % today
         hh, mm = _checkin_time(params)
         if (now.hour, now.minute) < (hh, mm):
             return "未到签到时间 %02d:%02d，跳过。" % (hh, mm)
     key = _require_key(params, context)
     try:
-        stats = _api("GET", KEY_CHECKIN_STATS, key, timeout=8, context=context)
+        stats = _api("GET", KEY_CHECKIN_STATS, key, timeout=6 if quick else 8, context=context)
     except JuyingError as e:
         if e.code in ("invalid_api_key", "api_key_disabled", "HTTP_401", "HTTP_403"):
             raise RuntimeError("聚影 API Key 无效或已停用，请在插件设置里更新 Key。") from None
         raise
     if stats.get("checked_today"):
-        _save_json(state_path, {"last_date": today, "at": int(time.time()),
+        _save_json(state_path, {**state, "last_date": today,
+                                "at": int(time.time()),
                                 "total_days": stats.get("my_total_days")})
         msg = "聚影今日已签到，累计 %s 天。" % stats.get("my_total_days")
         return msg + (" " + _send_notify(params, _notify_text(stats, already=True))
                       if scheduled else "")
     try:
         do_data = _api("POST", KEY_CHECKIN_DO, key, body={},
-                       timeout=10, context=context)
+                       timeout=8 if quick else 10, context=context)
     except JuyingError as e:
         if e.code == "HTTP_400" and ("已签到" in str(e) or "already" in str(e).lower()):
-            _save_json(state_path, {"last_date": today, "at": int(time.time()),
+            _save_json(state_path, {**state, "last_date": today,
+                                    "at": int(time.time()),
                                     "total_days": stats.get("my_total_days")})
             return "聚影今日已签到，跳过。"
         raise
-    _save_json(state_path, {"last_date": today, "at": int(time.time()),
+    _save_json(state_path, {**state, "last_date": today,
+                            "at": int(time.time()),
                             "total_days": do_data.get("my_total_days", stats.get("my_total_days"))})
     awarded = do_data.get("points_awarded")
     msg = "聚影签到成功，获得 %s 积分，累计 %s 天。" % (
         awarded, do_data.get("my_total_days", stats.get("my_total_days")))
     msg += " " + _send_notify(params, _notify_text(stats, do_data))
     return msg
+
+
+def _remember_checkin_today(context, total_days=None):
+    """查到今日已签时同步本地记录，之后先读本地即可跳过。"""
+    def _set(state):
+        if not isinstance(state, dict):
+            state = {}
+        state["last_date"] = _today()
+        if total_days is not None:
+            state["total_days"] = total_days
+        return state
+    try:
+        _update_json(_data_dir(context) / "checkin.json", {}, _set)
+    except OSError:
+        pass
+
+
+def _maybe_checkin(params, context):
+    """补签兜底：没建心跳计划时，到签到时间后检索/转发顺带自动补签；
+    当天完全没用插件则不签，要准点签仍建心跳。失败静默不挡主流程，
+    30 分钟内不重试，冷静期内不发请求，并发入口靠本地记录抢占只签一次。"""
+    try:
+        params = _ctx_params(params, context)
+        if not params.get("auto_checkin", True):
+            return
+        now = datetime.now(CST)
+        if (now.hour, now.minute) < _checkin_time(params):
+            return
+        if not _api_key(params, context):
+            return
+        cool = _load_json(_cooldown_path(context), {})
+        if isinstance(cool, dict) and float(cool.get("until") or 0) > time.time():
+            return
+        today = now.strftime("%Y-%m-%d")
+        claimed = []
+
+        def _claim(state):
+            if not isinstance(state, dict):
+                state = {}
+            if state.get("last_date") == today:
+                return state
+            try:
+                last_attempt = float(state.get("last_attempt_at") or 0)
+            except (TypeError, ValueError):
+                last_attempt = 0
+            if time.time() - last_attempt < 1800:
+                return state
+            state["last_attempt_at"] = int(time.time())
+            claimed.append(True)
+            return state
+
+        _update_json(_data_dir(context) / "checkin.json", {}, _claim)
+        if claimed:
+            _checkin(params, context, scheduled=True, quick=True)
+    except Exception:
+        pass
+
+
+def _heartbeat(context):
+    try:
+        _save_json(_data_dir(context) / "heartbeat.json",
+                   {"at": int(time.time())})
+    except Exception:
+        pass
+
+
+def _reset_saved_action(context):
+    """保存的运行动作永远纠正回定时签到，防心跳重复执行按钮动作。"""
+    try:
+        doc = _page_load_doc(context)
+        params = dict(doc.get("params") or {})
+        if params.get("action") != "scheduled":
+            params["action"] = "scheduled"
+            doc["params"] = params
+            path = _page_settings_path(context)
+            tmp = path.with_suffix(".tmp.%s" % os.getpid())
+            tmp.write_text(json.dumps(doc, ensure_ascii=False),
+                           encoding="utf-8")
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+    except Exception:
+        pass
 
 
 def _notify_test(params, context):
@@ -819,6 +937,7 @@ def run(params, context):
         if action == "checkin":
             msg = _checkin(params, context, scheduled=False)
         elif action == "scheduled":
+            _heartbeat(context)
             msg = _checkin(params, context, scheduled=True)
         elif action == "notify_test":
             msg = _notify_test(params, context)
@@ -826,6 +945,8 @@ def run(params, context):
             key = _require_key(params, context)
             stats = _api("GET", KEY_CHECKIN_STATS, key, timeout=10,
                          context=context)
+            if stats.get("checked_today"):
+                _remember_checkin_today(context, stats.get("my_total_days"))
             msg = ("连接正常：聚影今日%s签到，累计 %s 天，每次签到奖励 %s 积分，"
                    "今日全站签到 %s 人 / %s 次，下次重置 %s（%s）。" % (
                        "已" if stats.get("checked_today") else "未",
@@ -836,6 +957,8 @@ def run(params, context):
     except (JuyingError, RuntimeError) as e:
         msg = str(e)
         tone = "warning"
+    if action != "scheduled":
+        _reset_saved_action(context)
     return {"message": msg,
             "ui": [{"type": "alert", "text": msg, "style": {"tone": tone}}]}
 
@@ -892,9 +1015,22 @@ def _page_status(params, context):
     today = datetime.now(CST).strftime("%Y-%m-%d")
     done = isinstance(state, dict) and state.get("last_date") == today
     lines.append("今日签到：" + ("已签" if done else "未签（本地记录）"))
-    lines.append("自动签到：" + ("开 ✓（%s）" % (params.get("checkin_time") or "00:05")
-                                  if params.get("auto_checkin", True)
-                                  else "关 ✗ 打开下方开关保存"))
+    act_ok = params.get("action") in (None, "scheduled")
+    lines.append("定时自检 ①运行动作：" + ("定时签到 ✓" if act_ok
+                                          else "已自动纠正为定时签到 ✓"))
+    lines.append("定时自检 ②自动签到：" + ("开 ✓（%s）" % (params.get("checkin_time") or "00:05")
+                                          if params.get("auto_checkin", True)
+                                          else "关 ✗ 打开下方开关保存"))
+    hb = _load_json(_data_dir(context) / "heartbeat.json", {})
+    at = hb.get("at") if isinstance(hb, dict) else None
+    if at and time.time() - at < 660:
+        lines.append("定时自检 ③心跳计划：正常 ✓（%d 分钟前跑过）"
+                     % max(0, int((time.time() - at) // 60)))
+    elif at:
+        lines.append("定时自检 ③心跳计划：%d 分钟没跑 ✗ 检查本体「定时执行」计划是否启用"
+                     % int((time.time() - at) // 60))
+    else:
+        lines.append("定时自检 ③心跳计划：还没建 ✗ 按下方三步建（没建也能用插件时补签）")
     return lines
 
 
@@ -959,6 +1095,8 @@ def handle_page_action(action, payload, context):
     if action == "test":
         key = _require_key(params, context)
         stats = _api("GET", KEY_CHECKIN_STATS, key, timeout=10, context=context)
+        if stats.get("checked_today"):
+            _remember_checkin_today(context, stats.get("my_total_days"))
         return {"message": "连接正常：聚影今日%s签到，累计 %s 天，每次签到奖励 %s 积分。"
                 % ("已" if stats.get("checked_today") else "未",
                    stats.get("my_total_days"), stats.get("reward_points")),
