@@ -868,134 +868,6 @@ def _notify_test(params, context):
 
 # ---------- 影视探索检索 ----------
 
-_CN_NUM = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
-           "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
-
-
-def _cn_int(s):
-    s = str(s or "").strip()
-    if s.isdigit():
-        return int(s)
-    if s in _CN_NUM:
-        return _CN_NUM[s]
-    m = re.fullmatch(r"([一二两三四五六七八九])?十([一二三四五六七八九])?", s)
-    if m:
-        return (_CN_NUM[m.group(1)] if m.group(1) else 1) * 10 + (
-            _CN_NUM[m.group(2)] if m.group(2) else 0)
-    m = re.fullmatch(r"([一二两三四五六七八九])百([一二两三四五六七八九十]*)", s)
-    if m:
-        return _CN_NUM[m.group(1)] * 100 + (_cn_int(m.group(2)) if m.group(2) else 0)
-    return None
-
-
-def _episode_norm(r):
-    """栖影集数写法五花八门（第X集/E01/01-02/更新至12/12集全…），
-    归一化出 (季, 起集, 止集, 标准串, 是否完结)，按 v8.10.38 声明
-    season/episode_start/episode_end/is_complete，追更比 episode_end
-    判新集不漏。「更新至17集」只知最新集：起集 None、只声明
-    episode_end，不推断含之前集数；「全24集/24集全」=1–24 已完结。
-    识别不了返回 None，不编造。"""
-    texts = [str(r.get(k) or "") for k in
-             ("episode_range", "title", "remark", "media_title")]
-    season = None
-    for key in ("season", "season_number"):
-        try:
-            if r.get(key):
-                season = int(r[key])
-                break
-        except (TypeError, ValueError):
-            pass
-    if season is None:
-        for t in texts:
-            m = re.search(r"[Ss](?:eason)?\s*0*(\d{1,2})(?=[Ee]|\b|[\s·\-])", t) or \
-                re.search(r"第\s*([0-9一二两三四五六七八九十]+)\s*季", t)
-            if m:
-                season = _cn_int(m.group(1))
-                if season:
-                    break
-    start = end = None
-    complete = False
-    # 「全24集/24集全」=1–24 已完结（带「更新至」的是更新进度，不算完结，
-    # 如「更新至17集 / 全24集」只认更新至 17）
-    if not any("更新至" in t or "更至" in t for t in texts):
-        for t in texts:
-            m = re.search(r"全\s*0*(\d{1,3})\s*集", t) or \
-                re.search(r"(?<![\d.])0*(\d{1,3})\s*集全", t)
-            if m and 0 < int(m.group(1)) <= 2000:
-                start, end, complete = 1, int(m.group(1)), True
-                break
-    # 「更新至第17集/更至17集/更17集」只知最新集，优先于「第X集」单集写法，
-    # 起集留空只声明 episode_end，不推断含之前集数
-    if not end:
-        for t in texts:
-            m = re.search(r"(?:更新至|更至|更)\s*第?\s*0*(\d{1,3})\s*集", t)
-            if m and 0 < int(m.group(1)) <= 2000:
-                start, end = None, int(m.group(1))
-                break
-    # episode_range 本身是纯数字/范围（如 "01-02"、"12"）最可信，先认
-    _t = texts[0].strip()
-    _m = None if end else (
-        re.fullmatch(r"0*(\d{1,3})\s*[-—~]\s*0*(\d{1,3})", _t) or
-        re.fullmatch(r"0*(\d{1,3})", _t))
-    if _m:
-        _vals = [int(g) for g in _m.groups() if g]
-        if _vals and max(_vals) <= 2000 and _vals[-1] >= _vals[0]:
-            start, end = _vals[0], _vals[-1]
-    # 按可信度逐档匹配，先命中先用；episode_range 在 texts 首位优先
-    pats = [
-        r"[Ss]0*\d{1,2}\s*[Ee]0*(\d{1,3})\s*[-—~至]\s*[Ee]?0*(\d{1,3})",
-        r"第\s*0*(\d{1,3})\s*[-—~至、]\s*0*(\d{1,3})\s*集",
-        r"[Ee][Pp]?\s*0*(\d{1,3})\s*[-—~至]\s*[Ee]?[Pp]?\s*0*(\d{1,3})",
-        r"(?<![\d.])0*(\d{1,3})\s*[-—~]\s*0*(\d{1,3})\s*集",
-        r"[Ss]0*\d{1,2}\s*[Ee]0*(\d{1,3})\b",
-        r"第\s*([0-9一二两三四五六七八九十百]+)\s*集",
-        r"[Ee][Pp]\s*0*(\d{1,3})\b",
-        r"(?<![A-Za-z0-9])[Ee]0*(\d{1,3})\b",
-        r"更新至\s*0*(\d{1,3})\s*集?",
-        r"更至\s*0*(\d{1,3})\s*集?",
-        r"更\s*0*(\d{1,3})\s*集",
-        r"1\s*[-—~]\s*0*(\d{1,3})(?!\d)",
-    ]
-    # 只知最新集的写法：只声明 episode_end，起集留空不推断
-    upto_pats = {pats[-4], pats[-3], pats[-2]}
-    for pat in (pats if not end else []):
-        for t in texts:
-            m = re.search(pat, t)
-            if not m:
-                continue
-            vals = [_cn_int(g) for g in m.groups()]
-            vals = [v for v in vals if v]
-            if not vals or max(vals) > 2000:
-                continue
-            if len(vals) == 2 and vals[1] < vals[0]:
-                continue
-            if pat in upto_pats:
-                start, end = None, vals[-1]
-            else:
-                start, end = vals[0], vals[-1]
-            break
-        if end:
-            break
-    if not end:
-        # 纯数字范围只认 episode_range 字段本身（如 "01-02"、"12"）
-        t = texts[0].strip()
-        m = re.fullmatch(r"0*(\d{1,3})\s*[-—~]\s*0*(\d{1,3})", t) or \
-            re.fullmatch(r"0*(\d{1,3})", t)
-        if m:
-            vals = [int(g) for g in m.groups() if g]
-            if vals and max(vals) <= 2000:
-                start, end = vals[0], vals[-1]
-    if not end:
-        return None
-    if not complete and any(
-            re.search(r"全集|完结|集全", t) for t in texts):
-        complete = True
-    season = season or 1
-    std = "S%02dE%02d" % (season, start if start is not None else end)
-    if start is not None and end != start:
-        std += "-E%02d" % end
-    return season, start, end, std, complete
-
 
 def _title_of(r):
     parts = []
@@ -1008,9 +880,6 @@ def _title_of(r):
     ep = (r.get("episode_range") or "").strip()
     if ep and ep not in " ".join(parts):
         parts.append(ep)
-    norm = _episode_norm(r)
-    if norm and norm[3] not in " ".join(parts):
-        parts.append(norm[3])
     for key in ("video_resolution", "source", "version_tags"):
         for v in (r.get(key) or []):
             if v and v not in " ".join(parts):
@@ -1053,9 +922,6 @@ def _quote_item(r, params=None, target_override=None):
         remark_bits.append(str(r["share_size"]))
     if r.get("episode_range"):
         remark_bits.append(str(r["episode_range"]))
-    norm = _episode_norm(r)
-    if norm:
-        remark_bits.append(norm[3])
     item = {"title": _title_of(r), "link_type": "resolve", "slug": slug,
             "provider": provider,
             "unlock_points": 0 if owned else points,
@@ -1073,26 +939,8 @@ def _quote_item(r, params=None, target_override=None):
         item["subtitle_languages"] = r["subtitle_language"]
     if r.get("subtitle_type"):
         item["subtitle_types"] = r["subtitle_type"]
-    if norm:
-        # v8.10.38 顶层声明 + 嵌套 episode 兼容（嵌套优先，两处一致）；
-        # 只知最新集时不填 episode_start/episode_num
-        item["season"] = norm[0]
-        if norm[1] is not None:
-            item["episode_start"] = norm[1]
-        item["episode_end"] = norm[2]
-        ep = {"season_num": norm[0], "season": norm[0],
-              "end_episode_num": norm[2]}
-        if norm[1] is not None:
-            ep["episode_num"] = norm[1]
-        item["episode"] = ep
-        item["episode_range"] = norm[3]
-        if norm[4]:
-            item["is_complete"] = True
-    elif re.search(r"全集|完结",
-                   " ".join(str(r.get(k) or "") for k in
-                            ("episode_range", "title", "remark"))):
-        # 已完结但集数未知：只声明 is_complete，集号留空由本体解析
-        item["is_complete"] = True
+    # 集数不本地解析：标题/备注保留 episode_range 原文，
+    # 本体 v8.10.38 统一解析成结构化集数
     return item
 
 
