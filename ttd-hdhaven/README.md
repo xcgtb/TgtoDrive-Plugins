@@ -1,4 +1,4 @@
-# 栖影 HDHaven 站点适配插件 v0.7.2
+# 栖影 HDHaven 站点适配插件 v0.7.3
 
 作者：β。需 TgtoDrive v8.10.38+。
 

@@ -1,7 +1,7 @@
 """栖影 HDHaven 站点适配插件（作者 β）。
 
 影视探索站点接入（与 Re0 并排）+ 每日自动签到（普通/赌狗可选、时间可设、机器人通知）。
-每位用户授权自己的栖影账号，积分花自己的。v0.7.2 补签兜底：没建心跳计划时，到签到时间后检索/转发/查账号顺带自动补签。v0.7.0 适配 TgtoDrive v8.10.38 新协议（需本体 v8.10.38+）：磁力/ED2K resolve 返回 link_type=offline+provider+link 由本体提交离线并统一回执（复制返回 share_url+link_type=offline），删插件自调离线 API/自发回执/离线令牌依赖；资源声明 season/episode_start/episode_end/is_complete；额度满返回 error_code=quota_exceeded+retry_after 由本体排队（插件不再自排队，仅排空旧版存量队列防重复）；账号卡六宫格 level/daily_quota/checked_in/expires_at；media_sources 预设单次10/每日500。v0.6.1 额度满明确提示、账号卡今日额度用量（本地计数）、签到本地日期已签跳过。v0.4.4 恢复手动粘贴授权兜底（内网 http 用户用），基础配置 OAuth 为主路。v0.4.0 起适配 TgtoDrive 新插件协议：
+每位用户授权自己的栖影账号，积分花自己的。v0.7.3 账号卡第六格显示今日已用额度（本地计数）。v0.7.2 补签兜底：没建心跳计划时，到签到时间后检索/转发/查账号顺带自动补签。v0.7.0 适配 TgtoDrive v8.10.38 新协议（需本体 v8.10.38+）：磁力/ED2K resolve 返回 link_type=offline+provider+link 由本体提交离线并统一回执（复制返回 share_url+link_type=offline），删插件自调离线 API/自发回执/离线令牌依赖；资源声明 season/episode_start/episode_end/is_complete；额度满返回 error_code=quota_exceeded+retry_after 由本体排队（插件不再自排队，仅排空旧版存量队列防重复）；账号卡六宫格 level/daily_quota/checked_in/expires_at；media_sources 预设单次10/每日500。v0.6.1 额度满明确提示、账号卡今日额度用量（本地计数）、签到本地日期已签跳过。v0.4.4 恢复手动粘贴授权兜底（内网 http 用户用），基础配置 OAuth 为主路。v0.4.0 起适配 TgtoDrive 新插件协议：
 基础配置 OAuth 自动授权；检索只读查价、绝不扣分，
 付费资源显示积分，用户点转存/复制并确认后才按需解锁扣分；机器人/频道转发
 栖影资源链接可识别查价，由本体按单次/每日限额决定是否解锁转存。
@@ -557,6 +557,9 @@ def _status_payload(me, context=None):
         out["checked_in"] = bool(me.get("checkin_today"))
     if expires:
         out["expires_at"] = expires
+    elif used is not None:
+        # 栖影无到期字段，第六格（到期时间）改显示今日已用额度凑六宫格
+        out["expires_at"] = "今日已用 %s 次" % used
     return out
 
 
