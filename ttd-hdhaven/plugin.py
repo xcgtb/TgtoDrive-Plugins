@@ -922,6 +922,23 @@ def _quote_item(r, params=None, target_override=None):
         remark_bits.append(str(r["share_size"]))
     if r.get("episode_range"):
         remark_bits.append(str(r["episode_range"]))
+    # 原站校验状态：本体暂不收插件的 validate_status（平台控制，
+    # 界面校验行恒未知），先透传占位，备注里标明给用户看
+    validate = str(r.get("validate_status") or "").strip().lower()
+    if validate == "valid":
+        remark_bits.append("校验有效")
+    elif validate in ("invalid", "expired", "dead"):
+        remark_bits.append("校验失效")
+    try:
+        file_count = int(r.get("file_count") or 0)
+    except (TypeError, ValueError):
+        file_count = 0
+    if file_count > 1:
+        remark_bits.append("%d 个文件" % file_count)
+    # 原站备注（多为原始文件名/规格）透传，本体据此解析规格集数
+    upstream_remark = str(r.get("remark") or "").strip()
+    if upstream_remark and upstream_remark not in " · ".join(remark_bits):
+        remark_bits.append(upstream_remark[:300])
     item = {"title": _title_of(r), "link_type": "resolve", "slug": slug,
             "provider": provider,
             "unlock_points": 0 if owned else points,
@@ -931,14 +948,20 @@ def _quote_item(r, params=None, target_override=None):
             "remark": " · ".join(remark_bits),
             "sharer": ((r.get("user") or {}).get("nickname") or ""),
             "published_at": r.get("created_at") or ""}
+    if validate:
+        item["validate_status"] = validate
     if r.get("share_size"):
         item["size"] = str(r["share_size"])
     if r.get("video_resolution"):
         item["resolution"] = str(r["video_resolution"][0])
+    if r.get("source"):
+        item["source_tags"] = [str(v) for v in r["source"] if v]
     if r.get("subtitle_language"):
         item["subtitle_languages"] = r["subtitle_language"]
     if r.get("subtitle_type"):
         item["subtitle_types"] = r["subtitle_type"]
+    if r.get("unlocked_users_count") is not None:
+        item["unlocked_users_count"] = r["unlocked_users_count"]
     # 集数不本地解析：标题/备注保留 episode_range 原文，
     # 本体 v8.10.38 统一解析成结构化集数
     return item
