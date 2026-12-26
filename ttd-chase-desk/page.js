@@ -68,7 +68,7 @@ function renderSubs() {
       '<div class="cd-meta">' + esc(meta) + '</div>' +
       '<div class="cd-badges">' + badge +
       (x.pending ? '<span class="cd-badge">待转候选 ' + x.pending + '</span>' : '') +
-      '</div><div class="cd-targets">' + targets + '</div></div>' +
+      '</div><div class="cd-targets">' + targets + '</div>' +
       '<div class="cd-card-actions">' +
       '<button type="button" class="cd-btn small" data-edit="' + x.id + '">编辑</button>' +
       '<button type="button" class="cd-btn small" data-check="' + x.id + '">立即检查</button>' +

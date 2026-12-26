@@ -48,7 +48,22 @@
 .cd-log p{margin:6px 0 0;color:var(--ttd-sub);font-size:12.5px;overflow-wrap:anywhere;white-space:pre-wrap}
 .cd-sec{font-size:15px;font-weight:700;margin:22px 0 4px}
 .cd-sec:first-child{margin-top:0}
-@media(max-width:640px){.cd{padding:14px 12px 40px}.cd-grid{grid-template-columns:1fr}.cd-head h1{font-size:20px}}
+.cd-meta,.cd-targets{overflow-wrap:break-word;word-break:normal}
+@media(max-width:640px){
+.cd{padding:14px 12px 40px}
+.cd-grid{grid-template-columns:minmax(0,1fr)}
+.cd-head h1{font-size:20px}
+.cd-head-btns{width:100%}
+.cd-head-btns .cd-btn{flex:1 1 auto;white-space:nowrap}
+.cd-card{gap:12px;padding:12px}
+.cd-poster{width:60px}
+.cd-info{flex:1 1 0;min-width:0}
+.cd-title{white-space:normal;overflow-wrap:break-word}
+.cd-switch{display:none}
+.cd-card-actions{gap:6px}
+.cd-card-actions .cd-btn{flex:1 1 30%;white-space:nowrap;padding:6px 4px}
+.cd-tabs{gap:16px}
+}
 .cd-btn.small{padding:5px 10px;font-size:12px}
 .cd-btn.danger{color:#dc2626;border-color:#dc2626}
 .cd-card-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
