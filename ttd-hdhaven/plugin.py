@@ -1,7 +1,7 @@
 """栖影 HDHaven 站点适配插件（作者 β）。
 
 影视探索站点接入（与 Re0 并排）+ 每日自动签到（普通/赌狗可选、时间可设、机器人通知）。
-每位用户授权自己的栖影账号，积分花自己的。v0.6.1 额度满明确提示、账号卡今日额度用量（本地计数）、签到本地日期已签跳过。v0.4.4 恢复手动粘贴授权兜底（内网 http 用户用），基础配置 OAuth 为主路。v0.4.0 起适配 TgtoDrive 新插件协议：
+每位用户授权自己的栖影账号，积分花自己的。v0.7.0 适配 TgtoDrive v8.10.38 新协议（需本体 v8.10.38+）：磁力/ED2K resolve 返回 link_type=offline+provider+link 由本体提交离线并统一回执（复制返回 share_url+link_type=offline），删插件自调离线 API/自发回执/离线令牌依赖；资源声明 season/episode_start/episode_end/is_complete；额度满返回 error_code=quota_exceeded+retry_after 由本体排队（插件不再自排队，仅排空旧版存量队列防重复）；账号卡六宫格 level/daily_quota/checked_in/expires_at；media_sources 预设单次10/每日500。v0.6.1 额度满明确提示、账号卡今日额度用量（本地计数）、签到本地日期已签跳过。v0.4.4 恢复手动粘贴授权兜底（内网 http 用户用），基础配置 OAuth 为主路。v0.4.0 起适配 TgtoDrive 新插件协议：
 基础配置 OAuth 自动授权；检索只读查价、绝不扣分，
 付费资源显示积分，用户点转存/复制并确认后才按需解锁扣分；机器人/频道转发
 栖影资源链接可识别查价，由本体按单次/每日限额决定是否解锁转存。
@@ -39,10 +39,12 @@ PAN_OK = {"115", "光鸭", "guangya", "ed2k", "magnet"}
 PAN_QUERY = {"115": "115", "guangya": "光鸭", "ed2k": "ed2k",
              "magnet": "magnet"}
 PAN_PROVIDER = {"115": "115", "光鸭": "guangya", "guangya": "guangya"}
-# ED2K/磁力不是网盘分享：解锁拿到链接后由本体离线下载到目标网盘
-# （本体支持 ED2K 离线到 115/光鸭、磁力离线到 115/123/光鸭）。
-# resolve 条目的 provider 只能是 115/123/guangya，
-# 所以离线类条目 provider 填离线目标网盘。
+# ED2K/磁力不是网盘分享：v8.10.38 起 resolve 解锁后返回
+# link_type="offline"+provider+link，由本体提交离线到目标网盘并统一回执
+# （磁力支持 115/123/光鸭，ED2K 仅 115/光鸭；复制返回 share_url+
+# link_type="offline"）。报价条目 provider 填离线目标网盘，resolve
+# 返回的 provider 必须与报价一致。插件不再自调离线 API、不自发回执，
+# 离线不再需要 TTD OpenAPI 令牌（令牌仅签到通知/旧队列排空用）。
 ED2K_TARGETS = ("115", "guangya")
 OFFLINE_PANS = ("ed2k", "magnet")
 OFFLINE_LABEL = {"ed2k": "ED2K", "magnet": "磁力"}
@@ -189,8 +191,12 @@ def _api(method, path, token, body=None, timeout=10, context=None):
 # 口径：账号每日调用上限按等级（/me 的 api_daily_limit，如观影爱好者 300）；
 # 签到与查账户（/me）不计日额度，其余计入：资源检索、资源详情、解锁等。
 # 每分钟另有 60 次、解锁每分钟 10 次限流。额度北京时间零点重置。
-# 一旦撞到日额度，当天熔断：不再发计额度请求（检索走缓存、消息排队），
-# 零点后由定时心跳把排队消息重新投递给本体按限额处理，避免越刷越错。
+# 一旦撞到日额度，当天熔断：不再发计额度请求（检索走缓存）。
+# v8.10.38 起额度拒绝返回 error_code="quota_exceeded"+retry_after，
+# 机器人/频道由本体存本地队列、重置后按当前授权/目录/限额自动重试一次；
+# 插件不再自排队（仅排空 v0.6.1 以前存量队列，见 _retry_pending）。
+# 已扣费或扣费不明绝不返回额度拒绝触发自动重试：本插件额度拒绝只发生在
+# 检索/详情/解锁接口明确报 DAILY_QUOTA_EXCEEDED（未扣分）或本地熔断未发请求时。
 
 QUOTA_MSG = "栖影今日额度用完，零点重置"
 
@@ -310,85 +316,55 @@ def _quota_usage_text(context, limit=None):
     return "今日额度已用 %s" % used
 
 
+def _retry_after_seconds():
+    """距北京时间次日零点（额度重置）的秒数，钳在协议 1–86400。"""
+    now = datetime.now(CST)
+    nxt = (now + timedelta(days=1)).replace(
+        hour=0, minute=0, second=0, microsecond=0)
+    return max(1, min(86400, int((nxt - now).total_seconds()) or 1))
+
+
 def _quota_errors():
-    return [{"source": "hdhaven", "code": "DAILY_QUOTA_EXCEEDED",
+    return [{"source": "hdhaven", "code": "quota_exceeded",
+             "error_code": "quota_exceeded",
+             "retry_after": _retry_after_seconds(),
              "error": QUOTA_MSG, "message": QUOTA_MSG}]
 
 
 def _quota_search_result():
-    """检索撞额度：不抛异常（本体只会报通用站点查询失败），
-    返回结构里 errors/message/summary 都带明确文案，力所能及透传。"""
-    return {"items": [], "error": QUOTA_MSG, "message": QUOTA_MSG,
+    """检索撞额度（明确未扣分）：按 v8.10.38 返回 error_code=
+    quota_exceeded+retry_after，本体把错误放进 data.errors；
+    附明确文案供手动检索界面显示，不附链接/余额/原始异常。"""
+    return {"items": [], "error_code": "quota_exceeded",
+            "retry_after": _retry_after_seconds(),
+            "error": QUOTA_MSG, "message": QUOTA_MSG,
             "summary": QUOTA_MSG, "errors": _quota_errors()}
 
 
 def _quota_resolve_result():
-    """详情/解锁撞额度：error/message/summary 带明确文案，未扣分。"""
-    return {"error": QUOTA_MSG, "message": QUOTA_MSG,
+    """详情/解锁撞额度（明确未扣分）：error_code=quota_exceeded+
+    retry_after，确认解锁接口由本体转 HTTP 429+Retry-After。"""
+    return {"error_code": "quota_exceeded",
+            "retry_after": _retry_after_seconds(),
+            "error": QUOTA_MSG, "message": QUOTA_MSG,
             "summary": QUOTA_MSG, "errors": _quota_errors(),
             "points_spent": 0}
 
 
-def _queue_pending(context, message, title=""):
-    """额度用完时把频道/转发消息排队，零点后重试。按链接/正文去重。"""
-    path = _data_dir(context) / "pending_queue.json"
-    text = str((message or {}).get("text") or "")[:4096]
-    links = [str(x) for x in ((message or {}).get("links") or [])][:10]
-    key = hashlib.sha256(
-        ("|".join(links) + "\n" + text).encode()).hexdigest()[:24]
-    added = []
-
-    def _add(queue):
-        if not isinstance(queue, list):
-            queue = []
-        # 过期清理：排队超 3 天的旧消息不再重试，防零点后批量扣分超预期
-        cutoff = int(time.time()) - 3 * 86400
-        queue = [q for q in queue if int(q.get("at") or 0) >= cutoff]
-        if any(q.get("key") == key for q in queue):
-            return queue
-        queue.append({"key": key, "title": title, "text": text,
-                      "links": links,
-                      "provider": (message or {}).get("provider") or "",
-                      "queued_date": _today(), "at": int(time.time())})
-        added.append(True)
-        return queue[-100:]
-
-    try:
-        _update_json(path, [], _add)
-    except OSError:
-        pass
-    return bool(added)
-
-
-def _dedup_notice(context, key):
-    """同一资源同一天只发一次回执（机器人+频道双入口合并）。
-
-    首次返回 True（照常回执），重复返回 False（回空 summary，本体不重复通知）。
-    """
-    path = _data_dir(context) / "notice_dedup.json"
-    first = []
-
-    def _mark(state):
-        if not isinstance(state, dict) or state.get("date") != _today():
-            state = {"date": _today(), "keys": []}
-        if key in state["keys"]:
-            return state
-        state["keys"] = (state["keys"] + [key])[-512:]
-        first.append(True)
-        return state
-
-    try:
-        _update_json(path, {}, _mark)
-    except OSError:
-        return True
-    return bool(first)
+def _quota_message_result():
+    """机器人/频道撞额度（明确未扣分）：只回 error_code+retry_after，
+    本体存本地队列、重置后自动重试一次，回执以本体实际排队结果为准；
+    不带 summary，避免短路成本体只回执不排队。插件不再自排队。"""
+    return {"claimed": True, "error_code": "quota_exceeded",
+            "retry_after": _retry_after_seconds()}
 
 
 def _retry_pending(params, context):
-    """零点后把排队消息重新投递本体消息接口，按机器人限额处理。
-
-    只在排队日期之前（已过零点）且今天没撞额度时投递；
-    投递成功才出队，失败留队下轮再试。
+    """仅排空 v0.6.1 以前插件自排队的存量队列（v0.7.0 起新额度拒绝
+    交本体排队，插件不再入队）。存量消息从未交给本体，零点后重新投递
+    本体消息接口按机器人限额处理，投完队列自然清空、不与本体队列重复；
+    message_id 带队列 key+日期，本体消息去重兜底。无存量直接返回，
+    不依赖令牌；有存量才需 TTD OpenAPI 令牌投递。
     """
     path = _data_dir(context) / "pending_queue.json"
     queue = _load_json(path, [])
@@ -402,7 +378,7 @@ def _retry_pending(params, context):
         return ""
     ttd = ((params or {}).get("ttd_token") or "").strip()
     if not ttd:
-        return "栖影排队消息 %d 条待重试，但未填 TTD OpenAPI 令牌。" % len(queue)
+        return "栖影旧版排队消息 %d 条待重试，但未填 TTD OpenAPI 令牌。" % len(queue)
     try:
         _save_json(guard, {"at": int(time.time())})
     except OSError:
@@ -445,7 +421,7 @@ def _retry_pending(params, context):
     except OSError:
         pass
     if done or expired:
-        return "栖影额度恢复，排队消息已重试 %d 条%s%s。" % (
+        return "栖影额度恢复，旧版排队消息已重试 %d 条%s%s。" % (
             done, ("，仍有 %d 条待重试" % len(remain)) if remain else "",
             ("，过期清理 %d 条" % len(expired)) if expired else "")
     return ""
@@ -523,40 +499,69 @@ def _exchange_manual(params, context):
 
 
 def _status_payload(me, context=None):
-    """基础配置账号卡：协议只渲染 username + balance 两字段，
-    把等级/ID/签到/今日额度用量拼进 username 富文本对齐 RE0 富卡片观感；
-    另附 detail 等结构化字段，本体若透传可直接用，不透传也无害。
-    栖影接口无累计签到天数/分享数/授权过期，不编造。
-    今日额度用量为本地计数（计额度接口每次调用 +1，按日重置），
-    上限用 /me 的 api_daily_limit，接口没给且本地没存则只显示已用。"""
+    """基础配置账号卡六宫格（v8.10.38）：authorized/username/balance/
+    level/daily_quota/checked_in/expires_at，缺失项本体自动隐藏、不编造。
+    daily_quota=账号每日调用上限（/me 的 api_daily_limit，本地存值兜底）；
+    checked_in=/me 的 checkin_today；expires_at 仅接口给了到期字段才带
+    （栖影 /me 目前无此字段则省略）。今日额度已用为本地计数（计额度接口
+    每次调用 +1、按日重置），放 detail/quota_used 附加字段，测试连接也显示。
+    """
     me = me or {}
-    level = (me.get("level") or {}).get("name") if isinstance(me.get("level"), dict) else me.get("level")
-    parts = [str(me.get("nickname") or "栖影账号")]
+    level_obj = me.get("level") if isinstance(me.get("level"), dict) else {}
+    level = level_obj.get("name") if level_obj else me.get("level")
+    used = limit = None
+    if context is not None:
+        used, limit = _quota_usage(context, me.get("api_daily_limit"))
+    elif me.get("api_daily_limit") is not None:
+        try:
+            limit = int(me["api_daily_limit"])
+        except (TypeError, ValueError):
+            limit = None
+    expires = None
+    for src in (me, level_obj):
+        for key in ("expires_at", "expire_at", "membership_expires_at",
+                    "vip_expires_at", "level_expires_at", "valid_until"):
+            if src.get(key):
+                expires = str(src[key])[:10]
+                break
+        if expires:
+            break
+    parts = []
     if level:
         parts.append(str(level))
     if me.get("user_number") is not None:
         parts.append("ID %s" % me.get("user_number"))
     if me.get("checkin_today") is not None:
         parts.append("今日已签" if me.get("checkin_today") else "今日未签")
-    used = limit = None
-    if context is not None:
-        used, limit = _quota_usage(context, me.get("api_daily_limit"))
+    if used is not None:
         parts.append("今日额度 %s/%s" % (used, limit) if limit is not None
                      else "今日额度已用 %s" % used)
-    elif me.get("api_daily_limit") is not None:
-        limit = me.get("api_daily_limit")
+    elif limit is not None:
         parts.append("每日上限 %s" % limit)
-    detail = " · ".join(parts[1:])
-    return {"authorized": True, "username": " · ".join(parts),
-            "balance": me.get("points"),
-            "nickname": me.get("nickname"), "level": level,
-            "user_number": me.get("user_number"),
-            "checkin_today": me.get("checkin_today"),
-            "api_daily_limit": limit if limit is not None
-            else me.get("api_daily_limit"),
-            "quota_used": used, "api_quota_used": used,
-            "quota_limit": limit,
-            "detail": detail, "description": detail}
+    detail = " · ".join(parts)
+    try:
+        balance = int(me["points"]) if me.get("points") is not None else None
+    except (TypeError, ValueError):
+        balance = me.get("points")
+    out = {"authorized": True,
+           "username": str(me.get("nickname") or "栖影账号"),
+           "balance": balance,
+           "nickname": me.get("nickname"),
+           "user_number": me.get("user_number"),
+           "checkin_today": me.get("checkin_today"),
+           "api_daily_limit": limit,
+           "quota_used": used, "api_quota_used": used,
+           "quota_limit": limit,
+           "detail": detail, "description": detail}
+    if level:
+        out["level"] = str(level)
+    if limit is not None and limit >= 0:
+        out["daily_quota"] = int(limit)
+    if me.get("checkin_today") is not None:
+        out["checked_in"] = bool(me.get("checkin_today"))
+    if expires:
+        out["expires_at"] = expires
+    return out
 
 
 def _account_status(token, context):
@@ -577,7 +582,9 @@ def _account_status(token, context):
     saved = _load_json(_data_dir(context) / "token.json", {})
     if saved.get("access_token") == token:
         for k in ("nickname", "points", "level", "user_number",
-                  "checkin_today", "api_daily_limit"):
+                  "checkin_today", "api_daily_limit", "expires_at",
+                  "expire_at", "membership_expires_at",
+                  "vip_expires_at", "level_expires_at", "valid_until"):
             if me.get(k) is not None:
                 saved[k] = me.get(k)
         saved["status_at"] = int(time.time())
@@ -850,8 +857,10 @@ def _cn_int(s):
 
 def _episode_norm(r):
     """栖影集数写法五花八门（第X集/E01/01-02/更新至12/12集全…），
-    本体只认 S01E01 类标准写法。归一化出 (季, 起集, 止集, 标准串)，
-    写进条目标题/备注/结构化 episode，追更判新集不漏。
+    归一化出 (季, 起集, 止集, 标准串, 是否完结)，按 v8.10.38 声明
+    season/episode_start/episode_end/is_complete，追更比 episode_end
+    判新集不漏。「更新至17集」只知最新集：起集 None、只声明
+    episode_end，不推断含之前集数；「全24集/24集全」=1–24 已完结。
     识别不了返回 None，不编造。"""
     texts = [str(r.get(k) or "") for k in
              ("episode_range", "title", "remark", "media_title")]
@@ -872,10 +881,29 @@ def _episode_norm(r):
                 if season:
                     break
     start = end = None
+    complete = False
+    # 「全24集/24集全」=1–24 已完结（带「更新至」的是更新进度，不算完结，
+    # 如「更新至17集 / 全24集」只认更新至 17）
+    if not any("更新至" in t or "更至" in t for t in texts):
+        for t in texts:
+            m = re.search(r"全\s*0*(\d{1,3})\s*集", t) or \
+                re.search(r"(?<![\d.])0*(\d{1,3})\s*集全", t)
+            if m and 0 < int(m.group(1)) <= 2000:
+                start, end, complete = 1, int(m.group(1)), True
+                break
+    # 「更新至第17集/更至17集/更17集」只知最新集，优先于「第X集」单集写法，
+    # 起集留空只声明 episode_end，不推断含之前集数
+    if not end:
+        for t in texts:
+            m = re.search(r"(?:更新至|更至|更)\s*第?\s*0*(\d{1,3})\s*集", t)
+            if m and 0 < int(m.group(1)) <= 2000:
+                start, end = None, int(m.group(1))
+                break
     # episode_range 本身是纯数字/范围（如 "01-02"、"12"）最可信，先认
     _t = texts[0].strip()
-    _m = re.fullmatch(r"0*(\d{1,3})\s*[-—~]\s*0*(\d{1,3})", _t) or \
-        re.fullmatch(r"0*(\d{1,3})", _t)
+    _m = None if end else (
+        re.fullmatch(r"0*(\d{1,3})\s*[-—~]\s*0*(\d{1,3})", _t) or
+        re.fullmatch(r"0*(\d{1,3})", _t))
     if _m:
         _vals = [int(g) for g in _m.groups() if g]
         if _vals and max(_vals) <= 2000 and _vals[-1] >= _vals[0]:
@@ -891,11 +919,12 @@ def _episode_norm(r):
         r"[Ee][Pp]\s*0*(\d{1,3})\b",
         r"(?<![A-Za-z0-9])[Ee]0*(\d{1,3})\b",
         r"更新至\s*0*(\d{1,3})\s*集?",
+        r"更至\s*0*(\d{1,3})\s*集?",
         r"更\s*0*(\d{1,3})\s*集",
-        r"0*(\d{1,3})\s*集全",
-        r"全\s*0*(\d{1,3})\s*集",
         r"1\s*[-—~]\s*0*(\d{1,3})(?!\d)",
     ]
+    # 只知最新集的写法：只声明 episode_end，起集留空不推断
+    upto_pats = {pats[-4], pats[-3], pats[-2]}
     for pat in (pats if not end else []):
         for t in texts:
             m = re.search(pat, t)
@@ -907,7 +936,10 @@ def _episode_norm(r):
                 continue
             if len(vals) == 2 and vals[1] < vals[0]:
                 continue
-            start, end = vals[0], vals[-1]
+            if pat in upto_pats:
+                start, end = None, vals[-1]
+            else:
+                start, end = vals[0], vals[-1]
             break
         if end:
             break
@@ -922,11 +954,14 @@ def _episode_norm(r):
                 start, end = vals[0], vals[-1]
     if not end:
         return None
+    if not complete and any(
+            re.search(r"全集|完结|集全", t) for t in texts):
+        complete = True
     season = season or 1
-    std = "S%02dE%02d" % (season, start)
-    if end != start:
+    std = "S%02dE%02d" % (season, start if start is not None else end)
+    if start is not None and end != start:
         std += "-E%02d" % end
-    return season, start, end, std
+    return season, start, end, std, complete
 
 
 def _title_of(r):
@@ -1006,9 +1041,25 @@ def _quote_item(r, params=None, target_override=None):
     if r.get("subtitle_type"):
         item["subtitle_types"] = r["subtitle_type"]
     if norm:
-        item["episode"] = {"season": norm[0], "episode_num": norm[1],
-                           "end_episode_num": norm[2]}
+        # v8.10.38 顶层声明 + 嵌套 episode 兼容（嵌套优先，两处一致）；
+        # 只知最新集时不填 episode_start/episode_num
+        item["season"] = norm[0]
+        if norm[1] is not None:
+            item["episode_start"] = norm[1]
+        item["episode_end"] = norm[2]
+        ep = {"season_num": norm[0], "season": norm[0],
+              "end_episode_num": norm[2]}
+        if norm[1] is not None:
+            ep["episode_num"] = norm[1]
+        item["episode"] = ep
         item["episode_range"] = norm[3]
+        if norm[4]:
+            item["is_complete"] = True
+    elif re.search(r"全集|完结",
+                   " ".join(str(r.get(k) or "") for k in
+                            ("episode_range", "title", "remark"))):
+        # 已完结但集数未知：只声明 is_complete，集号留空由本体解析
+        item["is_complete"] = True
     return item
 
 
@@ -1142,64 +1193,24 @@ def search_resources(query, params, context):
     return {"items": items[:100]}
 
 
-def _submit_offline(params, provider, link, kind="ed2k"):
-    """ED2K/磁力解锁后由插件提交本体离线下载（本体 resolve 协议只认
-    网盘分享链接、拒绝 ed2k/magnet share_url，实测 PLUGIN_INVALID_RESULT；
-    离线走本体公开接口 POST /api/media/resources/offline，
-    ED2K 支持离线到 115/光鸭、磁力支持 115/123/光鸭）。
-    需插件设置填 TTD OpenAPI 令牌。
+def _offline_result(url, provider, action, spent, balance=None):
+    """磁力/ED2K 解锁结果（v8.10.38 原生离线）。
+
+    点转存/机器人转发/频道监控：返回 link_type="offline"+provider+link，
+    本体提交离线到 provider 网盘相应目录并统一回执（成功=网盘已接收任务）。
+    复制：仅返回 share_url+link_type="offline"，本体只复制不提交。
+    provider 必须与报价一致（ED2K 仅 115/光鸭，报价时已选支持目标）。
+    插件不再自调离线 API、不自发回执、不需要 TTD OpenAPI 令牌。
     """
-    label = OFFLINE_LABEL.get(kind, "ED2K")
-    ttd = ((params or {}).get("ttd_token") or "").strip()
-    if not ttd:
-        raise RuntimeError(
-            "%s 离线需要 TTD OpenAPI 令牌：请在插件设置填「TTD OpenAPI 令牌」"
-            "（本体实用工具→OpenAPI 创建）后重试，本次未解锁未扣分。" % label)
-    body = json.dumps({"source": "plugin:ttd-hdhaven:hdhaven",
-                       "provider": provider, "link": link}).encode()
-    req = urllib.request.Request(
-        "http://127.0.0.1:12366/api/media/resources/offline", data=body,
-        headers={"Authorization": "Bearer " + ttd,
-                 "Content-Type": "application/json",
-                 "X-Toolbox-Request": "1"}, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            payload = json.loads(resp.read().decode("utf-8", "replace"))
-    except urllib.error.HTTPError as e:
-        raise RuntimeError("%s 离线提交失败（本体 %s）：%s"
-                           % (label, e.code,
-                              e.read().decode("utf-8", "replace")[:200])) from None
-    if not payload.get("success"):
-        raise RuntimeError("%s 离线提交失败：%s"
-                           % (label, payload.get("message") or payload))
-    return payload.get("message") or "已提交离线任务"
-
-
-def _ed2k_receipt(params, provider, title="", spent=None, already=False,
-                  kind="ed2k"):
-    """ED2K/磁力离线已提交后的回执。
-
-    本体回执由本体生成、只认网盘分享链接：离线类无分享链接，
-    沿用本体回执必然误报「未收到有效分享链接」，插件返回的
-    error 文案本体也不透传。故插件用本体通知机器人自发正确回执
-    （与签到通知同一通道），再返回 error 说明供影视探索弹窗。
-    """
-    target = "115" if provider == "115" else "光鸭"
-    label = OFFLINE_LABEL.get(kind, "ED2K")
-    name = "《%s》" % title if title else ""
-    if already:
-        text = "栖影 · %s 已离线提交到%s%s（此前已提交，未重复扣分），去离线下载列表看进度。" % (label, target, name)
-        spent = 0
-    elif spent:
-        text = "栖影 · %s 已离线提交到%s%s，消耗 %d 积分，去离线下载列表看进度。" % (label, target, name, spent)
+    if action == "copy_link":
+        out = {"share_url": url, "link_type": "offline",
+               "points_spent": spent}
     else:
-        text = "栖影 · %s 已离线提交到%s%s，未扣分，去离线下载列表看进度。" % (label, target, name)
-        spent = 0
-    try:
-        _send_notify(params, text, force=True)
-    except Exception:
-        pass
-    return {"error": text, "points_spent": spent}
+        out = {"link_type": "offline", "provider": provider,
+               "link": url, "points_spent": spent}
+    if balance is not None:
+        out["balance"] = balance
+    return out
 
 
 def _detail_cached(slug, token, context):
@@ -1260,26 +1271,10 @@ def resolve_resource(item, action, context):
         provider = "115"
     hit = cache.get(slug)
     if hit and hit.get("url"):
-        kind = _offline_kind(hit["url"])
-        if kind:
-            if action == "copy_link":
-                raise RuntimeError(
-                    "%s 资源本体协议不支持复制链接，未扣分；请点转存离线到网盘。"
-                    % OFFLINE_LABEL[kind])
-            already = bool(hit.get("offline_submitted"))
-            if not already:
-                _submit_offline(params, provider, hit["url"], kind=kind)
-                hit["offline_submitted"] = True
-                hit["offline_provider"] = provider
-                try:
-                    _update_json(cache_path, {},
-                                 lambda c: {**(c if isinstance(c, dict) else {}),
-                                            slug: hit})
-                except OSError:
-                    pass
-            return _ed2k_receipt(params, hit.get("offline_provider") or provider,
-                                 title=(item or {}).get("title") or hit.get("title") or "",
-                                 already=already, kind=kind)
+        # 已解锁缓存命中：0 分返回同一链接；离线类交本体提交/复制，
+        # 重复提交由本体按相同链接去重，插件不再记 offline_submitted
+        if _offline_kind(hit["url"]):
+            return _offline_result(hit["url"], provider, action, 0)
         out = {"share_url": hit["url"], "points_spent": 0}
         if hit.get("access_code"):
             out["password"] = hit["access_code"]
@@ -1304,17 +1299,8 @@ def resolve_resource(item, action, context):
             if _is_quota_err(e):
                 return _quota_resolve_result()
             raise
-    detail_pan = (detail.get("pan_type") or "").strip()
-    if detail_pan in OFFLINE_PANS:
-        if action == "copy_link":
-            raise RuntimeError(
-                "%s 资源本体协议不支持复制链接，未解锁未扣分；请点转存离线到网盘。"
-                % OFFLINE_LABEL[detail_pan])
-        if not ((params or {}).get("ttd_token") or "").strip():
-            raise RuntimeError(
-                "%s 离线需要 TTD OpenAPI 令牌：请在插件设置填「TTD OpenAPI 令牌」"
-                "（本体实用工具→OpenAPI 创建）后重试，本次未解锁未扣分。"
-                % OFFLINE_LABEL[detail_pan])
+    # 磁力/ED2K 与分享同路解锁：转存交本体离线、复制只回链接，
+    # 不再要求 TTD OpenAPI 令牌，复制也不再报错
     owned = bool(detail.get("is_unlocked"))
     try:
         price = int(detail.get("unlock_points") or 0)
@@ -1351,21 +1337,15 @@ def resolve_resource(item, action, context):
     entry = {"url": url, "title": _title_of(detail) if detail else "",
              "access_code": data.get("access_code") or "",
              "at": int(time.time())}
-    kind = _offline_kind(url)
-    if kind and action != "copy_link":
-        _submit_offline(params, provider, url, kind=kind)
-        entry["offline_submitted"] = True
-        entry["offline_provider"] = provider
     try:
         _update_json(cache_path, {},
                      lambda c: {**(c if isinstance(c, dict) else {}),
                                 slug: entry})
     except OSError:
         pass
-    if entry.get("offline_submitted"):
-        return _ed2k_receipt(params, provider,
-                             title=_title_of(detail) if detail else "",
-                             spent=spent, kind=kind)
+    if _offline_kind(url):
+        return _offline_result(url, provider, action, spent,
+                               balance=balance)
     out = {"share_url": url, "points_spent": spent}
     if data.get("access_code"):
         out["password"] = data["access_code"]
@@ -1531,9 +1511,7 @@ def _fallback_by_text(message, params, token, context=None):
     if chit.get("rows") is not None and time.time() - chit.get("at", 0) < 1800:
         data = {"items": chit["rows"]}
     elif _quota_exceeded_today(context):
-        _queue_pending(context, message, title=name)
-        return {"claimed": True,
-                "summary": _quota_summary(context, name)}
+        return _quota_message_result()
     else:
         try:
             data = _api("GET", "/resources?" + urllib.parse.urlencode(qs),
@@ -1541,9 +1519,7 @@ def _fallback_by_text(message, params, token, context=None):
         except Exception as e:
             if _is_quota_err(e):
                 _mark_quota(context)
-                _queue_pending(context, message, title=name)
-                return {"claimed": True,
-                        "summary": _quota_summary(context, name)}
+                return _quota_message_result()
             return {"claimed": True,
                     "summary": "已识别栖影频道消息《%s》，站内检索失败（%s），"
                                "未解锁未扣分。" % (name, e)}
@@ -1614,14 +1590,6 @@ def _fallback_by_text(message, params, token, context=None):
     return _claim_item(best[1], message, params, pan=best[2])
 
 
-def _quota_summary(context, name):
-    """额度用完回执：同一片名同一天只发一次，重复入口回空合并。"""
-    if not _dedup_notice(context, "quota:" + name):
-        return ""
-    return ("栖影 · 已识别栖影频道消息《%s》，%s，"
-            "已排队零点后自动重试，未解锁未扣分。" % (name, QUOTA_MSG))
-
-
 def handle_message(message, context):
     """机器人/频道转发栖影资源：只识别查价返回 item，不在消息内解锁。
 
@@ -1647,10 +1615,7 @@ def handle_message(message, context):
                                pan=(detail.get("pan_type") or "").strip())
         except Exception as e:
             if _is_quota_err(e):
-                name = info.get("title") or "栖影资源"
-                _queue_pending(context, message, title=name)
-                return {"claimed": True,
-                        "summary": _quota_summary(context, name)}
+                return _quota_message_result()
             fb = _fallback_by_text(message, params, token, context)
             if fb:
                 return fb
