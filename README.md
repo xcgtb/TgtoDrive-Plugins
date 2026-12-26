@@ -6,7 +6,7 @@ TgtoDrive（TTD）插件合集，作者 β（电视直播原仓库 xcgtb/tgto-ap
 |---|---|---|---|
 | [追更订阅](ttd-chase-desk/) | v1.7.0 | 声明式侧边栏（TTD v8.10.37+，市场一键安装，升级不掉入口）；影视发现里追剧，有新集自动转存；115/光鸭/123 可多选同追一部，集数最新优先、不重复解锁；v1.6.0 联动栖影 HDHaven（源码不内置应用凭证，完整包见下载） | [ttd-chase-desk-v1.7.0.zip](releases/ttd-chase-desk-v1.7.0.zip) |
 | [栖影 HDHaven](ttd-hdhaven/) | v0.4.4 | 栖影站点适配：影视探索与 Re0 并排，115/光鸭资源；基础配置点登录自动授权（v0.4.4 修复授权失败），内网 http 授权不了可用设置页手动粘贴回调兜底，检索显示积分不扣、点转存/复制确认才扣，机器人/频道转发识别，普通/赌狗每日签到+通知 | [ttd-hdhaven-v0.4.4.zip](releases/ttd-hdhaven-v0.4.4.zip) |
-| [随机选片转盘](ttd-wheel/) | v0.6.0 | 声明式侧边栏（TTD v8.10.37+）；不知道看啥？最近入库 50 部抽 8 部海报上转盘，开转停哪部看哪部；只读不转存、无需令牌 | [ttd-wheel-v0.6.0.zip](releases/ttd-wheel-v0.6.0.zip) |
+| [随机选片转盘](ttd-wheel/) | v0.7.0 | 自定义侧边栏页面（TTD v8.10.37+），海报转盘动画回归；不知道看啥？最近入库 50 部抽 8 部海报上转盘，开转停哪部看哪部；只读不转存、无需令牌 | [ttd-wheel-v0.7.0.zip](releases/ttd-wheel-v0.7.0.zip) |
 | [完整性守门分享](ttd-share-gate/) | v0.3.5 | 只做 115：监控目录电影直接放行、剧集整部完结集齐或已入库每一季集齐（v0.3.5 按季判定：直连 TMDB 拿每季集数，只存一季的长剧该季集齐无缺号即放行，多季混合有一季缺集整部不放行）才生成免转存分享 strm 并删源进回收站；网盘侧空壳（含 mediainfo.json）和本地普通 strm 自动清理，分享侧只读不碰；批次结束自动通知 Emby 路径级增量刷新 | [ttd-share-gate-v0.3.5.zip](releases/ttd-share-gate-v0.3.5.zip) |
 | [STRM 增量同步触发](strm-incremental-sync/) | v1.2.0 | 一键触发本体「手动增量同步」全部已保存组（115/123/光鸭），任务冲突自动等待重试，可配 mdc webhook | [strm-incremental-sync-v1.2.0.zip](releases/strm-incremental-sync-v1.2.0.zip) |
 | [APTV 电视直播](tgto-aptv/) | v1.2.1 | 插件虚拟库电视直播，32 分组 2041 频道，本地频道索引支持搜索与订阅更新 | 虚拟库订阅，见下 |

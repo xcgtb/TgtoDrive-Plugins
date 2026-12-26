@@ -6,7 +6,8 @@ out=pathlib.Path("releases"); out.mkdir(exist_ok=True)
 for pid in PLUGINS:
     d=pathlib.Path(pid); meta=json.loads((d/"plugin.json").read_text())
     zname=out/f"{pid}-v{meta['version']}.zip"
-    files=["plugin.json","plugin.py","README.md"]+sorted(f.name for f in d.glob("*.js"))
+    page=[f for f in ["page.html","page.css","page.js"] if (d/f).exists()]
+    files=["plugin.json","plugin.py","README.md"]+(page or sorted(f.name for f in d.glob("*.js")))
     with zipfile.ZipFile(zname,"w",zipfile.ZIP_DEFLATED) as z:
         for f in files:
             if (d/f).exists(): z.write(d/f,f)
