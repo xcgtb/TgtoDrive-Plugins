@@ -41,7 +41,8 @@ function renderSubs() {
     : '还没有订阅';
   if (!subs.length) {
     $('#cd-main').innerHTML = '<div class="cd-empty"><strong>还没有订阅</strong>' +
-      '在影视发现点开海报加入追更，或在本体订阅里添加后回来刷新。</div>';
+      '在影视发现点开作品详情，点「加入频道监控」旁的「追更订阅」加入；' +
+      '也可以点右上「添加订阅」搜索片名添加。</div>';
     return;
   }
   $('#cd-main').innerHTML = '<div class="cd-grid">' + subs.map((x) => {
@@ -306,23 +307,29 @@ function confirmCheck(id) {
   });
 }
 
-async function openAdd() {
+async function openAdd(prefill) {
   await loadProviders();
+  const type = prefill && prefill.media_type === 'movie' ? 'movie' : 'tv';
   modal('添加订阅',
     '<form class="cd-form" id="cd-search-form"><div class="cd-checks">' +
-    '<label><input type="radio" name="add-type" value="tv" checked> 剧集</label>' +
-    '<label><input type="radio" name="add-type" value="movie"> 电影</label></div>' +
-    '<label>片名<input type="search" id="add-q" placeholder="输入影视名称"></label>' +
+    '<label><input type="radio" name="add-type" value="tv"' +
+    (type === 'tv' ? ' checked' : '') + '> 剧集</label>' +
+    '<label><input type="radio" name="add-type" value="movie"' +
+    (type === 'movie' ? ' checked' : '') + '> 电影</label></div>' +
+    '<label>片名<input type="search" id="add-q" placeholder="输入影视名称" value="' +
+    esc(prefill ? prefill.title || '' : '') + '"></label>' +
+    (prefill && prefill.year
+      ? '<p class="cd-hint">来自详情页：' + esc(prefill.title) + '（' +
+        esc(prefill.year) + '），请核对年份选对作品。</p>' : '') +
     '<div><button type="submit" class="cd-btn primary">搜索</button></div></form>' +
     '<div id="add-results" class="cd-results"></div>', '');
-  $('#cd-search-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
+  const doSearch = async () => {
     const box = $('#add-results');
     box.innerHTML = '<div class="cd-loading">正在搜索…</div>';
     try {
-      const type = root.querySelector('[name=add-type]:checked').value;
+      const mediaType = root.querySelector('[name=add-type]:checked').value;
       const r = await TTD.call('search_media',
-        { q: $('#add-q').value, media_type: type });
+        { q: $('#add-q').value, media_type: mediaType });
       const items = r.items || [];
       box.innerHTML = items.length ? items.map((it, i) =>
         '<button type="button" class="cd-result" data-pick="' + i + '">' +
@@ -336,7 +343,12 @@ async function openAdd() {
     } catch (err) {
       box.innerHTML = '<div class="cd-empty">' + esc(err.message || '搜索失败') + '</div>';
     }
+  };
+  $('#cd-search-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    doSearch();
   });
+  if (prefill && prefill.title) doSearch();
 }
 
 function openAddForm(item) {
@@ -357,6 +369,7 @@ function openAddForm(item) {
   });
 }
 
+let pendingChecked = false;
 async function load() {
   $('#cd-main').innerHTML = '<div class="cd-loading">正在加载…</div>';
   try {
@@ -365,6 +378,14 @@ async function load() {
     if (tab === 'subs') renderSubs();
     else if (tab === 'settings') renderSettings();
     else renderHistory(await TTD.call('history'));
+    if (!pendingChecked) {
+      pendingChecked = true;
+      // 详情页「追更订阅」按钮带过来的片名：自动打开添加并搜索
+      try {
+        const r = await TTD.call('pending_add', {});
+        if (r && r.pending && r.pending.title) openAdd(r.pending);
+      } catch (e) { /* 无待添加记录时静默 */ }
+    }
   } catch (e) {
     $('#cd-summary').textContent = '加载失败';
     $('#cd-main').innerHTML = '<div class="cd-empty"><strong>加载失败</strong>' +

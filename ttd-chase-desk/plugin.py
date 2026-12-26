@@ -1,4 +1,8 @@
-"""TTD 追更订阅。安装操作只管理首页的一对标记和专有静态文件。
+"""TTD 追更订阅。订阅管理是声明式侧栏页；详情页「追更订阅」按钮靠
+注入脚本（ttd-chase-desk.js）挂到作品详情，注入只管理首页的一对
+标记和专有静态文件。插件协议没有详情页按钮钩子、导入/启用也不执行
+代码，所以每次运行（定时心跳）和打开追更页时都幂等检查注入，
+本体升级冲掉模板/static 后自动恢复。
 
 v1.6.0 起联动栖影 HDHaven：追更定时按订阅 TMDB 查栖影资源，
 与 TG/Re0 候选跨来源集数去重，积分三级上限内自动解锁转存。
@@ -47,9 +51,129 @@ def atomic(path, body, mode=0o644):
 
 
 
+def install_detail(app, package, data, remove):
+    """把详情页按钮脚本注入本体首页；返回 (是否改动, 说明)。
+
+    只动一对标记块和专有静态文件，改前备份首页到 data_dir。
+    结构对不上就抛错且不修改，避免本体升级后注入到错误位置。
+    """
+    index = app / 'templates/index.html'
+    client = app / 'static' / NAME
+    media = app / 'static/media_discovery.js'
+    if not index.is_file() or index.is_symlink() or client.is_symlink():
+        raise RuntimeError("未找到兼容的 TTD 首页，或安装目标为符号链接。未修改。")
+    before = index.read_bytes()
+    if before.count(BEGIN) != before.count(END) or before.count(BEGIN) > 1:
+        raise RuntimeError("首页插件标记异常，请核对备份。")
+    match = BLOCK.search(before)
+    if BEGIN in before and (not match or NAME.encode() not in match.group() or len(match.group()) > 330):
+        raise RuntimeError("检测到其他模板改动，已停止。")
+    clean = BLOCK.sub(b'', before)
+    if NAME.encode() in clean:
+        raise RuntimeError("首页已有未受本插件管理的同名引用。")
+    prev = client.read_bytes() if client.exists() else None
+    if prev is not None and not prev.startswith(SIGN):
+        raise RuntimeError("同名静态文件不属于本插件，停止操作。")
+    asset = None
+    if not remove:
+        asset = (package / NAME).read_bytes()
+        if not asset.startswith(SIGN):
+            raise RuntimeError("安装包资源不完整（缺详情页脚本）。")
+        tag = (b'    <script src="/static/' + NAME.encode() + b'?v='
+               + hashlib.sha256(asset).hexdigest()[:12].encode()
+               + b'"></script>')
+        # 快路：已注入且脚本未变，心跳每 5 分钟检查也不重写文件
+        if prev == asset and match and tag in match.group():
+            return False, "详情页「追更订阅」按钮已就绪。"
+        markers = [b'media-work-detail-section', b'md-work-detail-actions',
+                   b'data-md-action="monitor"']
+        js = media.read_bytes() if media.is_file() else b''
+        anchor = re.findall(
+            rb'(?m)^[ \t]*<script src="[^"\n]*media_discovery\.js[^"\n]*"></script>[ \t]*\r?\n',
+            clean)
+        if len(anchor) != 1 or not all(k in js for k in markers) \
+                or b'id="env-sections"' not in clean:
+            raise RuntimeError(
+                "当前 TTD 的详情页结构不匹配，未注入。适配基线为 v8.10.37；"
+                "追更仍可在侧栏「追更订阅」页搜索添加。")
+        after = clean.replace(
+            anchor[0], anchor[0] + BEGIN + b'\n' + tag + b'\n' + END + b'\n')
+    else:
+        after = clean
+    if before != after:
+        data.mkdir(parents=True, exist_ok=True)
+        backup = data / ('index-' + hashlib.sha256(before).hexdigest()[:16]
+                         + '.html.bak')
+        if not backup.exists():
+            atomic(backup, before, 0o600)
+        if backup.read_bytes() != before or index.read_bytes() != before:
+            raise RuntimeError("模板已变化或备份校验失败，停止操作。")
+    if remove:
+        if after != before:
+            atomic(index, after)
+        if prev is not None:
+            client.unlink()
+        return (after != before or prev is not None), \
+            "已移除详情页「追更订阅」按钮。订阅和定时任务不受影响。"
+    if prev != asset:
+        atomic(client, asset)
+    try:
+        if before != after:
+            atomic(index, after)
+    except Exception:
+        if prev is not None:
+            atomic(client, prev)
+        elif client.exists():
+            client.unlink()
+        raise
+    return True, ("详情页「追更订阅」按钮已安装。请刷新 TTD 后打开任意"
+                  "作品详情查看；若刷新后仍没有（模板缓存），重启 "
+                  "TgtoDrive 容器一次再刷新。")
+
+
+def ensure_detail(context, remove=False):
+    """幂等注入详情页按钮；失败只返回说明，不挡追更主流程。"""
+    context = context or {}
+    if not context.get('plugin_dir') or not context.get('data_dir'):
+        return False, ''
+    try:
+        return install_detail(Path('/app'), Path(context['plugin_dir']),
+                              Path(context['data_dir']), remove)
+    except Exception as exc:
+        return False, '详情页按钮注入失败：%s' % exc
+
+
+def _reset_saved_action(context):
+    """手动跑完安装/移除后把保存的运行动作切回追更，防定时心跳跑错。"""
+    import json
+    try:
+        path = _settings_path(context)
+        doc = json.loads(path.read_text(encoding='utf-8'))
+        params = doc.get('params') or {}
+        if params.get('action') in ('install_detail', 'remove_detail'):
+            params['action'] = 'fix'
+            doc['params'] = params
+            atomic(path, json.dumps(doc, ensure_ascii=False).encode(), 0o600)
+    except Exception:
+        pass
+
+
 def run(params, context):
-    msg = chase_fix(params or {}, context or {})
-    _record_history(context or {}, msg)
+    params = params or {}
+    context = context or {}
+    action = params.get('action')
+    if action in ('install_detail', 'remove_detail'):
+        changed, msg = ensure_detail(context, remove=action == 'remove_detail')
+        _reset_saved_action(context)
+        if '注入失败' in msg or not msg:
+            raise RuntimeError(msg or '详情页按钮操作失败：缺少插件目录信息。')
+        return {"message": msg, "ui": [{"type": "alert", "text": msg, "style": {"tone": "success"}}]}
+    # 定时心跳顺带恢复注入：本体升级冲掉模板/static 后 ≤5 分钟自动回来
+    changed, note = ensure_detail(context)
+    msg = chase_fix(params, context)
+    if changed and note:
+        msg = msg + '\n' + note
+    _record_history(context, msg)
     return {"message": msg, "ui": [{"type": "alert", "text": msg, "style": {"tone": "success"}}]}
 
 def chase_fix(params, context=None):
@@ -624,6 +748,7 @@ def _save_settings(params, payload, context):
     doc['params'] = new
     doc['saved_at'] = int(time.time())
     atomic(path, json.dumps(doc, ensure_ascii=False).encode(), 0o600)
+    ensure_detail(context)
     return {'message': '设置已保存', 'settings': {
         'hdhaven_enabled': new['hdhaven_enabled'],
         'hdhaven_global_max_points': pts,
@@ -778,10 +903,50 @@ def _providers(params):
                         for k in ('115', 'guangya', '123')}}
 
 
+def _pending_add(payload, context):
+    """详情页按钮与追更页之间的片名交接（沙箱页读不到宿主 DOM）。
+
+    带 title 调用 = 详情页记录待添加作品；空调用 = 追更页取走并清除，
+    超过 10 分钟的记录作废，避免隔天打开页面突然弹搜索。
+    """
+    import json, time
+    data_dir = Path((context or {}).get('data_dir') or '.')
+    path = data_dir / 'pending_add.json'
+    title = str(payload.get('title') or '').strip()[:120]
+    if title:
+        year = str(payload.get('year') or '')
+        year = year if re.fullmatch(r'\d{4}', year) else ''
+        doc = {'title': title, 'year': year,
+               'media_type': payload.get('media_type')
+               if payload.get('media_type') in ('tv', 'movie') else 'tv',
+               'entity_key': str(payload.get('entity_key') or '')[:200],
+               'at': int(time.time())}
+        data_dir.mkdir(parents=True, exist_ok=True)
+        atomic(path, json.dumps(doc, ensure_ascii=False).encode(), 0o600)
+        return {'message': '已记录《%s》，正在打开追更订阅' % title}
+    try:
+        doc = json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        doc = None
+    try:
+        path.unlink()
+    except Exception:
+        pass
+    if isinstance(doc, dict) and doc.get('title') \
+            and int(time.time()) - int(doc.get('at') or 0) < 600:
+        return {'pending': {k: doc.get(k) for k in
+                            ('title', 'year', 'media_type', 'entity_key')}}
+    return {'pending': None}
+
+
 def handle_page_action(action, payload, context):
     params = (context or {}).get('params') or {}
     payload = payload or {}
+    if action == 'pending_add':
+        return _pending_add(payload, context)
     if action == 'list_subs':
+        # 打开追更页也自愈注入（本体升级后不必等心跳）；失败不挡列表
+        ensure_detail(context)
         return _list_subs(params, context)
     if action == 'toggle_sub':
         sid = payload.get('id')
