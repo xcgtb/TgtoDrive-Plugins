@@ -7,6 +7,21 @@ const DISKS = { '115': '115 网盘', guangya: '光鸭云盘', '123': '123 云盘
 const STATUS = { running: '检查中', success: '已完成', pending: '待检查',
   failed: '检查失败', skipped: '已跳过', partial: '部分完成',
   no_update: '暂无更新', transferred: '已转存' };
+
+const READ_ACTIONS = new Set(['list_subs', 'history', 'search_media', 'providers', 'pending_add']);
+async function call(action, payload) {
+  try { return await TTD.call(action, payload); }
+  catch (e) {
+    const msg = String((e && e.message) || e || '');
+    if (READ_ACTIONS.has(action) && /跨站|revision|版本|过期/.test(msg)) {
+      await new Promise((r) => setTimeout(r, 600));
+      return TTD.call(action, payload);
+    }
+    if (/跨站/.test(msg)) throw new Error('页面已过期，请下拉刷新或重新打开追更订阅再操作');
+    throw e;
+  }
+}
+
 let tab = 'subs';
 let data = null;
 
@@ -75,7 +90,7 @@ async function toggle(btn, idArg) {
   const next = !sub.enabled;
   btn.disabled = true;
   try {
-    const r = await TTD.call('toggle_sub', { id: id, enabled: next });
+    const r = await call('toggle_sub', { id: id, enabled: next });
     sub.enabled = r.enabled;
     renderSubs();
     TTD.notify('《' + sub.title + '》' + r.message, 'success');
@@ -156,7 +171,7 @@ function renderSettings() {
   $('#cd-settings-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
-      const r = await TTD.call('save_settings', {
+      const r = await call('save_settings', {
         token: $('#set-token').value,
         hdhaven_enabled: $('#set-hd-enabled').checked,
         hdhaven_global_max_points: Number($('#set-hd-points').value || 0),
@@ -172,7 +187,7 @@ function renderSettings() {
 
 async function loadProviders() {
   if (!providers) {
-    try { providers = (await TTD.call('providers')).targets || {}; }
+    try { providers = (await call('providers')).targets || {}; }
     catch (e) { providers = {}; }
   }
   return providers;
@@ -238,7 +253,7 @@ async function openEdit(id) {
   $('#ed-cancel').addEventListener('click', closeModal);
   $('#ed-save').addEventListener('click', async () => {
     try {
-      const r = await TTD.call('edit_sub', { id: id, ...collectEdit() });
+      const r = await call('edit_sub', { id: id, ...collectEdit() });
       closeModal();
       TTD.notify(r.message, 'success');
       await load();
@@ -256,7 +271,7 @@ function confirmDelete(id) {
   $('#del-cancel').addEventListener('click', closeModal);
   $('#del-ok').addEventListener('click', async () => {
     try {
-      const r = await TTD.call('delete_sub', { id: id });
+      const r = await call('delete_sub', { id: id });
       closeModal();
       TTD.notify(r.message, 'success');
       await load();
@@ -274,7 +289,7 @@ function confirmCheck(id) {
   $('#chk-cancel').addEventListener('click', closeModal);
   $('#chk-ok').addEventListener('click', async () => {
     try {
-      const r = await TTD.call('check_sub', { id: id });
+      const r = await call('check_sub', { id: id });
       closeModal();
       TTD.notify(r.message, 'success');
       await load();
@@ -303,7 +318,7 @@ async function openAdd(prefill) {
     box.innerHTML = '<div class="cd-loading">正在搜索…</div>';
     try {
       const mediaType = root.querySelector('[name=add-type]:checked').value;
-      const r = await TTD.call('search_media',
+      const r = await call('search_media',
         { q: $('#add-q').value, media_type: mediaType });
       const items = r.items || [];
       box.innerHTML = items.length ? items.map((it, i) =>
@@ -333,7 +348,7 @@ function openAddForm(item) {
   $('#add-cancel').addEventListener('click', closeModal);
   $('#add-save').addEventListener('click', async () => {
     try {
-      const r = await TTD.call('add_sub', { item: item, ...collectEdit() });
+      const r = await call('add_sub', { item: item, ...collectEdit() });
       closeModal();
       TTD.notify(r.message, 'success');
       tab = 'subs';
@@ -348,11 +363,11 @@ let pendingChecked = false;
 async function load() {
   $('#cd-main').innerHTML = '<div class="cd-loading">正在加载…</div>';
   try {
-    data = await TTD.call('list_subs');
+    data = await call('list_subs');
     banner(data.settings);
     if (tab === 'subs') renderSubs();
     else if (tab === 'settings') renderSettings();
-    else renderHistory(await TTD.call('history'));
+    else renderHistory(await call('history'));
     if (!pendingChecked) {
       pendingChecked = true;
       if (data.pending && data.pending.title) openAdd(data.pending);
@@ -372,7 +387,7 @@ root.querySelectorAll('[data-tab]').forEach((b) =>
     if (tab === 'subs') { if (data) renderSubs(); else load(); return; }
     if (tab === 'settings') { if (data) renderSettings(); else load(); return; }
     $('#cd-main').innerHTML = '<div class="cd-loading">正在加载…</div>';
-    try { renderHistory(await TTD.call('history')); }
+    try { renderHistory(await call('history')); }
     catch (e) { TTD.notify(e.message || '读取记录失败', 'error'); }
   }));
 
@@ -380,7 +395,7 @@ $('#cd-refresh').addEventListener('click', load);
 $('#cd-add').addEventListener('click', openAdd);
 $('#cd-run').addEventListener('click', async () => {
   try {
-    const r = await TTD.call('run_now');
+    const r = await call('run_now');
     TTD.notify(r.message, 'success');
   } catch (e) { TTD.notify(e.message || '操作失败', 'error'); }
 });

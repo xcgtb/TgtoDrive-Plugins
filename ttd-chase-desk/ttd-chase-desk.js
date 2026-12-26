@@ -1,5 +1,5 @@
 /* ttd-chase-desk v1 */
-/* 追更订阅 v1.9.1 详情页按钮：只在影视发现作品详情的
+/* 追更订阅 v1.9.5 详情页按钮：只在影视发现作品详情的
    #media-work-detail-section .md-work-detail-actions 里、频道监控按钮旁
    加一个「追更订阅」按钮。点击后把片名/年份/类型经插件页面动作
    pending_add 交给追更订阅侧栏页，并跳到该页自动搜索添加。
@@ -48,7 +48,7 @@ function detailInfo(section, monitor) {
 
 async function recordPending(info) {
   const sidebar = await fetch('/api/toolbox/plugins/sidebar',
-    { credentials: 'same-origin', cache: 'no-store' }).then((r) => r.json());
+    { credentials: 'same-origin', cache: 'no-store', headers: { 'X-Toolbox-Request': '1' } }).then((r) => r.json());
   const pages = sidebar.pages || sidebar.data?.pages || [];
   const entry = pages.find((p) => p.plugin_id === PLUGIN_ID && p.id === PAGE_ID);
   if (!entry || !entry.revision) throw new Error('追更订阅页面未启用');
