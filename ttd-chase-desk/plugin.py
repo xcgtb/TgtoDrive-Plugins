@@ -48,10 +48,8 @@ def atomic(path, body, mode=0o644):
 
 
 def run(params, context):
-    if (params or {}).get('action') in ('fix', 'hdhaven_drill'):
-        msg = chase_fix(params or {}, context or {})
-        return {"message": msg, "ui": [{"type": "alert", "text": msg, "style": {"tone": "success"}}]}
     msg = chase_fix(params or {}, context or {})
+    _record_history(context or {}, msg)
     return {"message": msg, "ui": [{"type": "alert", "text": msg, "style": {"tone": "success"}}]}
 
 def chase_fix(params, context=None):
@@ -63,7 +61,6 @@ def chase_fix(params, context=None):
     """
     import json, urllib.request
     context = context or {}
-    drill = params.get('action') == 'hdhaven_drill'
     token = (params.get('token') or '').strip()
     if not token:
         raise RuntimeError('请先在系统工具-实用工具-OpenAPI创建令牌，并填到插件的令牌输入框。')
@@ -179,12 +176,6 @@ def chase_fix(params, context=None):
     lines = []
     for (sid, target), (key, c, e, pts) in sorted(best.items()):
         cand = c.get('candidate') or {}
-        if drill:
-            lines.append('[演练] %s→%s 第%s集 %s分 将转存（来源%s）' % (
-                subs[sid]['title'], disk_label.get(target, target), e, pts,
-                cand.get('source') or '本体候选'))
-            have[(sid, target)] = max(have.get((sid, target), 0), e)
-            continue
         try:
             r = req('/api/media/resources/transfer', 'POST',
                     {'source': cand.get('source'), 'provider': cand.get('provider'),
@@ -196,8 +187,8 @@ def chase_fix(params, context=None):
         except Exception as exc:
             lines.append('%s→%s 第%s集 转存失败：%s' % (subs[sid]['title'], disk_label.get(target, target), e, exc))
     lines += hdhaven_chase(params, context, subs, have, rules_of, disk_label,
-                           ep, req, ledger, ledger_path, drill)
-    head = '追更演练完成（未解锁未扣分）：' if drill else '追更完成：'
+                           ep, req, ledger, ledger_path)
+    head = '追更完成：'
     return head + ('；'.join(lines) if lines else '没有需要补转的新集')
 
 
@@ -227,11 +218,11 @@ def _hdhaven_token(params, context):
 
 
 def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
-                  ep, req, ledger, ledger_path, drill):
+                  ep, req, ledger, ledger_path):
     """栖影联动：按订阅 TMDB 查栖影，只追新集，积分三级上限内解锁转存。
 
     积分上限 = min(全局设置, 订阅 preferences.max_points, 规则 max_points)，
-    全局默认 0（只转免费/已解锁，不擅自扣分）；演练模式只报不解锁。
+    全局默认 0（只转免费/已解锁，不擅自扣分）；无演练模式，真实运行，靠积分上限控制扣分。
     """
     import json, time, urllib.parse, urllib.request
     if params.get('hdhaven_enabled', True) is False:
@@ -243,7 +234,6 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
     if not token:
         return ['栖影联动跳过：未找到栖影授权，请先安装栖影插件完成授权，'
                 '或在本插件设置填栖影 Token']
-    dry = drill or params.get('hdhaven_dry_run', True) is not False
     try:
         global_cap = int(params.get('hdhaven_global_max_points') or 0)
     except (TypeError, ValueError):
@@ -274,7 +264,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
     unlocked_this_round = 0
     for sid in sorted(subs):
         sub = subs[sid]
-        if not sub.get('enabled') and not drill:
+        if not sub.get('enabled'):
             continue
         tmdb = sub.get('tmdb_id') or sub.get('external_id')
         if not tmdb:
@@ -325,7 +315,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             # 集数最新优先，同集数已解锁/低分优先
             cands.sort(key=lambda x: (-x[0], x[1]))
             new = [c for c in cands if c[0] > have_ep]
-            state = '订阅已停用，仅演练' if not sub.get('enabled') else ''
+            state = ''
             if not new:
                 top = cands[0][0] if cands else 0
                 lines.append('栖影·%s→%s 无新集：栖影最新第%s集，已有第%s集%s'
@@ -349,12 +339,6 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 continue
             if balance is not None and not owned and pts > balance:
                 lines.append(desc + ' 跳过：栖影积分余额%s不足，未解锁' % balance)
-                continue
-            if dry:
-                lines.append('[演练] ' + desc +
-                             (' 将免费转存' if owned or pts == 0
-                              else ' 将解锁扣%s分转存' % pts))
-                have[(sid, target)] = max(have_ep, e)
                 continue
             if unlocked_this_round >= 10:
                 lines.append(desc + ' 跳过：本轮解锁已达10个上限，下轮再处理')
@@ -402,5 +386,217 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             except Exception as exc:
                 lines.append(desc + ' 解锁/转存失败：%s' % exc)
     if balance is not None:
-        lines.append('栖影积分余额%s%s' % (balance, '（演练未扣分）' if dry else ''))
+        lines.append('栖影积分余额%s' % balance)
     return lines
+
+
+# ---------- v1.8.0 自定义页面动作（TTD v8.10.37 sidebar page） ----------
+# 沙箱页面无 fetch，只能经 TTD.call 调这里；结果不含令牌/完整设置，
+# 单次动作 ≤15 秒：只做本体本地 API 快查，追更运行走原生运行入口。
+
+def _page_req(params, path, method='GET', data=None, timeout=10):
+    import json, urllib.request
+    token = (params.get('token') or '').strip()
+    if not token:
+        raise RuntimeError('请先在「追更设置」填 OpenAPI 令牌并保存。')
+    base = (params.get('base') or 'http://127.0.0.1:12366').rstrip('/')
+    r = urllib.request.Request(
+        base + path, method=method,
+        data=json.dumps(data).encode() if data is not None else None,
+        headers={'Content-Type': 'application/json',
+                 'Authorization': 'Bearer ' + token,
+                 'X-Toolbox-Request': '1'})
+    return json.load(urllib.request.urlopen(r, timeout=timeout))
+
+
+def _ep_of(text):
+    vals = []
+    for pat in [r'[Ss]\d{1,2}[Ee](\d{1,3})\s*[-—~]\s*[Ee]?(\d{1,3})',
+                r'(\d{1,3})\s*集全', r'全\s*(\d{1,3})\s*集',
+                r'更新至\s*(\d{1,3})\s*集', r'更\s*(\d{1,3})\s*集',
+                r'1\s*[-—~]\s*(\d{1,3})\s*集',
+                r'第\s*(\d{1,3})\s*[-—~、]\s*(\d{1,3})\s*集',
+                r'(\d{1,3})\s*[-—~]\s*(\d{1,3})\s*集',
+                r'[Ee](\d{1,3})\b', r'第\s*(\d{1,3})\s*集']:
+        for m in re.finditer(pat, text or ''):
+            vals += [int(x) for x in m.groups() if x]
+    if re.search(r'[Ss]\d{1,2}\s*全|全集|完结', text or ''):
+        return 999
+    return max(vals) if vals else 0
+
+
+def _cand_ep(c):
+    cand = c.get('candidate') or {}
+    structured = cand.get('episode') or {}
+    vals = [structured.get('end_episode_num'), structured.get('episode_num')]
+    vals = [int(v) for v in vals if v]
+    if vals:
+        return max(vals)
+    return _ep_of(cand.get('remark') or cand.get('message_body')
+                  or c.get('title'))
+
+
+def _record_history(context, message):
+    """每轮追更结果记进 data_dir 账本，页面「运行记录」读它。"""
+    import json, time
+    try:
+        data_dir = Path((context or {}).get('data_dir') or '.')
+        data_dir.mkdir(parents=True, exist_ok=True)
+        path = data_dir / 'chase_history.json'
+        try:
+            rows = json.loads(path.read_text(encoding='utf-8'))
+        except Exception:
+            rows = []
+        if not isinstance(rows, list):
+            rows = []
+        rows.insert(0, {'at': int(time.time()), 'drill': False,
+                        'message': str(message)[:2000]})
+        path.write_text(json.dumps(rows[:50], ensure_ascii=False),
+                        encoding='utf-8')
+    except Exception:
+        pass
+
+
+def _list_subs(params, context):
+    import json
+    subs = _page_req(params, '/api/media/subscriptions').get('data') or []
+    try:
+        cands = _page_req(
+            params, '/api/media/subscriptions/candidates?limit=500'
+        ).get('data') or []
+    except Exception:
+        cands = []
+    have, pending = {}, {}
+    for c in cands:
+        sid = c.get('subscription_id')
+        cand = c.get('candidate') or {}
+        target = (cand.get('target_provider') or c.get('target_provider')
+                  or cand.get('provider') or c.get('provider') or '115')
+        if c.get('status') == 'transferred':
+            key = (sid, target)
+            have[key] = max(have.get(key, 0), _cand_ep(c))
+        elif c.get('status') == 'skipped':
+            pending[sid] = pending.get(sid, 0) + 1
+    # 栖影账本已转集数并入已有（不回传分享链接/提取码）
+    data_dir = Path((context or {}).get('data_dir') or '.')
+    try:
+        ledger = json.loads(
+            (data_dir / 'hdhaven_ledger.json').read_text(encoding='utf-8'))
+    except Exception:
+        ledger = {}
+    if isinstance(ledger, dict):
+        for ent in ledger.values():
+            if isinstance(ent, dict) and ent.get('transferred'):
+                key = (ent.get('subscription_id'), ent.get('target'))
+                have[key] = max(have.get(key, 0),
+                                int(ent.get('episode') or 0))
+    out = []
+    for s in subs:
+        rules = [r for r in (s.get('rules') or [])
+                 if r.get('enabled') is not False and r.get('target_provider')]
+        if not rules:
+            rules = [{'target_provider': s.get('target_provider') or '115',
+                      'max_points': (s.get('preferences') or {}).get(
+                          'max_points')}]
+        targets = []
+        seen = set()
+        for r in rules:
+            t = r['target_provider']
+            if t in seen:
+                continue
+            seen.add(t)
+            targets.append({'provider': t,
+                            'have_ep': have.get((s['id'], t), 0),
+                            'max_points': r.get('max_points')})
+        poster = s.get('poster_url') or ''
+        if not poster.startswith('https://image.tmdb.org/'):
+            poster = ''
+        out.append({
+            'id': s['id'], 'title': s.get('title') or '未命名',
+            'enabled': bool(s.get('enabled')), 'status': s.get('status'),
+            'media_type': s.get('media_type') or s.get('entity_type'),
+            'year': (s.get('metadata') or {}).get('year') or s.get('year'),
+            'season': (s.get('metadata') or {}).get('season'),
+            'interval_minutes': s.get('interval_minutes'),
+            'next_check_at': s.get('next_check_at'),
+            'poster_url': poster, 'targets': targets,
+            'pending': pending.get(s['id'], 0),
+            'max_points': (s.get('preferences') or {}).get('max_points'),
+        })
+    return {
+        'subs': out,
+        'settings': {
+            'hdhaven_enabled': params.get('hdhaven_enabled', True) is not False,
+            'hdhaven_global_max_points': int(
+                params.get('hdhaven_global_max_points') or 0),
+            'token_saved': bool((params.get('token') or '').strip()),
+        },
+    }
+
+
+def _history(params, context):
+    import json
+    data_dir = Path((context or {}).get('data_dir') or '.')
+    try:
+        rows = json.loads(
+            (data_dir / 'chase_history.json').read_text(encoding='utf-8'))
+    except Exception:
+        rows = []
+    if not isinstance(rows, list):
+        rows = []
+    ledger_rows = []
+    try:
+        ledger = json.loads(
+            (data_dir / 'hdhaven_ledger.json').read_text(encoding='utf-8'))
+    except Exception:
+        ledger = {}
+    if isinstance(ledger, dict):
+        for ent in ledger.values():
+            if isinstance(ent, dict):
+                ledger_rows.append({
+                    'at': ent.get('at'), 'target': ent.get('target'),
+                    'episode': ent.get('episode'),
+                    'points': ent.get('points'),
+                    'transferred': bool(ent.get('transferred')),
+                    'subscription_id': ent.get('subscription_id')})
+        ledger_rows.sort(key=lambda x: x.get('at') or 0, reverse=True)
+    body = []
+    try:
+        hist = _page_req(
+            params, '/api/media/subscriptions/history?limit=20'
+        ).get('data') or []
+        for h in hist:
+            body.append({
+                'started_at': h.get('started_at'), 'status': h.get('status'),
+                'title': h.get('subscription_title') or h.get('title'),
+                'message': str(h.get('message') or '')[:200],
+                'transferred_count': h.get('transferred_count'),
+                'selected_count': h.get('selected_count'),
+                'trigger_type': h.get('trigger_type')})
+    except Exception:
+        pass
+    return {'runs': rows[:30], 'ledger': ledger_rows[:30], 'body': body}
+
+
+def handle_page_action(action, payload, context):
+    params = (context or {}).get('params') or {}
+    payload = payload or {}
+    if action == 'list_subs':
+        return _list_subs(params, context)
+    if action == 'toggle_sub':
+        sid = payload.get('id')
+        if not isinstance(sid, int) or sid <= 0:
+            raise ValueError('订阅编号无效，请刷新页面。')
+        enabled = bool(payload.get('enabled'))
+        _page_req(params, '/api/media/subscriptions/%d' % sid,
+                  method='PATCH', data={'enabled': enabled})
+        return {'id': sid, 'enabled': enabled,
+                'message': '已启用追更' if enabled else '已停用追更'}
+    if action == 'run_now':
+        # 追更一轮可能耗时数分钟，超过页面动作 15 秒上限，不在这里跑；
+        # 页面按钮引导到原生运行入口（追更设置页/插件窗口点运行）。
+        return {'message': '追更一轮耗时较长，请点右上角「追更设置」'
+                           '在原生运行入口点运行，或等定时心跳自动跑。'}
+    if action == 'history':
+        return _history(params, context)
+    raise ValueError('未知页面动作：%s' % action)
