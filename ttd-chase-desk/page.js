@@ -181,8 +181,8 @@ function renderSettings() {
     '<div class="cd-checks"><label><input type="checkbox" id="set-hd-enabled"' +
     (s.hdhaven_enabled ? ' checked' : '') + '> 栖影联动</label></div>' +
     '<label>栖影全局积分上限<input type="number" id="set-hd-points" min="0" step="1" value="' +
-    (s.hdhaven_global_max_points || 0) + '">' +
-    '<span class="cd-hint">默认 0 只转免费/已解锁。实际上限 = min(全局, 订阅, 网盘规则)，三级都允许才扣分。</span></label>' +
+    (s.hdhaven_global_max_points ?? 10) + '">' +
+    '<span class="cd-hint">默认 10，改 0 只转免费/已解锁。实际上限 = min(全局, 订阅, 网盘规则)，三级都允许才扣分。</span></label>' +
     '<label>栖影 Token（一般不用填）<input type="password" id="set-hd-token" ' +
     'placeholder="' + (s.hdhaven_token_saved ? '已保存，留空不改' : '留空自动复用栖影插件授权') +
     '" autocomplete="off"></label>' +
@@ -195,7 +195,7 @@ function renderSettings() {
       const r = await call('save_settings', {
         token: $('#set-token').value,
         hdhaven_enabled: $('#set-hd-enabled').checked,
-        hdhaven_global_max_points: Number($('#set-hd-points').value || 0),
+        hdhaven_global_max_points: ($('#set-hd-points').value === '' ? 10 : Number($('#set-hd-points').value)),
         hdhaven_token: $('#set-hd-token').value,
         clear_hdhaven_token: $('#set-hd-clear').checked });
       if (data) data.settings = r.settings;

@@ -341,12 +341,23 @@ def _hdhaven_token(params, context):
         return ''
 
 
+def _global_cap(params):
+    """全局上限：未设置默认 10，显式 0 保留 0，非法值按 0 不扣分。"""
+    v = (params or {}).get('hdhaven_global_max_points')
+    if v is None or v == '':
+        return 10
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return 0
+
+
 def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                   ep, req, ledger, ledger_path):
     """栖影联动：按订阅 TMDB 查栖影，只追新集，积分三级上限内解锁转存。
 
     积分上限 = min(全局设置, 订阅 preferences.max_points, 规则 max_points)，
-    全局默认 0（只转免费/已解锁，不擅自扣分）；无演练模式，真实运行，靠积分上限控制扣分。
+    全局默认 10（改 0 只转免费/已解锁）；无演练模式，真实运行，靠积分上限控制扣分。
     """
     import json, time, urllib.parse, urllib.request
     if params.get('hdhaven_enabled', True) is False:
@@ -358,10 +369,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
     if not token:
         return ['栖影联动跳过：未找到栖影授权，请先安装栖影插件完成授权，'
                 '或在本插件设置填栖影 Token']
-    try:
-        global_cap = int(params.get('hdhaven_global_max_points') or 0)
-    except (TypeError, ValueError):
-        global_cap = 0
+    global_cap = _global_cap(params)
 
     def haven(path, method='GET', body=None):
         r = urllib.request.Request(
@@ -740,8 +748,7 @@ def _list_subs(params, context):
         'subs': out,
         'settings': {
             'hdhaven_enabled': params.get('hdhaven_enabled', True) is not False,
-            'hdhaven_global_max_points': int(
-                params.get('hdhaven_global_max_points') or 0),
+            'hdhaven_global_max_points': _global_cap(params),
             'token_saved': bool((params.get('token') or '').strip()),
             'hdhaven_token_saved': bool(
                 (params.get('hdhaven_token') or '').strip()),
@@ -811,7 +818,8 @@ def _save_settings(params, payload, context):
         new['hdhaven_token'] = str(payload['hdhaven_token']).strip()
     new['hdhaven_enabled'] = bool(payload.get('hdhaven_enabled', True))
     try:
-        pts = int(payload.get('hdhaven_global_max_points') or 0)
+        _pts = payload.get('hdhaven_global_max_points')
+        pts = 10 if _pts is None or _pts == '' else int(_pts)
     except (TypeError, ValueError):
         raise ValueError('栖影全局积分上限必须是整数。')
     if pts < 0 or pts > 100000:
