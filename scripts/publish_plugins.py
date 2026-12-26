@@ -1,6 +1,6 @@
 import json, subprocess, zipfile, pathlib
-# ttd-chase-desk 源码不内置栖影应用凭证（占位符），完整包只在 tgto 群分发，
-# Actions 不打包它，避免 releases 出现栖影联动不可用的包。
+# ttd-chase-desk 源码不内置栖影应用凭证（占位符），完整包只在 tgto 群分发，Actions 不打包它。
+# ttd-hdhaven 源码同样占位，完整包 zip 手动传 releases/，Actions 不打包，避免占位包覆盖完整包。
 PLUGINS=["ttd-wheel","ttd-share-gate","strm-incremental-sync"]
 out=pathlib.Path("releases"); out.mkdir(exist_ok=True)
 for pid in PLUGINS:

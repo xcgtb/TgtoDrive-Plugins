@@ -1,0 +1,199 @@
+{
+  "author": "β",
+  "description": "栖影 HDHaven 站点适配：影视探索里与 Re0 并排出现，115+光鸭资源。授权在基础配置点栖影登录自动完成，登录状态显示账号积分。检索只读查价绝不扣分，付费资源显示积分，点转存/复制确认后才解锁扣分，免费/已解锁0分。转发栖影资源链接给机器人/频道可识别查价并自动解锁转存（默认关闭；开启前先在我的插件把单次上限设10分、每日上限设500分再勾选保存，任一上限为0则仅允许免费资源）。每日自动签到（普通/赌狗可选、时间可设、机器人通知得分）。每位用户授权自己的栖影账号，积分花自己的，Token 只存本机。",
+  "entry": "plugin.py",
+  "id": "ttd-hdhaven",
+  "inputs": [
+    {
+      "default": "scheduled",
+      "label": "运行动作",
+      "name": "action",
+      "options": [
+        {
+          "label": "测试连接",
+          "value": "test"
+        },
+        {
+          "label": "立即签到",
+          "value": "checkin"
+        },
+        {
+          "label": "定时签到（给定时执行用）",
+          "value": "scheduled"
+        },
+        {
+          "label": "发送签到通知测试",
+          "value": "notify_test"
+        }
+      ],
+      "type": "select",
+      "help": "日常不用改：授权去影视探索基础配置点栖影登录自动完成。测试连接/立即签到也有按钮。定时心跳复用已保存设置，所以这里默认保持「定时签到」。"
+    },
+    {
+      "default": true,
+      "label": "启用 115 资源",
+      "name": "enable_115",
+      "type": "boolean"
+    },
+    {
+      "default": true,
+      "label": "启用光鸭资源",
+      "name": "enable_guangya",
+      "type": "boolean"
+    },
+    {
+      "default": true,
+      "help": "开：定时心跳到「签到时间」后每天自动签到（方式见「签到方式」）。定时计划建法见下方说明。",
+      "label": "每日自动签到",
+      "name": "auto_checkin",
+      "type": "boolean"
+    },
+    {
+      "default": "normal",
+      "label": "签到方式",
+      "name": "checkin_mode",
+      "type": "select",
+      "options": [
+        {
+          "label": "普通签到（稳得积分）",
+          "value": "normal"
+        },
+        {
+          "label": "赌狗签到（可能扣分）",
+          "value": "gamble"
+        }
+      ],
+      "help": "普通签到稳得积分；赌狗签到按档位随机倍数，得分可能为负、扣到0为止，且不加经验。两者每天二选一。"
+    },
+    {
+      "default": "00:05",
+      "label": "签到时间（北京时间）",
+      "name": "checkin_time",
+      "type": "text",
+      "help": "格式 HH:MM，如 00:05。定时计划用每5分钟心跳（*/5 * * * *）复用已保存设置，到这个时间后当天第一次心跳自动签到；改这里保存即可，不用改定时计划。"
+    },
+    {
+      "default": true,
+      "label": "签到机器人通知",
+      "name": "notify_checkin",
+      "type": "boolean",
+      "help": "开：签到后用本体已配置的 Telegram 通知机器人推送得分（样式对齐 Re0 签到通知）。需在下方填 TTD OpenAPI 令牌；没填则只记运行记录。"
+    },
+    {
+      "label": "TTD OpenAPI 令牌（签到通知用，一般不用填）",
+      "name": "ttd_token",
+      "type": "password",
+      "help": "在本体「实用工具 → OpenAPI」创建令牌后填这里，插件用它读取本体通知机器人配置来发签到通知。保存在本机 settings.json，不要分享。不填则不发机器人通知。"
+    }
+  ],
+  "media_sources": [
+    {
+      "id": "hdhaven",
+      "label": "栖影",
+      "resolve": true,
+      "auth": {
+        "authorize_url": "https://hdhaven.com/oauth/authorize",
+        "callback": true,
+        "status": true,
+        "logout": true,
+        "dynamic": true
+      },
+      "message_patterns": [
+        "hdhaven.com/resource/*",
+        "hdhaven.com/resources/*"
+      ]
+    }
+  ],
+  "name": "栖影 HDHaven",
+  "schema_version": 1,
+  "timeout": 120,
+  "ui": {
+    "layout": "stack",
+    "components": [
+      {
+        "type": "alert",
+        "style": {
+          "tone": "warning"
+        },
+        "text": "授权：去影视探索「基础配置」点栖影「登录/授权」→ 跳转栖影登录确认（四项权限全勾）→ 自动跳回完成，基础配置会显示账号与积分。检索绝不扣分：付费资源显示积分，点转存/复制并确认后才解锁扣分。"
+      },
+      {
+        "type": "alert",
+        "style": {
+          "tone": "warning"
+        },
+        "text": "转发识别开启顺序（重要）：先在「我的插件」栖影站点开关处把单次上限填 10、每日上限填 500，再勾选机器人/频道监控并保存。两个上限任一为 0，弹窗都会提示「仅允许免费资源」、付费资源不会自动解锁；看到这个提示先取消，回去把两个上限都填好再保存。"
+      },
+      {
+        "type": "divider"
+      },
+      {
+        "type": "grid",
+        "columns": 2,
+        "children": [
+          {
+            "type": "button",
+            "label": "测试连接",
+            "action": "run",
+            "params": {
+              "action": "test"
+            }
+          },
+          {
+            "type": "button",
+            "label": "立即签到",
+            "action": "run",
+            "params": {
+              "action": "checkin"
+            }
+          }
+        ]
+      },
+      {
+        "type": "field",
+        "name": "enable_115"
+      },
+      {
+        "type": "field",
+        "name": "enable_guangya"
+      },
+      {
+        "type": "field",
+        "name": "auto_checkin"
+      },
+      {
+        "type": "field",
+        "name": "checkin_mode"
+      },
+      {
+        "type": "field",
+        "name": "checkin_time"
+      },
+      {
+        "type": "field",
+        "name": "notify_checkin"
+      },
+      {
+        "type": "field",
+        "name": "ttd_token"
+      },
+      {
+        "type": "button",
+        "label": "发送签到通知测试",
+        "action": "run",
+        "params": {
+          "action": "notify_test"
+        }
+      },
+      {
+        "type": "field",
+        "name": "action"
+      },
+      {
+        "type": "text",
+        "text": "定时签到：在本体「定时执行」建计划，cron 每5分钟心跳（*/5 * * * *）、勾选复用已保存设置，运行动作保持「定时签到」；实际签到时刻由上方「签到时间」决定，改时间保存即可。转发识别：先在「我的插件」栖影站点开关处填单次上限 10 分、每日上限 500 分，再勾选机器人/频道监控保存（任一上限为0则仅允许免费资源，弹窗出现该提示说明上限没填全）；转发栖影资源链接给机器人或频道命中后，本体查价、限额内才解锁转存，超限只回执不扣分。"
+      }
+    ]
+  },
+  "version": "0.4.3"
+}
