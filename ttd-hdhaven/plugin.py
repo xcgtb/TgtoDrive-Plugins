@@ -33,13 +33,34 @@ MANUAL_REDIRECT_URI = "https://example.com/hdhaven-callback"
 SCOPES = "account:read checkin:write resources:read resources:unlock"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0 Safari/537.36")
-PAN_OK = {"115", "光鸭", "guangya", "ed2k"}
-PAN_QUERY = {"115": "115", "guangya": "光鸭", "ed2k": "ed2k"}
+PAN_OK = {"115", "光鸭", "guangya", "ed2k", "magnet"}
+PAN_QUERY = {"115": "115", "guangya": "光鸭", "ed2k": "ed2k",
+             "magnet": "magnet"}
 PAN_PROVIDER = {"115": "115", "光鸭": "guangya", "guangya": "guangya"}
-# ED2K 不是网盘分享：解锁拿到 ed2k 链接后由本体离线下载到目标网盘
-# （本体支持 ED2K 离线到 115/光鸭）。resolve 条目的 provider 只能是
-# 115/123/guangya，所以 ED2K 条目 provider 填离线目标网盘。
+# ED2K/磁力不是网盘分享：解锁拿到链接后由本体离线下载到目标网盘
+# （本体支持 ED2K 离线到 115/光鸭、磁力离线到 115/123/光鸭）。
+# resolve 条目的 provider 只能是 115/123/guangya，
+# 所以离线类条目 provider 填离线目标网盘。
 ED2K_TARGETS = ("115", "guangya")
+OFFLINE_PANS = ("ed2k", "magnet")
+OFFLINE_LABEL = {"ed2k": "ED2K", "magnet": "磁力"}
+
+
+def _offline_enabled(params, pan):
+    return bool((params or {}).get("enable_" + pan, True))
+
+
+def _any_offline_enabled(params):
+    return any(_offline_enabled(params, pan) for pan in OFFLINE_PANS)
+
+
+def _offline_kind(url):
+    url = str(url or "")
+    if url.startswith("ed2k://"):
+        return "ed2k"
+    if url.startswith("magnet:"):
+        return "magnet"
+    return ""
 
 
 def _ed2k_target(params, override=None):
@@ -373,9 +394,9 @@ def _notify_text(me, mode, data, already=False, test=False):
     return "\n".join(lines)
 
 
-def _send_notify(params, text):
+def _send_notify(params, text, force=False):
     """用本体已配置的 Telegram 通知机器人推送。返回说明，失败不抛错。"""
-    if not (params or {}).get("notify_checkin", True):
+    if not force and not (params or {}).get("notify_checkin", True):
         return "机器人通知已关闭。"
     ttd = ((params or {}).get("ttd_token") or "").strip()
     if not ttd:
@@ -479,11 +500,11 @@ def _title_of(r):
 def _quote_item(r, params=None, target_override=None):
     """栖影资源行 -> 新协议 resolve 条目（只读查价，不解锁不扣分）。
 
-    ED2K 资源 provider 填离线目标网盘（默认 115，可在设置改光鸭；
-    频道监控按频道目标网盘），备注标明 ED2K 离线。
+    ED2K/磁力资源 provider 填离线目标网盘（默认 115，可在设置改光鸭；
+    频道监控按频道目标网盘），备注标明离线类型。
     """
     pan = (r.get("pan_type") or "").strip()
-    if pan == "ed2k":
+    if pan in OFFLINE_PANS:
         provider = _ed2k_target(params, target_override)
     else:
         provider = PAN_PROVIDER.get(pan)
@@ -502,8 +523,9 @@ def _quote_item(r, params=None, target_override=None):
         remark_bits.append("解锁需 %s 积分" % points)
     else:
         remark_bits.append("免费")
-    if pan == "ed2k":
-        remark_bits.append("ED2K离线到%s" % ("115" if provider == "115" else "光鸭"))
+    if pan in OFFLINE_PANS:
+        remark_bits.append("%s离线到%s" % (
+            OFFLINE_LABEL[pan], "115" if provider == "115" else "光鸭"))
     elif pan:
         remark_bits.append(pan)
     if r.get("share_size"):
@@ -538,20 +560,20 @@ def search_resources(query, params, context):
     params = _ctx_params(params, context)
     token = _require_token(params, context)
     if not (params.get("enable_115", True) or params.get("enable_guangya", True)
-            or params.get("enable_ed2k", True)):
+            or _any_offline_enabled(params)):
         return {"items": []}
     provider = (query.get("provider") or "").strip()
     if provider and provider not in PAN_QUERY:
         return {"items": []}
-    # 筛选某网盘时 ED2K 可离线到该网盘，仍要出；对应分享关了但
-    # ED2K 开着也出。筛选 ed2k 只出 ED2K。
+    # 筛选某网盘时 ED2K/磁力可离线到该网盘，仍要出；对应分享关了但
+    # 离线类开着也出。筛选 ed2k/magnet 只出对应类型。
     if provider == "115" and not params.get("enable_115", True) \
-            and not params.get("enable_ed2k", True):
+            and not _any_offline_enabled(params):
         return {"items": []}
     if provider == "guangya" and not params.get("enable_guangya", True) \
-            and not params.get("enable_ed2k", True):
+            and not _any_offline_enabled(params):
         return {"items": []}
-    if provider == "ed2k" and not params.get("enable_ed2k", True):
+    if provider in OFFLINE_PANS and not _offline_enabled(params, provider):
         return {"items": []}
     qs = {"page": 1, "page_size": 30, "sort": "newest"}
     if query.get("tmdb_id"):
@@ -566,12 +588,12 @@ def search_resources(query, params, context):
         qs["season"] = int(query["season"])
     if query.get("episode"):
         qs["episode"] = int(query["episode"])
-    if provider == "ed2k":
-        qs["pan"] = "ed2k"
-    elif provider and not params.get("enable_ed2k", True):
+    if provider in OFFLINE_PANS:
+        qs["pan"] = provider
+    elif provider and not _any_offline_enabled(params):
         qs["pan"] = PAN_QUERY[provider]
-    # provider 为 115/光鸭且 ED2K 开着：不带 pan 拉全部，本地过滤，
-    # 否则 ED2K 条目会被站内 pan 筛选排除。
+    # provider 为 115/光鸭且离线类开着：不带 pan 拉全部，本地过滤，
+    # 否则 ED2K/磁力条目会被站内 pan 筛选排除。
     # 检索缓存+瞬时错误重试：栖影接口偶发快速报错/限流时，
     # 旧版单次请求直接失败、本体显示「站点查询失败」。
     # 同一查询 2 分钟内走缓存；接口报错先重试一次，
@@ -579,6 +601,7 @@ def search_resources(query, params, context):
     cache_key = json.dumps([qs, provider, bool(params.get("enable_115", True)),
                             bool(params.get("enable_guangya", True)),
                             bool(params.get("enable_ed2k", True)),
+                            bool(params.get("enable_magnet", True)),
                             _ed2k_target(params)],
                            sort_keys=True, ensure_ascii=False)
     cache_path = _data_dir(context) / "search_cache.json"
@@ -616,12 +639,12 @@ def search_resources(query, params, context):
             continue
         if pan in ("光鸭", "guangya") and not params.get("enable_guangya", True):
             continue
-        if pan == "ed2k" and not params.get("enable_ed2k", True):
+        if pan in OFFLINE_PANS and not _offline_enabled(params, pan):
             continue
-        if provider in ED2K_TARGETS and pan not in ("ed2k",) \
+        if provider in ED2K_TARGETS and pan not in OFFLINE_PANS \
                 and PAN_PROVIDER.get(pan) != provider:
             continue
-        if provider == "ed2k" and pan != "ed2k":
+        if provider in OFFLINE_PANS and pan != provider:
             continue
         if r.get("validate_status") == "invalid":
             continue
@@ -642,17 +665,19 @@ def search_resources(query, params, context):
     return {"items": items}
 
 
-def _submit_offline(params, provider, link):
-    """ED2K 解锁后由插件提交本体离线下载（本体 resolve 协议只认
-    网盘分享链接、拒绝 ed2k share_url，实测 PLUGIN_INVALID_RESULT；
+def _submit_offline(params, provider, link, kind="ed2k"):
+    """ED2K/磁力解锁后由插件提交本体离线下载（本体 resolve 协议只认
+    网盘分享链接、拒绝 ed2k/magnet share_url，实测 PLUGIN_INVALID_RESULT；
     离线走本体公开接口 POST /api/media/resources/offline，
-    ED2K 支持离线到 115/光鸭）。需插件设置填 TTD OpenAPI 令牌。
+    ED2K 支持离线到 115/光鸭、磁力支持 115/123/光鸭）。
+    需插件设置填 TTD OpenAPI 令牌。
     """
+    label = OFFLINE_LABEL.get(kind, "ED2K")
     ttd = ((params or {}).get("ttd_token") or "").strip()
     if not ttd:
         raise RuntimeError(
-            "ED2K 离线需要 TTD OpenAPI 令牌：请在插件设置填「TTD OpenAPI 令牌」"
-            "（本体实用工具→OpenAPI 创建）后重试，本次未解锁未扣分。")
+            "%s 离线需要 TTD OpenAPI 令牌：请在插件设置填「TTD OpenAPI 令牌」"
+            "（本体实用工具→OpenAPI 创建）后重试，本次未解锁未扣分。" % label)
     body = json.dumps({"source": "plugin:ttd-hdhaven:hdhaven",
                        "provider": provider, "link": link}).encode()
     req = urllib.request.Request(
@@ -664,11 +689,40 @@ def _submit_offline(params, provider, link):
         with urllib.request.urlopen(req, timeout=30) as resp:
             payload = json.loads(resp.read().decode("utf-8", "replace"))
     except urllib.error.HTTPError as e:
-        raise RuntimeError("ED2K 离线提交失败（本体 %s）：%s"
-                           % (e.code, e.read().decode("utf-8", "replace")[:200])) from None
+        raise RuntimeError("%s 离线提交失败（本体 %s）：%s"
+                           % (label, e.code,
+                              e.read().decode("utf-8", "replace")[:200])) from None
     if not payload.get("success"):
-        raise RuntimeError("ED2K 离线提交失败：%s" % (payload.get("message") or payload))
+        raise RuntimeError("%s 离线提交失败：%s"
+                           % (label, payload.get("message") or payload))
     return payload.get("message") or "已提交离线任务"
+
+
+def _ed2k_receipt(params, provider, title="", spent=None, already=False,
+                  kind="ed2k"):
+    """ED2K/磁力离线已提交后的回执。
+
+    本体回执由本体生成、只认网盘分享链接：离线类无分享链接，
+    沿用本体回执必然误报「未收到有效分享链接」，插件返回的
+    error 文案本体也不透传。故插件用本体通知机器人自发正确回执
+    （与签到通知同一通道），再返回 error 说明供影视探索弹窗。
+    """
+    target = "115" if provider == "115" else "光鸭"
+    label = OFFLINE_LABEL.get(kind, "ED2K")
+    name = "《%s》" % title if title else ""
+    if already:
+        text = "栖影 · %s 已离线提交到%s%s（此前已提交，未重复扣分），去离线下载列表看进度。" % (label, target, name)
+        spent = 0
+    elif spent:
+        text = "栖影 · %s 已离线提交到%s%s，消耗 %d 积分，去离线下载列表看进度。" % (label, target, name, spent)
+    else:
+        text = "栖影 · %s 已离线提交到%s%s，未扣分，去离线下载列表看进度。" % (label, target, name)
+        spent = 0
+    try:
+        _send_notify(params, text, force=True)
+    except Exception:
+        pass
+    return {"error": text, "points_spent": spent}
 
 
 def resolve_resource(item, action, context):
@@ -693,12 +747,15 @@ def resolve_resource(item, action, context):
         provider = "115"
     hit = cache.get(slug)
     if hit and hit.get("url"):
-        if hit["url"].startswith("ed2k://"):
+        kind = _offline_kind(hit["url"])
+        if kind:
             if action == "copy_link":
                 raise RuntimeError(
-                    "ED2K 资源本体协议不支持复制链接，未扣分；请点转存离线到网盘。")
-            if not hit.get("offline_submitted"):
-                _submit_offline(params, provider, hit["url"])
+                    "%s 资源本体协议不支持复制链接，未扣分；请点转存离线到网盘。"
+                    % OFFLINE_LABEL[kind])
+            already = bool(hit.get("offline_submitted"))
+            if not already:
+                _submit_offline(params, provider, hit["url"], kind=kind)
                 hit["offline_submitted"] = True
                 hit["offline_provider"] = provider
                 cache[slug] = hit
@@ -706,20 +763,26 @@ def resolve_resource(item, action, context):
                     _save_json(cache_path, cache)
                 except OSError:
                     pass
+            return _ed2k_receipt(params, hit.get("offline_provider") or provider,
+                                 title=(item or {}).get("title") or hit.get("title") or "",
+                                 already=already, kind=kind)
         out = {"share_url": hit["url"], "points_spent": 0}
         if hit.get("access_code"):
             out["password"] = hit["access_code"]
         return out
     detail = _api("GET", "/resources/" + urllib.parse.quote(slug, safe=""),
                   token, timeout=8) or {}
-    if (detail.get("pan_type") or "").strip() == "ed2k":
+    detail_pan = (detail.get("pan_type") or "").strip()
+    if detail_pan in OFFLINE_PANS:
         if action == "copy_link":
             raise RuntimeError(
-                "ED2K 资源本体协议不支持复制链接，未解锁未扣分；请点转存离线到网盘。")
+                "%s 资源本体协议不支持复制链接，未解锁未扣分；请点转存离线到网盘。"
+                % OFFLINE_LABEL[detail_pan])
         if not ((params or {}).get("ttd_token") or "").strip():
             raise RuntimeError(
-                "ED2K 离线需要 TTD OpenAPI 令牌：请在插件设置填「TTD OpenAPI 令牌」"
-                "（本体实用工具→OpenAPI 创建）后重试，本次未解锁未扣分。")
+                "%s 离线需要 TTD OpenAPI 令牌：请在插件设置填「TTD OpenAPI 令牌」"
+                "（本体实用工具→OpenAPI 创建）后重试，本次未解锁未扣分。"
+                % OFFLINE_LABEL[detail_pan])
     owned = bool(detail.get("is_unlocked"))
     try:
         price = int(detail.get("unlock_points") or 0)
@@ -753,10 +816,12 @@ def resolve_resource(item, action, context):
         spent = max(0, int(balance_before) - int(balance))
     else:
         spent = price
-    entry = {"url": url, "access_code": data.get("access_code") or "",
+    entry = {"url": url, "title": _title_of(detail) if detail else "",
+             "access_code": data.get("access_code") or "",
              "at": int(time.time())}
-    if url.startswith("ed2k://") and action != "copy_link":
-        _submit_offline(params, provider, url)
+    kind = _offline_kind(url)
+    if kind and action != "copy_link":
+        _submit_offline(params, provider, url, kind=kind)
         entry["offline_submitted"] = True
         entry["offline_provider"] = provider
     cache[slug] = entry
@@ -764,6 +829,10 @@ def resolve_resource(item, action, context):
         _save_json(cache_path, cache)
     except OSError:
         pass
+    if entry.get("offline_submitted"):
+        return _ed2k_receipt(params, provider,
+                             title=_title_of(detail) if detail else "",
+                             spent=spent, kind=kind)
     out = {"share_url": url, "points_spent": spent}
     if data.get("access_code"):
         out["password"] = data["access_code"]
@@ -806,7 +875,7 @@ def _parse_channel_text(text):
     info["feature"] = ("直达链接" in text or "查看资源详情" in text
                        or ("《" in text and "TMDB" in text
                            and ("115网盘" in text or "光鸭" in text
-                                or "ED2K" in text)))
+                                or "ED2K" in text or "磁力" in text)))
     m = re.search(r"《([^》]{1,80})》", text)
     if m:
         title = m.group(1).strip()
@@ -822,6 +891,8 @@ def _parse_channel_text(text):
     head = text[:200]
     if "ED2K" in head:
         info["provider"] = "ed2k"
+    elif "磁力" in head or "magnet" in head.lower():
+        info["provider"] = "magnet"
     elif "115网盘" in head or "[115" in head:
         info["provider"] = "115"
     elif "光鸭" in head:
@@ -849,22 +920,26 @@ def _size_gb(s):
 def _claim_item(item, message, params, pan=""):
     """认领前统一校验：网盘开关与频道目标网盘。返回回执或 item 结果。
 
-    ED2K 条目 provider 是离线目标：频道监控时按频道目标网盘离线
+    ED2K/磁力条目 provider 是离线目标：频道监控时按频道目标网盘离线
     （115 频道离线到 115、光鸭频道离线到光鸭），机器人转发按设置。
     """
     if not item:
         return {"claimed": True,
-                "summary": "已识别栖影资源，但不是 115/光鸭/ED2K 资源，未解锁未扣分。"}
+                "summary": "已识别栖影资源，但不是 115/光鸭/ED2K/磁力 资源，未解锁未扣分。"}
     want = ((message or {}).get("provider") or "").strip()
-    if pan == "ed2k":
-        if not params.get("enable_ed2k", True):
+    if pan in OFFLINE_PANS:
+        label = OFFLINE_LABEL[pan]
+        if not _offline_enabled(params, pan):
             return {"claimed": True,
-                    "summary": "已识别栖影 ED2K 资源，但插件设置已关闭 ED2K，未解锁未扣分。"}
+                    "summary": "已识别栖影 %s 资源，但插件设置已关闭 %s，未解锁未扣分。"
+                               % (label, label)}
         if want in ED2K_TARGETS:
             item = dict(item, provider=want,
                         remark=(item.get("remark") or "").replace(
-                            "ED2K离线到115", "ED2K离线到%s" % ("115" if want == "115" else "光鸭")).replace(
-                            "ED2K离线到光鸭", "ED2K离线到%s" % ("115" if want == "115" else "光鸭")))
+                            "%s离线到115" % label,
+                            "%s离线到%s" % (label, "115" if want == "115" else "光鸭")).replace(
+                            "%s离线到光鸭" % label,
+                            "%s离线到%s" % (label, "115" if want == "115" else "光鸭")))
         return {"claimed": True, "item": item}
     if item["provider"] == "115" and not params.get("enable_115", True):
         return {"claimed": True,
@@ -895,11 +970,13 @@ def _fallback_by_text(message, params, token):
     if not info.get("feature") or not (info.get("tmdb_id") or info.get("title")):
         return None
     name = info.get("title") or "栖影资源"
-    if info.get("provider") == "ed2k" and not params.get("enable_ed2k", True):
+    if info.get("provider") in OFFLINE_PANS \
+            and not _offline_enabled(params, info["provider"]):
         return {"claimed": True,
-                "summary": "已识别栖影频道消息《%s》，但插件设置已关闭 ED2K，"
-                           "未解锁未扣分。" % name}
-    # want=频道目标网盘（115/光鸭）或正文网盘；ED2K 正文时只找 ED2K，
+                "summary": "已识别栖影频道消息《%s》，但插件设置已关闭 %s，"
+                           "未解锁未扣分。"
+                           % (name, OFFLINE_LABEL[info["provider"]])}
+    # want=频道目标网盘（115/光鸭）或正文网盘；离线类正文时只找该类型，
     # 离线目标由频道目标/设置决定。
     want = ((message or {}).get("provider") or "").strip() \
         or info.get("provider") or ""
@@ -909,9 +986,9 @@ def _fallback_by_text(message, params, token):
         qs["tmdb_id"] = info["tmdb_id"]
     else:
         qs["q"] = info["title"][:100]
-    if text_pan == "ed2k":
-        qs["pan"] = "ed2k"
-    elif want in PAN_QUERY and not params.get("enable_ed2k", True):
+    if text_pan in OFFLINE_PANS:
+        qs["pan"] = text_pan
+    elif want in PAN_QUERY and not _any_offline_enabled(params):
         qs["pan"] = PAN_QUERY[want]
     try:
         data = _api("GET", "/resources?" + urllib.parse.urlencode(qs),
@@ -926,15 +1003,18 @@ def _fallback_by_text(message, params, token):
         if r.get("validate_status") == "invalid":
             continue
         pan = (r.get("pan_type") or "").strip()
-        # 正文写了网盘就只认该网盘；正文 115/光鸭时 ED2K 同片
-        # 不顶替，避免频道 115 消息转成 ED2K 离线。
+        # 正文写了网盘就只认该网盘；正文 115/光鸭时 ED2K/磁力同片
+        # 不顶替，避免频道 115 消息转成离线下载。
         if text_pan and pan != text_pan:
+            continue
+        if pan in OFFLINE_PANS and not _offline_enabled(params, pan):
             continue
         item = _quote_item(r, params,
                            target_override=want if want in ED2K_TARGETS else None)
         if not item:
             continue
-        if want in ED2K_TARGETS and pan != "ed2k" and item["provider"] != want:
+        if want in ED2K_TARGETS and pan not in OFFLINE_PANS \
+                and item["provider"] != want:
             continue
         score = 0
         if info.get("tmdb_id") and str(r.get("tmdb_id") or "") == info["tmdb_id"]:
@@ -957,7 +1037,7 @@ def _fallback_by_text(message, params, token):
     if not scored:
         return {"claimed": True,
                 "summary": "已识别栖影频道消息《%s》，站内没找到对应的"
-                           " 115/光鸭/ED2K 资源，未解锁未扣分。" % name}
+                           " 115/光鸭/ED2K/磁力 资源，未解锁未扣分。" % name}
     scored.sort(key=lambda x: -x[0])
     best = scored[0]
     tied = [x for x in scored if x[0] == best[0]
