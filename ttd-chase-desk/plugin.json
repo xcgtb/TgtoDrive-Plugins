@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "ttd-chase-desk",
   "name": "追更订阅",
-  "version": "1.10.9",
+  "version": "1.10.10",
   "entry": "plugin.py",
   "timeout": 300,
   "description": "有新集自动转存到所选网盘。",

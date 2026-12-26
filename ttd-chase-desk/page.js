@@ -492,7 +492,9 @@ function confirmDelete(id) {
     '<button type="button" class="cd-btn" id="del-cancel">取消</button>' +
     '<button type="button" class="cd-btn danger" id="del-ok">确认取消订阅</button>');
   $('#del-cancel').addEventListener('click', closeModal);
-  $('#del-ok').addEventListener('click', async () => {
+  $('#del-ok').addEventListener('click', async (ev) => {
+    if (ev.currentTarget.disabled) return;
+    ev.currentTarget.disabled = true; // 防连点重复取消
     activeOps++;
     try {
       const r = await call('delete_sub', { id: id });
@@ -514,7 +516,9 @@ function confirmCheck(id) {
     '<button type="button" class="cd-btn" id="chk-cancel">取消</button>' +
     '<button type="button" class="cd-btn primary" id="chk-ok">确认立即检查</button>');
   $('#chk-cancel').addEventListener('click', closeModal);
-  $('#chk-ok').addEventListener('click', async () => {
+  $('#chk-ok').addEventListener('click', async (ev) => {
+    if (ev.currentTarget.disabled) return;
+    ev.currentTarget.disabled = true; // 防连点重复检查
     activeOps++;
     try {
       const r = await call('check_sub', { id: id });

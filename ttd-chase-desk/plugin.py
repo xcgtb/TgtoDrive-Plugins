@@ -892,8 +892,15 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
 # 沙箱页面无 fetch，只能经 TTD.call 调这里；结果不含令牌/完整设置，
 # 单次动作 ≤15 秒：只做本体本地 API 快查，追更运行走原生运行入口。
 
+class _HttpError(RuntimeError):
+    """本体接口 HTTP 错误（带状态码，页面动作可按码兜底，如删除 404）。"""
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
 def _page_req(params, path, method='GET', data=None, timeout=10):
-    import json, urllib.request
+    import json, urllib.error, urllib.request
     token = (params.get('token') or '').strip()
     if not token:
         raise RuntimeError('请先在「设置」填 OpenAPI 令牌并保存。')
@@ -904,8 +911,18 @@ def _page_req(params, path, method='GET', data=None, timeout=10):
         headers={'Content-Type': 'application/json',
                  'Authorization': 'Bearer ' + token,
                  'X-Toolbox-Request': '1'})
-    return _check_envelope(
-        json.load(urllib.request.urlopen(r, timeout=timeout)))
+    try:
+        return _check_envelope(
+            json.load(urllib.request.urlopen(r, timeout=timeout)))
+    except urllib.error.HTTPError as e:
+        # 不让 HTTPError 裸抛成本体 502「页面动作失败」：带上本体原话
+        msg = ''
+        try:
+            body = json.loads(e.read().decode('utf-8', 'replace'))
+            msg = str(body.get('message') or body.get('error') or '')
+        except Exception:
+            pass
+        raise _HttpError(e.code, msg or '本体接口返回 %d，请刷新后重试。' % e.code)
 
 
 
@@ -1397,6 +1414,8 @@ def handle_page_action(action, payload, context):
         if not isinstance(sid, int) or sid <= 0:
             raise ValueError('订阅编号无效，请刷新页面。')
         enabled = bool(payload.get('enabled'))
+        if not _get_sub(params, sid):
+            raise ValueError('订阅不存在，请刷新页面。')
         _page_req(params, '/api/media/subscriptions/%d' % sid,
                   method='PATCH', data={'enabled': enabled})
         after = _get_sub(params, sid) or {}
@@ -1410,7 +1429,16 @@ def handle_page_action(action, payload, context):
         sid = payload.get('id')
         if not isinstance(sid, int) or sid <= 0:
             raise ValueError('订阅编号无效，请刷新页面。')
-        _page_req(params, '/api/media/subscriptions/%d' % sid, method='DELETE')
+        # 幂等：连点/重复取消时订阅已不存在，直接报已取消，不报错
+        if not _get_sub(params, sid):
+            return {'id': sid, 'message': '已取消订阅'}
+        try:
+            _page_req(params, '/api/media/subscriptions/%d' % sid,
+                      method='DELETE')
+        except _HttpError as e:
+            if e.code != 404:
+                raise
+            return {'id': sid, 'message': '已取消订阅'}
         if _get_sub(params, sid):
             raise RuntimeError('删除后仍能读到该订阅，请刷新确认。')
         return {'id': sid, 'message': '已取消订阅'}
@@ -1418,6 +1446,8 @@ def handle_page_action(action, payload, context):
         sid = payload.get('id')
         if not isinstance(sid, int) or sid <= 0:
             raise ValueError('订阅编号无效，请刷新页面。')
+        if not _get_sub(params, sid):
+            raise ValueError('订阅不存在，请刷新页面。')
         r = _page_req(params, '/api/media/subscriptions/%d/run' % sid,
                       method='POST', data={}, timeout=14)
         data = r.get('data') or {}
