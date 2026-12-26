@@ -581,6 +581,62 @@ def _record_history(context, message):
         pass
 
 
+def _norm_poster(value):
+    """海报地址归一化：只放行 TMDB 图片域，相对路径补全。"""
+    v = str(value or '').strip()
+    if v.startswith('https://image.tmdb.org/'):
+        return v
+    if v.startswith('/t/p/'):
+        return 'https://image.tmdb.org' + v
+    if v.startswith('/') and v.rsplit('.', 1)[-1].lower() in (
+            'jpg', 'jpeg', 'png', 'webp'):
+        return 'https://image.tmdb.org/t/p/w500' + v
+    return ''
+
+
+def _sub_poster(params, s, cache, cache_path):
+    """订阅海报：优先订阅记录；记录为空（旧订阅/外部创建没带海报）时
+    按 TMDB 编号向本体详情接口补齐并缓存到 data_dir，下次直接用。"""
+    import json
+    md = s.get('metadata') or {}
+    for v in (s.get('poster_url'), s.get('poster_path'), s.get('poster'),
+              md.get('poster_url'), md.get('poster_path')):
+        poster = _norm_poster(v)
+        if poster:
+            return poster
+    tmdb = s.get('tmdb_id') or s.get('external_id')
+    try:
+        tmdb = int(tmdb)
+    except (TypeError, ValueError):
+        return ''
+    media_type = s.get('media_type') or s.get('entity_type') or 'tv'
+    key = '%s:%d' % (media_type, tmdb)
+    if cache.get(key):
+        return cache[key]
+    paths = (['/api/media/details/tmdb/tv/%d' % tmdb]
+             if media_type == 'tv'
+             else ['/api/media/details/tmdb/%d' % tmdb,
+                   '/api/media/details/tmdb/movie/%d' % tmdb])
+    for path in paths:
+        try:
+            detail = _page_req(params, path, timeout=8).get('data') or {}
+        except Exception:
+            continue
+        poster = _norm_poster(detail.get('poster_url')
+                              or detail.get('poster_path'))
+        if poster:
+            cache[key] = poster
+            try:
+                cache_path.parent.mkdir(parents=True, exist_ok=True)
+                cache_path.write_text(
+                    json.dumps(cache, ensure_ascii=False),
+                    encoding='utf-8')
+            except Exception:
+                pass
+            return poster
+    return ''
+
+
 def _list_subs(params, context):
     import json
     subs = _page_req(params, '/api/media/subscriptions').get('data') or []
@@ -614,6 +670,13 @@ def _list_subs(params, context):
                 key = (ent.get('subscription_id'), ent.get('target'))
                 have[key] = max(have.get(key, 0),
                                 int(ent.get('episode') or 0))
+    cache_path = data_dir / 'poster_cache.json'
+    try:
+        poster_cache = json.loads(cache_path.read_text(encoding='utf-8'))
+        if not isinstance(poster_cache, dict):
+            poster_cache = {}
+    except Exception:
+        poster_cache = {}
     out = []
     for s in subs:
         rules = [r for r in (s.get('rules') or [])
@@ -632,9 +695,7 @@ def _list_subs(params, context):
             targets.append({'provider': t,
                             'have_ep': have.get((s['id'], t), 0),
                             'max_points': r.get('max_points')})
-        poster = s.get('poster_url') or ''
-        if not poster.startswith('https://image.tmdb.org/'):
-            poster = ''
+        poster = _sub_poster(params, s, poster_cache, cache_path)
         out.append({
             'id': s['id'], 'title': s.get('title') or '未命名',
             'enabled': bool(s.get('enabled')), 'status': s.get('status'),
@@ -883,9 +944,7 @@ def _search_media(params, payload):
             continue
         if x.get('entity_type') == 'person':
             continue
-        poster = x.get('poster_url') or ''
-        if not poster.startswith('https://image.tmdb.org/'):
-            poster = ''
+        poster = _norm_poster(x.get('poster_url') or x.get('poster_path'))
         out.append({'tmdb_id': tmdb, 'title': x.get('title') or '未命名',
                     'original_title': x.get('original_title') or '',
                     'year': x.get('year') or (x.get('metadata') or {}).get('year') or '',
