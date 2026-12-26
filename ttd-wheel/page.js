@@ -1,4 +1,4 @@
-/* ttd-wheel v0.7.0 自定义页面：沙箱 iframe，无网络请求/宿主 DOM，数据走 TTD.call('pool') */
+/* ttd-wheel v0.7.1 自定义页面：沙箱 iframe，无网络请求/宿主 DOM，数据走 TTD.call('pool') */
 'use strict';
 const stage=TTD.root.querySelector('#tw-stage');
 const esc=x=>String(x??'').replace(/[&<>"]/g,k=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[k]));
@@ -120,14 +120,14 @@ async function load(){
 const COLORS=['#f472b6','#fbbf24','#22d3ee','#a3e635','#a78bfa','#fb7185','#38bdf8','#facc15'];
 function render(msg,skeleton){
  const bulbs=Array.from({length:24},(_,i)=>{
-  const a=i*15*Math.PI/180,x=50+49*Math.sin(a),y=50-49*Math.cos(a),c=COLORS[i%8];
+  const a=i*15*Math.PI/180,x=50+48.5*Math.sin(a),y=50-48.5*Math.cos(a),c=COLORS[i%8];
   return '<i class="tw-bulb" style="left:'+x+'%;top:'+y+'%;background:'+c+';box-shadow:0 0 12px '+c+';animation-delay:'+(i%2*.35)+'s"></i>';
  }).join('');
  const list=skeleton?Array.from({length:8},()=>({title:'抽片中…'})):picks;
  const cards=list.map((w,i)=>{
   const a=i*45;
   // 风车式：海报顶部朝外、底部朝圆心，停下时八张统一径向朝外
-  const tr='translate(-50%,-50%) rotate('+a+'deg) translateY(-95%)';
+  const tr='translate(-50%,-50%) rotate('+a+'deg) translateY(-138%)';
   const img=w.poster?'<img class="tw-in" decoding="async" src="'+esc(w.poster)+'" alt="">':'';
   return '<article class="tw-card'+(skeleton?' skel':'')+'" data-i="'+i+'" data-base="'+tr+'" style="transform:'+tr+'">'
    +'<div class="tw-pic"><span>'+esc(w.title||'影视')+'</span>'+img+'</div>'
@@ -193,7 +193,7 @@ function spin(){
  setTimeout(()=>{
   spinning=false;hub.disabled=false;hub.textContent='再转';
   stage.querySelectorAll('.tw-card').forEach((c,i)=>{
-   if(i===win){c.classList.add('win');c.style.transform=c.style.transform+' scale(1.38)'}
+   if(i===win){c.classList.add('win');c.style.transform=c.style.transform+' scale(1.14)'}
    else c.classList.add('dim');
   });
   msg.textContent='🎉 指针停在《'+(picks[win].title||'')+'》！今晚就看它';

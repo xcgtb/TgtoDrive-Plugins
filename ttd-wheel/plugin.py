@@ -1,4 +1,4 @@
-"""随机选片转盘 v0.7.0：最近入库 50 部抽 8 部上转盘。只读，不转存，无需令牌。
+"""随机选片转盘 v0.7.1：最近入库 50 部抽 8 部上转盘。只读，不转存，无需令牌。
 
 v8.10.37 自定义侧边栏页面：page.html/css/js 在沙箱 iframe 里渲染，
 通过 handle_page_action 的 pool 动作拿数据。海报优先由插件端下载
@@ -118,7 +118,7 @@ def _poster_data(url):
         return ""
     small = url.replace("/t/p/w500/", "/t/p/w185/").replace("/t/p/original/", "/t/p/w185/")
     try:
-        req = urllib.request.Request(small, headers={"User-Agent": "ttd-wheel/0.7.0"})
+        req = urllib.request.Request(small, headers={"User-Agent": "ttd-wheel/0.7.1"})
         with urllib.request.urlopen(req, timeout=4) as resp:
             raw = resp.read(400_000)
         try:
