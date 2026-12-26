@@ -296,5 +296,23 @@
     ],
     "layout": "stack"
   },
-  "version": "0.7.6"
+  "version": "0.7.7",
+  "sidebar": {
+    "label": "栖影资源",
+    "icon": "🔍",
+    "group": "影视发现",
+    "order": 12,
+    "page_js": "page.js",
+    "page_html": "page.html",
+    "page_css": "page.css",
+    "actions": [
+      "get_settings",
+      "save_settings",
+      "authorize",
+      "exchange",
+      "test",
+      "checkin",
+      "notify_test"
+    ]
+  }
 }

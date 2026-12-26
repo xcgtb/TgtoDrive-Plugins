@@ -1574,3 +1574,170 @@ def run(params, context):
             _quota_usage_text(context, me.get("api_daily_limit"))))
     return {"message": msg,
             "ui": [{"type": "alert", "text": msg, "style": {"tone": "success"}}]}
+
+
+def _page_status(params, context):
+    lines = []
+    lines.append("栖影授权：" + ("已授权" if _token(params, context) else "未授权，去基础配置登录"))
+    state = _load_json(_data_dir(context) / "checkin.json", {})
+    done = isinstance(state, dict) and (
+        state.get("last_checkin_date") == _today() or state.get("last_date") == _today())
+    lines.append("今日签到：" + ("已签" if done else "未签（本地记录）"))
+    lines.append("今日额度：" + _quota_usage_text(context))
+    return lines
+
+
+def _page_extra(action, payload, context):
+    params = _page_params(context)
+    if action == "authorize":
+        link = _authorize_link(context, redirect_uri=MANUAL_REDIRECT_URI)
+        return {"message": "点链接登录授权（四项全勾，10 分钟有效），跳 example.com 后"
+                           "复制完整链接粘到「授权码」框，再点「② 完成授权」。",
+                "link": link}
+    if action == "exchange":
+        code = str(payload.get("auth_code") or "").strip()
+        if code:
+            params = {**params, "auth_code": code}
+        _exchange_manual(params, context)
+        _page_save({**{k: params.get(k) for k, _t, _d, _e in _PAGE_FIELDS
+                       if _t != "secret"},
+                    "action": "scheduled", "clear_auth_code": True}, context)
+        me = _api("GET", "/me", _require_token(params, context), timeout=15)
+        return {"message": "授权成功：%s，积分 %s，今日%s签到。运行动作已改回定时签到。"
+                % (me.get("nickname"), me.get("points"),
+                   "已" if me.get("checkin_today") else "未"),
+                "status": _page_status_lines(_page_params(context), context)}
+    if action == "test":
+        me = _api("GET", "/me", _require_token(params, context), timeout=12)
+        _remember_quota_limit(context, me.get("api_daily_limit"))
+        if me.get("checkin_today"):
+            _remember_checkin_today(context)
+        level = (me.get("level") or {}).get("name") or ""
+        return {"message": "连接正常：栖影账号 %s%s，积分 %s，今日%s签到，%s。"
+                % (me.get("nickname"), ("（%s）" % level) if level else "",
+                   me.get("points"), "已" if me.get("checkin_today") else "未",
+                   _quota_usage_text(context, me.get("api_daily_limit"))),
+                "status": _page_status_lines(params, context)}
+    if action == "checkin":
+        return {"message": _checkin(params, context, scheduled=False),
+                "status": _page_status_lines(params, context)}
+    if action == "notify_test":
+        return {"message": _notify_test(params, context)}
+    return None
+
+
+# ---------- 侧边栏设置页（与插件表单同一份 settings.json） ----------
+_PAGE_FIELDS = [('action', 'select', 'scheduled', ['authorize', 'exchange', 'test', 'checkin', 'scheduled', 'notify_test']), ('auth_code', 'secret', '', None), ('enable_115', 'boolean', True, None), ('enable_guangya', 'boolean', True, None), ('enable_ed2k', 'boolean', True, None), ('enable_magnet', 'boolean', True, None), ('ed2k_target', 'select', '115', ['115', 'guangya']), ('auto_checkin', 'boolean', True, None), ('checkin_mode', 'select', 'normal', ['normal', 'gamble']), ('checkin_time', 'text', '00:05', None), ('notify_checkin', 'boolean', True, None), ('ttd_token', 'secret', '', None)]
+
+
+def _page_settings_path(context):
+    return Path((context or {}).get("data_dir") or ".").parent / "settings.json"
+
+
+def _page_load_doc(context):
+    try:
+        doc = json.loads(_page_settings_path(context).read_text(encoding="utf-8"))
+    except Exception:
+        doc = {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def _page_params(context):
+    params = dict((_page_load_doc(context).get("params") or {}))
+    for k, v in ((context or {}).get("params") or {}).items():
+        params.setdefault(k, v)
+    return params
+
+
+def _page_public(params):
+    values, saved = {}, {}
+    for name, kind, default, _extra in _PAGE_FIELDS:
+        if kind == "secret":
+            saved[name] = bool(str(params.get(name) or "").strip())
+        else:
+            v = params.get(name)
+            values[name] = default if v is None else v
+    return values, saved
+
+
+def _page_status_lines(params, context):
+    fn = globals().get("_page_status")
+    if not fn:
+        return []
+    try:
+        return fn(params, context) or []
+    except Exception:
+        return []
+
+
+def _page_get(context):
+    params = _page_params(context)
+    values, saved = _page_public(params)
+    return {"values": values, "secret_saved": saved,
+            "status": _page_status_lines(params, context)}
+
+
+def _page_save(payload, context):
+    payload = payload or {}
+    doc = _page_load_doc(context)
+    new = dict(doc.get("params") or {})
+    for k, v in ((context or {}).get("params") or {}).items():
+        new.setdefault(k, v)
+    for name, kind, default, extra in _PAGE_FIELDS:
+        if kind == "secret":
+            if payload.get("clear_" + name):
+                new[name] = ""
+            elif str(payload.get(name) or "").strip():
+                new[name] = str(payload[name]).strip()
+            continue
+        if name not in payload:
+            continue
+        v = payload[name]
+        if kind == "boolean":
+            if isinstance(v, str):
+                v = v.strip().lower() in ("true", "1", "yes", "on")
+            new[name] = bool(v)
+        elif kind == "number":
+            try:
+                v = default if v in (None, "") else int(float(v))
+            except (TypeError, ValueError):
+                raise ValueError("%s 必须是数字。" % name)
+            lo, hi = extra
+            if v < lo or v > hi:
+                raise ValueError("%s 超出范围（%d–%d）。" % (name, lo, hi))
+            new[name] = v
+        elif kind == "select":
+            if v not in extra:
+                raise ValueError("%s 取值无效。" % name)
+            new[name] = v
+        else:
+            v = str(v or "").strip()
+            if name == "checkin_time" and not re.match(
+                    r"^([01]?\d|2[0-3]):[0-5]\d$", v):
+                raise ValueError("签到时间填 HH:MM，如 00:05。")
+            new[name] = v
+    doc["params"] = new
+    doc["saved_at"] = int(time.time())
+    path = _page_settings_path(context)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp.%s" % os.getpid())
+    tmp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    values, saved = _page_public(new)
+    return {"message": "设置已保存", "values": values, "secret_saved": saved,
+            "status": _page_status_lines(new, context)}
+
+
+def handle_page_action(action, payload, context):
+    payload = payload or {}
+    if action == "get_settings":
+        return _page_get(context)
+    if action == "save_settings":
+        return _page_save(payload, context)
+    fn = globals().get("_page_extra")
+    if fn:
+        r = fn(action, payload, context)
+        if r is not None:
+            return r
+    raise ValueError("未知页面动作：%s" % action)

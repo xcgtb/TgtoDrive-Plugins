@@ -129,5 +129,20 @@
     ],
     "layout": "stack"
   },
-  "version": "0.3.7"
+  "version": "0.3.8",
+  "sidebar": {
+    "label": "守门分享",
+    "icon": "🛡️",
+    "group": "影视发现",
+    "order": 13,
+    "page_js": "page.js",
+    "page_html": "page.html",
+    "page_css": "page.css",
+    "actions": [
+      "get_settings",
+      "save_settings",
+      "run_now",
+      "records"
+    ]
+  }
 }

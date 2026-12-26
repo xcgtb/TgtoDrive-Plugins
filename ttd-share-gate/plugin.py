@@ -1,5 +1,5 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.7"
+__version__ = "0.3.8"
 LOGIC_VERSION = "0.3.5-season"  # 判定逻辑版本：变化时旧判定缓存失效重判
 import hashlib, json, os, re, time, urllib.request, urllib.parse
 from pathlib import Path
@@ -1036,3 +1036,159 @@ def run(params, context):
     msg="守门检查完成："+"；".join(lines)
     return {"message":msg,"ui":[{"type":"heading","text":"完整性守门分享"},
             {"type":"alert","text":msg,"style":{"tone":"success" if moved else "default"}},ui_table(led["records"])]}
+
+
+def _page_status(params, context):
+    ctx = Ctx(params, context)
+    led = load_ledger(ctx)
+    queued = sum(1 for c in (led.get("judge_cache") or {}).values()
+                 if c.get("result") == "ok")
+    last = (datetime.fromtimestamp(led["last_check"], TZ).strftime("%Y-%m-%d %H:%M:%S")
+            if led.get("last_check") else "从未")
+    return ["守门%s · %s" % ("已启用" if params.get("enabled") is not False else "已停用",
+                              "演练模式" if params.get("dry_run") else "真实运行"),
+            "记录 %d 条，已放行 %d，排队放行 %d，上次检查 %s"
+            % (len(led.get("records") or []), len(led.get("released") or {}), queued, last)]
+
+
+def _page_extra(action, payload, context):
+    params = _page_params(context)
+    if action == "records":
+        led = load_ledger(Ctx(params, context))
+        rows = [[r.get("time", ""), r.get("name", ""), r.get("action", ""),
+                 r.get("detail", "")]
+                for r in (led.get("records") or [])[-20:][::-1]]
+        return {"message": "最近记录" if rows else "暂无记录", "records": rows,
+                "status": _page_status_lines(params, context)}
+    if action == "run_now":
+        token = (params.get("token") or "").strip()
+        if not token:
+            raise ValueError("先填 OpenAPI 令牌并保存。")
+        req = urllib.request.Request(
+            BASE + "/api/toolbox/plugins/ttd-share-gate/run",
+            data=json.dumps({"params": {**params, "action": "check"},
+                             "save_settings": False}).encode(),
+            headers={"Content-Type": "application/json",
+                     "Authorization": "Bearer " + token}, method="POST")
+        with urllib.request.urlopen(req, timeout=12) as r:
+            r.read()
+        return {"message": "已提交守门检查%s，稍后点「查看记录」看结果。"
+                % ("（演练模式，只判断不移动）" if params.get("dry_run") else "")}
+    return None
+
+
+# ---------- 侧边栏设置页（与插件表单同一份 settings.json） ----------
+_PAGE_FIELDS = [('action', 'select', 'check', ['check', 'scheduled', 'status']), ('token', 'secret', '', None), ('staging_folder_id', 'text', '', None), ('target_folder_id', 'text', '', None), ('interval_minutes', 'number', 30, (1, 10080)), ('enabled', 'boolean', True, None), ('check_completeness', 'boolean', True, None), ('cleanup_enabled', 'boolean', True, None), ('cleanup_delay_minutes', 'number', 10, (0, 10080)), ('local_strm_root', 'text', '', None), ('dry_run', 'boolean', False, None), ('emby_url', 'text', '', None), ('emby_api_key', 'secret', '', None), ('emby_path_prefix', 'text', '', None), ('emby_host_prefix', 'text', '', None)]
+
+
+def _page_settings_path(context):
+    return Path((context or {}).get("data_dir") or ".").parent / "settings.json"
+
+
+def _page_load_doc(context):
+    try:
+        doc = json.loads(_page_settings_path(context).read_text(encoding="utf-8"))
+    except Exception:
+        doc = {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def _page_params(context):
+    params = dict((_page_load_doc(context).get("params") or {}))
+    for k, v in ((context or {}).get("params") or {}).items():
+        params.setdefault(k, v)
+    return params
+
+
+def _page_public(params):
+    values, saved = {}, {}
+    for name, kind, default, _extra in _PAGE_FIELDS:
+        if kind == "secret":
+            saved[name] = bool(str(params.get(name) or "").strip())
+        else:
+            v = params.get(name)
+            values[name] = default if v is None else v
+    return values, saved
+
+
+def _page_status_lines(params, context):
+    fn = globals().get("_page_status")
+    if not fn:
+        return []
+    try:
+        return fn(params, context) or []
+    except Exception:
+        return []
+
+
+def _page_get(context):
+    params = _page_params(context)
+    values, saved = _page_public(params)
+    return {"values": values, "secret_saved": saved,
+            "status": _page_status_lines(params, context)}
+
+
+def _page_save(payload, context):
+    payload = payload or {}
+    doc = _page_load_doc(context)
+    new = dict(doc.get("params") or {})
+    for k, v in ((context or {}).get("params") or {}).items():
+        new.setdefault(k, v)
+    for name, kind, default, extra in _PAGE_FIELDS:
+        if kind == "secret":
+            if payload.get("clear_" + name):
+                new[name] = ""
+            elif str(payload.get(name) or "").strip():
+                new[name] = str(payload[name]).strip()
+            continue
+        if name not in payload:
+            continue
+        v = payload[name]
+        if kind == "boolean":
+            if isinstance(v, str):
+                v = v.strip().lower() in ("true", "1", "yes", "on")
+            new[name] = bool(v)
+        elif kind == "number":
+            try:
+                v = default if v in (None, "") else int(float(v))
+            except (TypeError, ValueError):
+                raise ValueError("%s 必须是数字。" % name)
+            lo, hi = extra
+            if v < lo or v > hi:
+                raise ValueError("%s 超出范围（%d–%d）。" % (name, lo, hi))
+            new[name] = v
+        elif kind == "select":
+            if v not in extra:
+                raise ValueError("%s 取值无效。" % name)
+            new[name] = v
+        else:
+            v = str(v or "").strip()
+            if name == "checkin_time" and not re.match(
+                    r"^([01]?\d|2[0-3]):[0-5]\d$", v):
+                raise ValueError("签到时间填 HH:MM，如 00:05。")
+            new[name] = v
+    doc["params"] = new
+    doc["saved_at"] = int(time.time())
+    path = _page_settings_path(context)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp.%s" % os.getpid())
+    tmp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    values, saved = _page_public(new)
+    return {"message": "设置已保存", "values": values, "secret_saved": saved,
+            "status": _page_status_lines(new, context)}
+
+
+def handle_page_action(action, payload, context):
+    payload = payload or {}
+    if action == "get_settings":
+        return _page_get(context)
+    if action == "save_settings":
+        return _page_save(payload, context)
+    fn = globals().get("_page_extra")
+    if fn:
+        r = fn(action, payload, context)
+        if r is not None:
+            return r
+    raise ValueError("未知页面动作：%s" % action)

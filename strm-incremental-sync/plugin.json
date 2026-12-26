@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "strm-incremental-sync",
   "name": "STRM 增量同步触发",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "触发已保存的手动增量组同步 STRM。",
   "author": "β",
   "timeout": 600,
@@ -49,5 +49,19 @@
       "help": "同网盘有任务时最多等几秒，0=不等待。"
     }
   ],
-  "entry": "plugin.py"
+  "entry": "plugin.py",
+  "sidebar": {
+    "label": "增量同步",
+    "icon": "🔄",
+    "group": "影视发现",
+    "order": 14,
+    "page_js": "page.js",
+    "page_html": "page.html",
+    "page_css": "page.css",
+    "actions": [
+      "get_settings",
+      "save_settings",
+      "run_now"
+    ]
+  }
 }

@@ -5,15 +5,21 @@ import os
 import json
 import time
 import requests
+from pathlib import Path
 
 PLUGIN_MANIFEST = {
     "schema_version": 1,
     "id": "strm-incremental-sync",
     "name": "STRM 增量同步触发",
-    "version": "1.2.2",
+    "version": "1.2.3",
     "description": "触发已保存的手动增量组同步 STRM。",
     "author": "β",
     "timeout": 600,
+    "sidebar": {
+        "label": "增量同步", "icon": "🔄", "group": "影视发现", "order": 14,
+        "page_js": "page.js", "page_html": "page.html", "page_css": "page.css",
+        "actions": ["get_settings", "save_settings", "run_now"],
+    },
     "inputs": [
         {
             "name": "provider",
@@ -196,3 +202,142 @@ def run(params, context):
         out["message"] = "有 %s 个组未触发（成功 %s/%s），详见「结果」。" % (
             len(groups) - ok_count, ok_count, len(groups))
     return out
+
+
+def _page_status(params, context):
+    has = bool((params.get("token") or "").strip()
+               or (os.environ.get("TGTO_OPENAPI_TOKEN") or "").strip())
+    return ["网盘 %s · 令牌%s" % (params.get("provider") or "115",
+                                   "已配置" if has else "未配置")]
+
+
+def _page_extra(action, payload, context):
+    if action != "run_now":
+        return None
+    params = _page_params(context)
+    token = (params.get("token") or "").strip() or \
+        (os.environ.get("TGTO_OPENAPI_TOKEN") or "").strip()
+    if not token:
+        raise ValueError("先填 OpenAPI 令牌并保存。")
+    base_url = (os.environ.get("TGTO_OPENAPI_BASE_URL") or "").strip() \
+        or "http://127.0.0.1:12366"
+    _request("POST", "/api/toolbox/plugins/strm-incremental-sync/run",
+             base_url, token, {"params": params, "save_settings": False})
+    return {"message": "已提交增量同步，稍后在插件运行记录看结果。"}
+
+
+# ---------- 侧边栏设置页（与插件表单同一份 settings.json） ----------
+_PAGE_FIELDS = [('provider', 'select', '115', ['115', '123', 'guangya']), ('only', 'text', '', None), ('token', 'secret', '', None), ('wait_seconds', 'number', 300, (0, 86400))]
+
+
+def _page_settings_path(context):
+    return Path((context or {}).get("data_dir") or ".").parent / "settings.json"
+
+
+def _page_load_doc(context):
+    try:
+        doc = json.loads(_page_settings_path(context).read_text(encoding="utf-8"))
+    except Exception:
+        doc = {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def _page_params(context):
+    params = dict((_page_load_doc(context).get("params") or {}))
+    for k, v in ((context or {}).get("params") or {}).items():
+        params.setdefault(k, v)
+    return params
+
+
+def _page_public(params):
+    values, saved = {}, {}
+    for name, kind, default, _extra in _PAGE_FIELDS:
+        if kind == "secret":
+            saved[name] = bool(str(params.get(name) or "").strip())
+        else:
+            v = params.get(name)
+            values[name] = default if v is None else v
+    return values, saved
+
+
+def _page_status_lines(params, context):
+    fn = globals().get("_page_status")
+    if not fn:
+        return []
+    try:
+        return fn(params, context) or []
+    except Exception:
+        return []
+
+
+def _page_get(context):
+    params = _page_params(context)
+    values, saved = _page_public(params)
+    return {"values": values, "secret_saved": saved,
+            "status": _page_status_lines(params, context)}
+
+
+def _page_save(payload, context):
+    payload = payload or {}
+    doc = _page_load_doc(context)
+    new = dict(doc.get("params") or {})
+    for k, v in ((context or {}).get("params") or {}).items():
+        new.setdefault(k, v)
+    for name, kind, default, extra in _PAGE_FIELDS:
+        if kind == "secret":
+            if payload.get("clear_" + name):
+                new[name] = ""
+            elif str(payload.get(name) or "").strip():
+                new[name] = str(payload[name]).strip()
+            continue
+        if name not in payload:
+            continue
+        v = payload[name]
+        if kind == "boolean":
+            if isinstance(v, str):
+                v = v.strip().lower() in ("true", "1", "yes", "on")
+            new[name] = bool(v)
+        elif kind == "number":
+            try:
+                v = default if v in (None, "") else int(float(v))
+            except (TypeError, ValueError):
+                raise ValueError("%s 必须是数字。" % name)
+            lo, hi = extra
+            if v < lo or v > hi:
+                raise ValueError("%s 超出范围（%d–%d）。" % (name, lo, hi))
+            new[name] = v
+        elif kind == "select":
+            if v not in extra:
+                raise ValueError("%s 取值无效。" % name)
+            new[name] = v
+        else:
+            v = str(v or "").strip()
+            if name == "checkin_time" and not re.match(
+                    r"^([01]?\d|2[0-3]):[0-5]\d$", v):
+                raise ValueError("签到时间填 HH:MM，如 00:05。")
+            new[name] = v
+    doc["params"] = new
+    doc["saved_at"] = int(time.time())
+    path = _page_settings_path(context)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp.%s" % os.getpid())
+    tmp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    values, saved = _page_public(new)
+    return {"message": "设置已保存", "values": values, "secret_saved": saved,
+            "status": _page_status_lines(new, context)}
+
+
+def handle_page_action(action, payload, context):
+    payload = payload or {}
+    if action == "get_settings":
+        return _page_get(context)
+    if action == "save_settings":
+        return _page_save(payload, context)
+    fn = globals().get("_page_extra")
+    if fn:
+        r = fn(action, payload, context)
+        if r is not None:
+            return r
+    raise ValueError("未知页面动作：%s" % action)
