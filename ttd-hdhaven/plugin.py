@@ -1,7 +1,7 @@
 """栖影 HDHaven 站点适配插件（作者 β）。
 
 影视探索站点接入（与 Re0 并排）+ 每日自动签到（普通/赌狗可选、时间可设、机器人通知）。
-每位用户授权自己的栖影账号，积分花自己的。v0.7.0 适配 TgtoDrive v8.10.38 新协议（需本体 v8.10.38+）：磁力/ED2K resolve 返回 link_type=offline+provider+link 由本体提交离线并统一回执（复制返回 share_url+link_type=offline），删插件自调离线 API/自发回执/离线令牌依赖；资源声明 season/episode_start/episode_end/is_complete；额度满返回 error_code=quota_exceeded+retry_after 由本体排队（插件不再自排队，仅排空旧版存量队列防重复）；账号卡六宫格 level/daily_quota/checked_in/expires_at；media_sources 预设单次10/每日500。v0.6.1 额度满明确提示、账号卡今日额度用量（本地计数）、签到本地日期已签跳过。v0.4.4 恢复手动粘贴授权兜底（内网 http 用户用），基础配置 OAuth 为主路。v0.4.0 起适配 TgtoDrive 新插件协议：
+每位用户授权自己的栖影账号，积分花自己的。v0.7.2 补签兜底：没建心跳计划时，到签到时间后检索/转发/查账号顺带自动补签。v0.7.0 适配 TgtoDrive v8.10.38 新协议（需本体 v8.10.38+）：磁力/ED2K resolve 返回 link_type=offline+provider+link 由本体提交离线并统一回执（复制返回 share_url+link_type=offline），删插件自调离线 API/自发回执/离线令牌依赖；资源声明 season/episode_start/episode_end/is_complete；额度满返回 error_code=quota_exceeded+retry_after 由本体排队（插件不再自排队，仅排空旧版存量队列防重复）；账号卡六宫格 level/daily_quota/checked_in/expires_at；media_sources 预设单次10/每日500。v0.6.1 额度满明确提示、账号卡今日额度用量（本地计数）、签到本地日期已签跳过。v0.4.4 恢复手动粘贴授权兜底（内网 http 用户用），基础配置 OAuth 为主路。v0.4.0 起适配 TgtoDrive 新插件协议：
 基础配置 OAuth 自动授权；检索只读查价、绝不扣分，
 付费资源显示积分，用户点转存/复制并确认后才按需解锁扣分；机器人/频道转发
 栖影资源链接可识别查价，由本体按单次/每日限额决定是否解锁转存。
@@ -624,6 +624,7 @@ def get_oauth_status(context):
     token = _token(_ctx_params(None, context), context)
     if not token:
         return {"authorized": False}
+    _maybe_checkin(None, context)
     try:
         return _account_status(token, context)
     except HavenError as e:
@@ -769,7 +770,7 @@ def _remember_checkin_today(context):
         pass
 
 
-def _checkin(params, context, scheduled=False):
+def _checkin(params, context, scheduled=False, quick=False):
     params = params or {}
     if scheduled and not params.get("auto_checkin", True):
         return "自动签到已关闭，跳过。"
@@ -791,21 +792,23 @@ def _checkin(params, context, scheduled=False):
     mode = "gamble" if params.get("checkin_mode") == "gamble" else "normal"
     token = _require_token(params, context)
     path = "/checkin/gamble" if mode == "gamble" else "/checkin"
-    data = _api("POST", path, token, body={}, timeout=15)
+    data = _api("POST", path, token, body={}, timeout=8 if quick else 15)
     already = bool(data.get("already_checked_in"))
     earned = data.get("earned")
     streak = data.get("checkin_streak")
     points = data.get("points")
-    # 签到成功（含服务端报今日已签）写本地日期，下次先读本地跳过
-    _save_json(state_path, {"last_checkin_date": today, "last_date": today,
-                            "points": points,
-                            "streak": streak, "mode": mode,
-                            "at": int(time.time())})
+    # 签到成功（含服务端报今日已签）写本地日期，下次先读本地跳过；
+    # 合并旧记录，保留补签兜底的尝试时间等字段
+    merged = dict(state)
+    merged.update({"last_checkin_date": today, "last_date": today,
+                   "points": points, "streak": streak, "mode": mode,
+                   "at": int(time.time())})
+    _save_json(state_path, merged)
     if already:
         return "栖影今日已签到，积分余额 %s。" % points
     me = {}
     try:
-        me = _api("GET", "/me", token, timeout=10) or {}
+        me = _api("GET", "/me", token, timeout=5 if quick else 10) or {}
     except Exception:
         pass
     label = "赌狗签到" if mode == "gamble" else "签到"
@@ -817,6 +820,46 @@ def _checkin(params, context, scheduled=False):
     msg += "。"
     msg += _send_notify(params, _notify_text(me, mode, data))
     return msg
+
+
+def _maybe_checkin(params, context):
+    """补签兜底：协议不许插件自带 cron/常驻心跳、也不能自动建定时计划，
+    没建心跳计划时，到签到时间后检索/转发/查账号顺带自动补签；
+    当天完全没用插件则不签，要准点签仍建心跳计划。
+    失败静默不挡主流程，30 分钟内不重试，并发入口靠本地记录抢占只签一次。"""
+    try:
+        params = _ctx_params(params, context)
+        if not params.get("auto_checkin", True):
+            return
+        now = datetime.now(CST)
+        if (now.hour, now.minute) < _checkin_time(params):
+            return
+        if not _token(params, context):
+            return
+        today = now.strftime("%Y-%m-%d")
+        claimed = []
+
+        def _claim(state):
+            if not isinstance(state, dict):
+                state = {}
+            if state.get("last_checkin_date") == today \
+                    or state.get("last_date") == today:
+                return state
+            try:
+                last_attempt = float(state.get("last_attempt_at") or 0)
+            except (TypeError, ValueError):
+                last_attempt = 0
+            if time.time() - last_attempt < 1800:
+                return state
+            state["last_attempt_at"] = int(time.time())
+            claimed.append(True)
+            return state
+
+        _update_json(_data_dir(context) / "checkin.json", {}, _claim)
+        if claimed:
+            _checkin(params, context, scheduled=True, quick=True)
+    except Exception:
+        pass
 
 
 def _notify_test(params, context):
@@ -1152,6 +1195,7 @@ def search_resources(query, params, context):
         qs["season"] = int(query["season"])
     if query.get("episode"):
         qs["episode"] = int(query["episode"])
+    _maybe_checkin(params, context)
     # 不带 pan 拉全部原始行缓存，本地按网盘/开关过滤
     try:
         _retry_pending(params, context)
@@ -1600,6 +1644,7 @@ def handle_message(message, context):
     if not token:
         return {"claimed": True,
                 "summary": "栖影未授权，未解锁未扣分。"}
+    _maybe_checkin(params, context)
     if slug:
         try:
             detail = _detail_cached(slug, token, context)
