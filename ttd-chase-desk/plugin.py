@@ -10,6 +10,8 @@ v1.6.0 起联动栖影 HDHaven：追更定时按订阅 TMDB 查栖影资源，
 应用凭证由分发包内置（栖影应用审核要求）；GitHub 源码为占位符，
 源码包栖影联动自动停用、追更本体功能不受影响。
 """
+import contextlib
+import fcntl
 import hashlib
 import os
 import re
@@ -28,6 +30,26 @@ BEGIN = b"<!-- ttd-chase-desk:start -->"
 END = b"<!-- ttd-chase-desk:end -->"
 SIGN = b"/* ttd-chase-desk v1 */"
 BLOCK = re.compile(re.escape(BEGIN) + rb'.*?' + re.escape(END) + rb'\r?\n?', re.S)
+
+
+_CN_NUM = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
+           "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+
+
+def _cn_int(s):
+    s = str(s or "").strip()
+    if s.isdigit():
+        return int(s)
+    if s in _CN_NUM:
+        return _CN_NUM[s]
+    m = re.fullmatch(r"([一二两三四五六七八九])?十([一二三四五六七八九])?", s)
+    if m:
+        return (_CN_NUM[m.group(1)] if m.group(1) else 1) * 10 + (
+            _CN_NUM[m.group(2)] if m.group(2) else 0)
+    m = re.fullmatch(r"([一二两三四五六七八九])百([一二两三四五六七八九十]*)", s)
+    if m:
+        return _CN_NUM[m.group(1)] * 100 + (_cn_int(m.group(2)) if m.group(2) else 0)
+    return None
 
 
 def atomic(path, body, mode=0o644):
@@ -49,6 +71,45 @@ def atomic(path, body, mode=0o644):
         if tmp and tmp.exists():
             tmp.unlink()
 
+
+
+@contextlib.contextmanager
+def _file_lock(path):
+    """账本/状态/历史并发写串行化，防读-改-写丢更新。"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path) + '.lock', os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def _save_json_locked(path, obj):
+    import json
+    with _file_lock(path):
+        atomic(Path(path), json.dumps(obj, ensure_ascii=False).encode(), 0o600)
+
+
+def _today_cst():
+    from datetime import datetime, timedelta, timezone
+    return datetime.now(timezone(timedelta(hours=8))).strftime('%Y-%m-%d')
+
+
+def _sibling_quota_exceeded(context):
+    """读栖影插件 quota.json 熔断标记：今天额度满就整轮跳过联动。"""
+    import json
+    data_dir = Path((context or {}).get('data_dir') or '.')
+    for cand in (data_dir.parent.parent / 'ttd-hdhaven' / 'data' / 'quota.json',
+                 data_dir.parent / 'ttd-hdhaven' / 'data' / 'quota.json'):
+        try:
+            if json.loads(cand.read_text(encoding='utf-8')).get('date') == _today_cst():
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def install_detail(app, package, data, remove):
@@ -202,9 +263,10 @@ def chase_fix(params, context=None):
                     r'更新至\s*(\d{1,3})\s*集', r'更\s*(\d{1,3})\s*集', r'1\s*[-—~]\s*(\d{1,3})\s*集',
                     r'第\s*(\d{1,3})\s*[-—~、]\s*(\d{1,3})\s*集',
                     r'(\d{1,3})\s*[-—~]\s*(\d{1,3})\s*集',
-                    r'[Ee](\d{1,3})\b', r'第\s*(\d{1,3})\s*集']:
+                    r'[Ee][Pp]\s*0*(\d{1,3})\b', r'[Ee]0*(\d{1,3})\b', r'第\s*([0-9一二两三四五六七八九十百]+)\s*集']:
             for m in re.finditer(pat, text or ''):
-                vals += [int(x) for x in m.groups() if x]
+                vals += [int(x) if str(x).isdigit() else _cn_int(x) for x in m.groups() if x]
+            vals = [v for v in vals if v]
         if re.search(r'[Ss]\d{1,2}\s*全|全集|完结', text or ''):
             return 999
         return max(vals) if vals else 0
@@ -212,7 +274,7 @@ def chase_fix(params, context=None):
         req('/api/media/subscriptions/run-due','POST',{})
     except Exception:
         pass
-    cands = req('/api/media/subscriptions/candidates?limit=500')['data']
+    cands = req('/api/media/subscriptions/candidates?limit=200')['data']
     subs = {s['id']: s for s in req('/api/media/subscriptions')['data']}
     disk_label = {'115': '115 网盘', 'guangya': '光鸭云盘', '123': '123 云盘'}
     def rules_of(sub):
@@ -356,8 +418,10 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                   ep, req, ledger, ledger_path):
     """栖影联动：按订阅 TMDB 查栖影，只追新集，积分三级上限内解锁转存。
 
-    积分上限 = min(全局设置, 订阅 preferences.max_points, 规则 max_points)，
-    全局默认 10（改 0 只转免费/已解锁）；无演练模式，真实运行，靠积分上限控制扣分。
+    额度优化：按订阅 interval_minutes 到期才查（心跳 5 分钟只扫到期），
+    一部剧一次查询本地分网盘，结果缓存 30 分钟；读栖影插件额度熔断，
+    每日联动子预算（默认 100 次计额度调用）本地计数，满了停联动保频道。
+    积分上限 = min(全局, 订阅, 网盘规则)，全局默认 10。
     """
     import json, time, urllib.parse, urllib.request
     if params.get('hdhaven_enabled', True) is False:
@@ -365,13 +429,46 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
     if HDHAVEN_APP_KEY.startswith('__'):
         return ['栖影联动跳过：此包未内置应用凭证（GitHub 源码包），'
                 '请用群内完整包；追更本体功能不受影响']
+    if _sibling_quota_exceeded(context):
+        return ['栖影联动跳过：今日调用额度已用完（零点重置），未打接口']
     token = _hdhaven_token(params, context)
     if not token:
         return ['栖影联动跳过：未找到栖影授权，请先安装栖影插件完成授权，'
                 '或在本插件设置填栖影 Token']
     global_cap = _global_cap(params)
+    try:
+        budget = int(params.get('hdhaven_daily_budget') or 100)
+    except (TypeError, ValueError):
+        budget = 100
+    if budget <= 0:
+        budget = 100
+    data_dir = Path((context or {}).get('data_dir') or '.')
+    state_path = data_dir / 'hdhaven_state.json'
+    try:
+        state = json.loads(state_path.read_text(encoding='utf-8'))
+    except Exception:
+        state = {}
+    if not isinstance(state, dict):
+        state = {}
+    if state.get('quota_date') != _today_cst():
+        state['quota_date'] = _today_cst()
+        state['quota_used'] = 0
+    state.setdefault('last_check', {})
+    state.setdefault('cache', {})
+    now = int(time.time())
 
-    def haven(path, method='GET', body=None):
+    def save_state():
+        try:
+            _save_json_locked(state_path, state)
+        except Exception:
+            pass
+
+    def haven(path, method='GET', body=None, counted=True):
+        if counted:
+            if state.get('quota_used', 0) >= budget:
+                raise RuntimeError('联动子预算已用完（%d/%d）'
+                                   % (state['quota_used'], budget))
+            state['quota_used'] = state.get('quota_used', 0) + 1
         r = urllib.request.Request(
             HDHAVEN_API + path, method=method,
             data=json.dumps(body).encode() if body is not None else None,
@@ -381,19 +478,40 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
                                    'AppleWebKit/537.36 (KHTML, like Gecko) '
                                    'Chrome/131.0 Safari/537.36'})
-        with urllib.request.urlopen(r, timeout=20) as resp:
-            payload = json.loads(resp.read().decode('utf-8', 'replace'))
+        try:
+            with urllib.request.urlopen(r, timeout=20) as resp:
+                payload = json.loads(resp.read().decode('utf-8', 'replace'))
+        except Exception as exc:
+            if 'DAILY_QUOTA' in str(exc):
+                state['quota_used'] = budget
+            raise
         return payload.get('data', payload)
 
+    # 无到期订阅整轮零接口（含 /me）
+    _due = False
+    for _sid, _sub in subs.items():
+        if not _sub.get('enabled') or not (_sub.get('tmdb_id') or _sub.get('external_id')):
+            continue
+        try:
+            _iv = max(30, min(int(_sub.get('interval_minutes') or 360), 10080))
+        except (TypeError, ValueError):
+            _iv = 360
+        if now - int(state['last_check'].get(str(_sid)) or 0) >= _iv * 60:
+            _due = True
+            break
+    if not _due:
+        return ['栖影联动无到期订阅跳过（子预算 %d/%d）'
+                % (state.get('quota_used', 0), budget)]
     lines = []
     balance = None
     try:
-        me = haven('/me')
+        me = haven('/me', counted=False)
         balance = me.get('points')
     except Exception as exc:
         return ['栖影联动跳过：查账号失败（%s），未解锁未扣分' % exc]
-    pan_query = {'115': '115', 'guangya': '光鸭'}
+    pan_of = {'115': '115', 'guangya': '光鸭'}
     unlocked_this_round = 0
+    skipped_not_due = 0
     for sid in sorted(subs):
         sub = subs[sid]
         if not sub.get('enabled'):
@@ -402,13 +520,43 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         if not tmdb:
             lines.append('栖影·%s 跳过：订阅无 TMDB ID' % sub.get('title'))
             continue
-        for rule in rules_of(sub):
+        rules = [r for r in rules_of(sub) if r['target_provider'] in pan_of]
+        if not rules:
+            continue
+        try:
+            interval = int(sub.get('interval_minutes') or 360)
+        except (TypeError, ValueError):
+            interval = 360
+        interval = max(30, min(interval, 10080))
+        last = int(state['last_check'].get(str(sid)) or 0)
+        if now - last < interval * 60:
+            skipped_not_due += 1
+            continue
+        # 一部剧一次查询（不带 pan），本地分网盘；30 分钟缓存
+        cache_key = '%s:%s' % (tmdb, sub.get('media_type') or 'tv')
+        hit = state['cache'].get(cache_key) or {}
+        if hit.get('rows') is not None and now - int(hit.get('at') or 0) < 1800:
+            rows = hit['rows']
+        else:
+            qs = urllib.parse.urlencode(
+                {'tmdb_id': tmdb, 'type': sub.get('media_type') or 'tv',
+                 'page': 1, 'page_size': 30, 'sort': 'newest'})
+            try:
+                data = haven('/resources?' + qs)
+            except Exception as exc:
+                lines.append('栖影·%s 查询失败：%s' % (sub.get('title'), exc))
+                save_state()
+                continue
+            rows = data if isinstance(data, list) else (data.get('items') or [])
+            state['cache'][cache_key] = {'at': now, 'rows': rows}
+            if len(state['cache']) > 30:
+                for k in sorted(state['cache'],
+                                key=lambda k: state['cache'][k].get('at', 0))[:-30]:
+                    state['cache'].pop(k, None)
+        state['last_check'][str(sid)] = now
+        for rule in rules:
             target = rule['target_provider']
             label = disk_label.get(target, target)
-            if target not in pan_query:
-                lines.append('栖影·%s→%s 跳过：栖影无此网盘资源'
-                             % (sub.get('title'), label))
-                continue
             pref = {**(sub.get('preferences') or {}),
                     **(rule.get('preferences') or {})}
             caps = [global_cap]
@@ -416,19 +564,11 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 if v is not None:
                     caps.append(int(v))
             cap = min(caps)
-            qs = urllib.parse.urlencode(
-                {'tmdb_id': tmdb, 'type': sub.get('media_type') or 'tv',
-                 'page': 1, 'page_size': 30, 'sort': 'newest',
-                 'pan': pan_query[target]})
-            try:
-                data = haven('/resources?' + qs)
-            except Exception as exc:
-                lines.append('栖影·%s→%s 查询失败：%s' % (sub.get('title'), label, exc))
-                continue
-            rows = data if isinstance(data, list) else (data.get('items') or [])
             have_ep = have.get((sid, target), 0)
             cands = []
             for row in rows:
+                if (row.get('pan_type') or '').strip() != pan_of[target]:
+                    continue
                 if row.get('validate_status') == 'invalid':
                     continue
                 text = ' '.join(str(row.get(k) or '') for k in
@@ -444,28 +584,23 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 if kws and not all(k.lower() in text.lower() for k in kws):
                     continue
                 cands.append((e, 0 if owned else pts, row))
-            # 集数最新优先，同集数已解锁/低分优先
             cands.sort(key=lambda x: (-x[0], x[1]))
             new = [c for c in cands if c[0] > have_ep]
-            state = ''
             if not new:
                 top = cands[0][0] if cands else 0
-                lines.append('栖影·%s→%s 无新集：栖影最新第%s集，已有第%s集%s'
-                             % (sub.get('title'), label, top, have_ep,
-                                '（%s）' % state if state else ''))
+                lines.append('栖影·%s→%s 无新集：栖影最新第%s集，已有第%s集'
+                             % (sub.get('title'), label, top, have_ep))
                 continue
             e, cost, row = new[0]
             pts = int(row.get('unlock_points') or 0)
             owned = bool(row.get('is_unlocked'))
             desc = ('栖影·%s→%s 第%s集（%s）%s %s分 分享者%s 已有第%s集 上限%s分'
                     % (sub.get('title'), label, e,
-                       row.get('episode_range') or '', 
+                       row.get('episode_range') or '',
                        ' '.join(row.get('video_resolution') or []),
                        0 if owned else pts,
                        ((row.get('user') or {}).get('nickname') or ''),
                        have_ep, cap))
-            if state:
-                desc += '（%s）' % state
             if not owned and pts > cap:
                 lines.append(desc + ' 跳过：积分超上限，未解锁')
                 continue
@@ -480,7 +615,6 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             try:
                 if ent and ent.get('share_url') and not ent.get('transferred'):
                     url, code = ent['share_url'], ent.get('access_code') or ''
-                    got = {'already_owned': True}
                 else:
                     got = haven('/resources/%s/unlock'
                                 % urllib.parse.quote(slug, safe=''),
@@ -493,23 +627,19 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                     continue
                 if code and 'password=' not in url:
                     url += ('&' if '?' in url else '?') + 'password=' + code
-                # 先记账本再转存：转存失败下轮只重试转存，不重复解锁
+                # 先记账本再转存（原子写+锁）：失败下轮只重试转存不重复解锁
                 ledger[slug] = {'subscription_id': sid, 'target': target,
                                 'episode': e, 'points': 0 if owned else pts,
                                 'share_url': url, 'access_code': code,
                                 'transferred': False, 'at': int(time.time())}
                 ledger_path.parent.mkdir(parents=True, exist_ok=True)
-                ledger_path.write_text(json.dumps(ledger, ensure_ascii=False),
-                                       encoding='utf-8')
-                os.chmod(ledger_path, 0o600)
+                _save_json_locked(ledger_path, ledger)
                 r = req('/api/media/resources/transfer', 'POST',
                         {'source': 'plugin:ttd-hdhaven:hdhaven',
                          'provider': target, 'target_provider': target,
                          'share_url': url})
                 ledger[slug]['transferred'] = True
-                ledger_path.write_text(json.dumps(ledger, ensure_ascii=False),
-                                       encoding='utf-8')
-                os.chmod(ledger_path, 0o600)
+                _save_json_locked(ledger_path, ledger)
                 unlocked_this_round += 1
                 if balance is not None and not owned:
                     balance -= pts
@@ -517,6 +647,17 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 lines.append(desc + ' 已解锁转存：%s' % r.get('message', '已转存'))
             except Exception as exc:
                 lines.append(desc + ' 解锁/转存失败：%s' % exc)
+    save_state()
+    if skipped_not_due:
+        lines.append('栖影联动 %d 部未到检查间隔跳过' % skipped_not_due)
+    used = state.get('quota_used', 0)
+    if used >= budget:
+        lines.append('栖影联动子预算已用完（%d/%d），今日停联动保频道额度'
+                     % (used, budget))
+    elif used >= budget * 0.8:
+        lines.append('栖影联动子预算已用 %d/%d（超80%%）' % (used, budget))
+    else:
+        lines.append('栖影联动子预算 %d/%d' % (used, budget))
     if balance is not None:
         lines.append('栖影积分余额%s' % balance)
     return lines
@@ -549,9 +690,10 @@ def _ep_of(text):
                 r'1\s*[-—~]\s*(\d{1,3})\s*集',
                 r'第\s*(\d{1,3})\s*[-—~、]\s*(\d{1,3})\s*集',
                 r'(\d{1,3})\s*[-—~]\s*(\d{1,3})\s*集',
-                r'[Ee](\d{1,3})\b', r'第\s*(\d{1,3})\s*集']:
+                r'[Ee][Pp]\s*0*(\d{1,3})\b', r'[Ee]0*(\d{1,3})\b', r'第\s*([0-9一二两三四五六七八九十百]+)\s*集']:
         for m in re.finditer(pat, text or ''):
-            vals += [int(x) for x in m.groups() if x]
+            vals += [int(x) if str(x).isdigit() else _cn_int(x) for x in m.groups() if x]
+            vals = [v for v in vals if v]
     if re.search(r'[Ss]\d{1,2}\s*全|全集|完结', text or ''):
         return 999
     return max(vals) if vals else 0
@@ -583,8 +725,7 @@ def _record_history(context, message):
             rows = []
         rows.insert(0, {'at': int(time.time()), 'drill': False,
                         'message': str(message)[:2000]})
-        path.write_text(json.dumps(rows[:50], ensure_ascii=False),
-                        encoding='utf-8')
+        _save_json_locked(path, rows[:50])
     except Exception:
         pass
 
@@ -634,13 +775,6 @@ def _sub_poster(params, s, cache, cache_path):
                               or detail.get('poster_path'))
         if poster:
             cache[key] = poster
-            try:
-                cache_path.parent.mkdir(parents=True, exist_ok=True)
-                cache_path.write_text(
-                    json.dumps(cache, ensure_ascii=False),
-                    encoding='utf-8')
-            except Exception:
-                pass
             return poster
     return ''
 
@@ -653,7 +787,7 @@ def _list_subs(params, context):
     def _cands():
         try:
             return _page_req(
-                params, '/api/media/subscriptions/candidates?limit=500'
+                params, '/api/media/subscriptions/candidates?limit=200'
             ).get('data') or []
         except Exception:
             return []
@@ -700,6 +834,10 @@ def _list_subs(params, context):
             return s['id'], ''
     with _TPE(max_workers=4) as ex:
         posters = dict(ex.map(_poster_of, subs))
+    try:
+        _save_json_locked(cache_path, poster_cache)
+    except Exception:
+        pass
     out = []
     for s in subs:
         rules = [r for r in (s.get('rules') or [])

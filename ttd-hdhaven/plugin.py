@@ -8,6 +8,8 @@
 应用凭证由分发包内置（栖影应用审核要求），用户 Token 只存本机。
 """
 import base64
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -127,6 +129,29 @@ def _save_json(path, obj, mode=0o600):
     os.replace(tmp, path)
 
 
+@contextlib.contextmanager
+def _file_lock(path):
+    """同机多入口（频道/转发/探索/心跳）并发写同一 JSON 时串行化，
+    防读-改-写丢更新。锁文件与目标同目录。"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path) + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def _update_json(path, default, fn):
+    """锁内读-改-写：fn(旧值) 返回新值，返回新值。"""
+    with _file_lock(path):
+        new = fn(_load_json(path, default))
+        _save_json(path, new)
+        return new
+
+
 def _token(params, context):
     t = ((params or {}).get("user_token") or "").strip()
     if t:
@@ -191,23 +216,32 @@ def _mark_quota(context):
 def _queue_pending(context, message, title=""):
     """额度用完时把频道/转发消息排队，零点后重试。按链接/正文去重。"""
     path = _data_dir(context) / "pending_queue.json"
-    queue = _load_json(path, [])
-    if not isinstance(queue, list):
-        queue = []
     text = str((message or {}).get("text") or "")[:4096]
     links = [str(x) for x in ((message or {}).get("links") or [])][:10]
     key = hashlib.sha256(
         ("|".join(links) + "\n" + text).encode()).hexdigest()[:24]
-    if any(q.get("key") == key for q in queue):
-        return False
-    queue.append({"key": key, "title": title, "text": text, "links": links,
-                  "provider": (message or {}).get("provider") or "",
-                  "queued_date": _today(), "at": int(time.time())})
+    added = []
+
+    def _add(queue):
+        if not isinstance(queue, list):
+            queue = []
+        # 过期清理：排队超 3 天的旧消息不再重试，防零点后批量扣分超预期
+        cutoff = int(time.time()) - 3 * 86400
+        queue = [q for q in queue if int(q.get("at") or 0) >= cutoff]
+        if any(q.get("key") == key for q in queue):
+            return queue
+        queue.append({"key": key, "title": title, "text": text,
+                      "links": links,
+                      "provider": (message or {}).get("provider") or "",
+                      "queued_date": _today(), "at": int(time.time())})
+        added.append(True)
+        return queue[-100:]
+
     try:
-        _save_json(path, queue[-100:])
+        _update_json(path, [], _add)
     except OSError:
         pass
-    return True
+    return bool(added)
 
 
 def _dedup_notice(context, key):
@@ -216,17 +250,22 @@ def _dedup_notice(context, key):
     首次返回 True（照常回执），重复返回 False（回空 summary，本体不重复通知）。
     """
     path = _data_dir(context) / "notice_dedup.json"
-    state = _load_json(path, {})
-    if state.get("date") != _today():
-        state = {"date": _today(), "keys": []}
-    if key in state["keys"]:
-        return False
-    state["keys"] = (state["keys"] + [key])[-512:]
+    first = []
+
+    def _mark(state):
+        if not isinstance(state, dict) or state.get("date") != _today():
+            state = {"date": _today(), "keys": []}
+        if key in state["keys"]:
+            return state
+        state["keys"] = (state["keys"] + [key])[-512:]
+        first.append(True)
+        return state
+
     try:
-        _save_json(path, state)
+        _update_json(path, {}, _mark)
     except OSError:
-        pass
-    return True
+        return True
+    return bool(first)
 
 
 def _retry_pending(params, context):
@@ -241,12 +280,23 @@ def _retry_pending(params, context):
         return ""
     if _quota_exceeded_today(context):
         return ""
+    # 防重入：投递会触发 handle_message，10 分钟内只跑一轮重试
+    guard = _data_dir(context) / "retry_state.json"
+    if time.time() - int(_load_json(guard, {}).get("at") or 0) < 600:
+        return ""
     ttd = ((params or {}).get("ttd_token") or "").strip()
     if not ttd:
         return "栖影排队消息 %d 条待重试，但未填 TTD OpenAPI 令牌。" % len(queue)
+    try:
+        _save_json(guard, {"at": int(time.time())})
+    except OSError:
+        pass
+    cutoff = int(time.time()) - 3 * 86400
+    expired = [q for q in queue if int(q.get("at") or 0) < cutoff]
+    queue = [q for q in queue if int(q.get("at") or 0) >= cutoff]
     done, remain = 0, []
     for q in queue:
-        if q.get("queued_date", "") >= _today():
+        if q.get("queued_date", "") >= _today() or done >= 20:
             remain.append(q)
             continue
         text = q.get("text") or ""
@@ -268,12 +318,20 @@ def _retry_pending(params, context):
         except Exception:
             remain.append(q)
     try:
-        _save_json(path, remain)
+        with _file_lock(path):
+            # 投递期间新排队的消息保留，不被本轮覆盖
+            cur = _load_json(path, [])
+            known = {q.get("key") for q in queue} | {
+                q.get("key") for q in expired}
+            extra = [q for q in cur if isinstance(q, dict)
+                     and q.get("key") not in known]
+            _save_json(path, remain + extra)
     except OSError:
         pass
-    if done:
-        return "栖影额度恢复，排队消息已重试 %d 条%s。" % (
-            done, ("，仍有 %d 条待重试" % len(remain)) if remain else "")
+    if done or expired:
+        return "栖影额度恢复，排队消息已重试 %d 条%s%s。" % (
+            done, ("，仍有 %d 条待重试" % len(remain)) if remain else "",
+            ("，过期清理 %d 条" % len(expired)) if expired else "")
     return ""
 
 
@@ -609,6 +667,107 @@ def _notify_test(params, context):
 
 # ---------- 影视探索检索 ----------
 
+_CN_NUM = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
+           "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+
+
+def _cn_int(s):
+    s = str(s or "").strip()
+    if s.isdigit():
+        return int(s)
+    if s in _CN_NUM:
+        return _CN_NUM[s]
+    m = re.fullmatch(r"([一二两三四五六七八九])?十([一二三四五六七八九])?", s)
+    if m:
+        return (_CN_NUM[m.group(1)] if m.group(1) else 1) * 10 + (
+            _CN_NUM[m.group(2)] if m.group(2) else 0)
+    m = re.fullmatch(r"([一二两三四五六七八九])百([一二两三四五六七八九十]*)", s)
+    if m:
+        return _CN_NUM[m.group(1)] * 100 + (_cn_int(m.group(2)) if m.group(2) else 0)
+    return None
+
+
+def _episode_norm(r):
+    """栖影集数写法五花八门（第X集/E01/01-02/更新至12/12集全…），
+    本体只认 S01E01 类标准写法。归一化出 (季, 起集, 止集, 标准串)，
+    写进条目标题/备注/结构化 episode，追更判新集不漏。
+    识别不了返回 None，不编造。"""
+    texts = [str(r.get(k) or "") for k in
+             ("episode_range", "title", "remark", "media_title")]
+    season = None
+    for key in ("season", "season_number"):
+        try:
+            if r.get(key):
+                season = int(r[key])
+                break
+        except (TypeError, ValueError):
+            pass
+    if season is None:
+        for t in texts:
+            m = re.search(r"[Ss](?:eason)?\s*0*(\d{1,2})(?=[Ee]|\b|[\s·\-])", t) or \
+                re.search(r"第\s*([0-9一二两三四五六七八九十]+)\s*季", t)
+            if m:
+                season = _cn_int(m.group(1))
+                if season:
+                    break
+    start = end = None
+    # episode_range 本身是纯数字/范围（如 "01-02"、"12"）最可信，先认
+    _t = texts[0].strip()
+    _m = re.fullmatch(r"0*(\d{1,3})\s*[-—~]\s*0*(\d{1,3})", _t) or \
+        re.fullmatch(r"0*(\d{1,3})", _t)
+    if _m:
+        _vals = [int(g) for g in _m.groups() if g]
+        if _vals and max(_vals) <= 2000 and _vals[-1] >= _vals[0]:
+            start, end = _vals[0], _vals[-1]
+    # 按可信度逐档匹配，先命中先用；episode_range 在 texts 首位优先
+    pats = [
+        r"[Ss]0*\d{1,2}\s*[Ee]0*(\d{1,3})\s*[-—~至]\s*[Ee]?0*(\d{1,3})",
+        r"第\s*0*(\d{1,3})\s*[-—~至、]\s*0*(\d{1,3})\s*集",
+        r"[Ee][Pp]?\s*0*(\d{1,3})\s*[-—~至]\s*[Ee]?[Pp]?\s*0*(\d{1,3})",
+        r"(?<![\d.])0*(\d{1,3})\s*[-—~]\s*0*(\d{1,3})\s*集",
+        r"[Ss]0*\d{1,2}\s*[Ee]0*(\d{1,3})\b",
+        r"第\s*([0-9一二两三四五六七八九十百]+)\s*集",
+        r"[Ee][Pp]\s*0*(\d{1,3})\b",
+        r"(?<![A-Za-z0-9])[Ee]0*(\d{1,3})\b",
+        r"更新至\s*0*(\d{1,3})\s*集?",
+        r"更\s*0*(\d{1,3})\s*集",
+        r"0*(\d{1,3})\s*集全",
+        r"全\s*0*(\d{1,3})\s*集",
+        r"1\s*[-—~]\s*0*(\d{1,3})(?!\d)",
+    ]
+    for pat in (pats if not end else []):
+        for t in texts:
+            m = re.search(pat, t)
+            if not m:
+                continue
+            vals = [_cn_int(g) for g in m.groups()]
+            vals = [v for v in vals if v]
+            if not vals or max(vals) > 2000:
+                continue
+            if len(vals) == 2 and vals[1] < vals[0]:
+                continue
+            start, end = vals[0], vals[-1]
+            break
+        if end:
+            break
+    if not end:
+        # 纯数字范围只认 episode_range 字段本身（如 "01-02"、"12"）
+        t = texts[0].strip()
+        m = re.fullmatch(r"0*(\d{1,3})\s*[-—~]\s*0*(\d{1,3})", t) or \
+            re.fullmatch(r"0*(\d{1,3})", t)
+        if m:
+            vals = [int(g) for g in m.groups() if g]
+            if vals and max(vals) <= 2000:
+                start, end = vals[0], vals[-1]
+    if not end:
+        return None
+    season = season or 1
+    std = "S%02dE%02d" % (season, start)
+    if end != start:
+        std += "-E%02d" % end
+    return season, start, end, std
+
+
 def _title_of(r):
     parts = []
     base = (r.get("title") or "").strip()
@@ -620,6 +779,9 @@ def _title_of(r):
     ep = (r.get("episode_range") or "").strip()
     if ep and ep not in " ".join(parts):
         parts.append(ep)
+    norm = _episode_norm(r)
+    if norm and norm[3] not in " ".join(parts):
+        parts.append(norm[3])
     for key in ("video_resolution", "source", "version_tags"):
         for v in (r.get(key) or []):
             if v and v not in " ".join(parts):
@@ -662,6 +824,9 @@ def _quote_item(r, params=None, target_override=None):
         remark_bits.append(str(r["share_size"]))
     if r.get("episode_range"):
         remark_bits.append(str(r["episode_range"]))
+    norm = _episode_norm(r)
+    if norm:
+        remark_bits.append(norm[3])
     item = {"title": _title_of(r), "link_type": "resolve", "slug": slug,
             "provider": provider,
             "unlock_points": 0 if owned else points,
@@ -679,13 +844,76 @@ def _quote_item(r, params=None, target_override=None):
         item["subtitle_languages"] = r["subtitle_language"]
     if r.get("subtitle_type"):
         item["subtitle_types"] = r["subtitle_type"]
+    if norm:
+        item["episode"] = {"season": norm[0], "episode_num": norm[1],
+                           "end_episode_num": norm[2]}
+        item["episode_range"] = norm[3]
     return item
+
+
+def _raw_rows(qs, token, context):
+    """原始检索行缓存：按 TMDB/片名+类型+季集缓存 30 分钟，
+    网盘筛选/开关在本地过滤，换筛选不重复打计额度接口。
+    报错用 1 小时内缓存兜底；额度满只走缓存。"""
+    cache_key = json.dumps(qs, sort_keys=True, ensure_ascii=False)
+    cache_path = _data_dir(context) / "search_cache.json"
+    cache = _load_json(cache_path, {})
+    hit = cache.get(cache_key) or {}
+    rows = hit.get("rows")
+    if rows is None and hit.get("items") is not None:
+        rows = None  # 旧版 items 缓存不可复用为原始行
+    if rows is not None and time.time() - hit.get("at", 0) < 1800:
+        return rows
+    if _quota_exceeded_today(context):
+        if rows is not None:
+            return rows
+        raise HavenError("DAILY_QUOTA_EXCEEDED",
+                         "栖影今日调用额度已用完，北京时间零点重置；"
+                         "检索暂停，未扣分。")
+    data, last_err = None, None
+    for attempt, tmo in enumerate((8, 6)):
+        try:
+            data = _api("GET", "/resources?" + urllib.parse.urlencode(qs),
+                        token, timeout=tmo)
+            last_err = None
+            break
+        except HavenError as e:
+            last_err = e
+            code = str(e.code or "")
+            transient = (code == "NETWORK" or "429" in code
+                         or code.startswith("HTTP_5"))
+            if not transient or attempt:
+                break
+            time.sleep(0.6)
+    if last_err is not None:
+        if _is_quota_err(last_err):
+            _mark_quota(context)
+        if rows is not None and time.time() - hit.get("at", 0) < 3600:
+            return rows
+        raise last_err
+    rows = data if isinstance(data, list) else (data.get("items") or [])
+
+    def _put(cache):
+        if not isinstance(cache, dict):
+            cache = {}
+        cache[cache_key] = {"at": time.time(), "rows": rows}
+        if len(cache) > 30:
+            for k in sorted(cache, key=lambda k: cache[k].get("at", 0))[:-30]:
+                cache.pop(k, None)
+        return cache
+
+    try:
+        _update_json(cache_path, {}, _put)
+    except OSError:
+        pass
+    return rows
 
 
 def search_resources(query, params, context):
     """只读检索：返回 resolve 条目带积分报价，绝不调用解锁、绝不扣分。
 
     用户在影视探索点转存/复制并确认积分后，本体才调 resolve_resource。
+    原始行按 TMDB 缓存 30 分钟本地过滤，换网盘筛选不重复打接口。
     """
     params = _ctx_params(params, context)
     token = _require_token(params, context)
@@ -695,8 +923,6 @@ def search_resources(query, params, context):
     provider = (query.get("provider") or "").strip()
     if provider and provider not in PAN_QUERY:
         return {"items": []}
-    # 筛选某网盘时 ED2K/磁力可离线到该网盘，仍要出；对应分享关了但
-    # 离线类开着也出。筛选 ed2k/magnet 只出对应类型。
     if provider == "115" and not params.get("enable_115", True) \
             and not _any_offline_enabled(params):
         return {"items": []}
@@ -718,56 +944,12 @@ def search_resources(query, params, context):
         qs["season"] = int(query["season"])
     if query.get("episode"):
         qs["episode"] = int(query["episode"])
-    if provider in OFFLINE_PANS:
-        qs["pan"] = provider
-    elif provider and not _any_offline_enabled(params):
-        qs["pan"] = PAN_QUERY[provider]
-    # provider 为 115/光鸭且离线类开着：不带 pan 拉全部，本地过滤，
-    # 否则 ED2K/磁力条目会被站内 pan 筛选排除。
-    # 检索缓存+瞬时错误重试：栖影接口偶发快速报错/限流时，
-    # 旧版单次请求直接失败、本体显示「站点查询失败」。
-    # 同一查询 2 分钟内走缓存；接口报错先重试一次，
-    # 仍失败则用 10 分钟内缓存兜底，没有缓存才报错。
-    cache_key = json.dumps([qs, provider, bool(params.get("enable_115", True)),
-                            bool(params.get("enable_guangya", True)),
-                            bool(params.get("enable_ed2k", True)),
-                            bool(params.get("enable_magnet", True)),
-                            _ed2k_target(params)],
-                           sort_keys=True, ensure_ascii=False)
-    cache_path = _data_dir(context) / "search_cache.json"
-    cache = _load_json(cache_path, {})
-    hit = cache.get(cache_key) or {}
-    if hit.get("items") is not None and time.time() - hit.get("at", 0) < 600:
-        return {"items": hit["items"]}
-    if _quota_exceeded_today(context):
-        if hit.get("items") is not None:
-            return {"items": hit["items"]}
-        raise HavenError("DAILY_QUOTA_EXCEEDED",
-                         "栖影今日调用额度已用完，北京时间零点重置；"
-                         "检索暂停，未扣分。")
-    data = None
-    last_err = None
-    for attempt, tmo in enumerate((8, 6)):
-        try:
-            data = _api("GET", "/resources?" + urllib.parse.urlencode(qs),
-                        token, timeout=tmo)
-            last_err = None
-            break
-        except HavenError as e:
-            last_err = e
-            code = str(e.code or "")
-            transient = (code == "NETWORK" or "429" in code
-                         or code.startswith("HTTP_5"))
-            if not transient or attempt:
-                break
-            time.sleep(0.6)
-    if last_err is not None:
-        if _is_quota_err(last_err):
-            _mark_quota(context)
-        if hit.get("items") is not None and time.time() - hit.get("at", 0) < 3600:
-            return {"items": hit["items"]}
-        raise last_err
-    rows = data if isinstance(data, list) else (data.get("items") or [])
+    # 不带 pan 拉全部原始行缓存，本地按网盘/开关过滤
+    try:
+        _retry_pending(params, context)
+    except Exception:
+        pass
+    rows = _raw_rows(qs, token, context)
     items = []
     for r in rows[:30]:
         pan = (r.get("pan_type") or "").strip()
@@ -790,17 +972,7 @@ def search_resources(query, params, context):
                            target_override=provider if provider in ED2K_TARGETS else None)
         if item:
             items.append(item)
-    items = items[:100]
-    cache[cache_key] = {"at": time.time(), "items": items}
-    # 只保留最近 30 条查询缓存，防文件无限长
-    if len(cache) > 30:
-        for k in sorted(cache, key=lambda k: cache[k].get("at", 0))[:-30]:
-            cache.pop(k, None)
-    try:
-        _save_json(cache_path, cache)
-    except OSError:
-        pass
-    return {"items": items}
+    return {"items": items[:100]}
 
 
 def _submit_offline(params, provider, link, kind="ed2k"):
@@ -864,11 +1036,11 @@ def _ed2k_receipt(params, provider, title="", spent=None, already=False,
 
 
 def _detail_cached(slug, token, context):
-    """资源详情 10 分钟缓存：查价/认领重复点不重复打计额度接口。"""
+    """资源详情 30 分钟缓存：查价/认领重复点不重复打计额度接口。"""
     path = _data_dir(context) / "detail_cache.json"
     cache = _load_json(path, {})
     hit = cache.get(slug) or {}
-    if hit.get("detail") is not None and time.time() - hit.get("at", 0) < 600:
+    if hit.get("detail") is not None and time.time() - hit.get("at", 0) < 1800:
         return hit["detail"]
     if _quota_exceeded_today(context):
         if hit.get("detail") is not None:
@@ -882,12 +1054,16 @@ def _detail_cached(slug, token, context):
         if _is_quota_err(e):
             _mark_quota(context)
         raise
-    cache[slug] = {"at": time.time(), "detail": detail}
-    if len(cache) > 200:
-        for k in sorted(cache, key=lambda k: cache[k].get("at", 0))[:-200]:
-            cache.pop(k, None)
+    def _put(cache):
+        if not isinstance(cache, dict):
+            cache = {}
+        cache[slug] = {"at": time.time(), "detail": detail}
+        if len(cache) > 200:
+            for k in sorted(cache, key=lambda k: cache[k].get("at", 0))[:-200]:
+                cache.pop(k, None)
+        return cache
     try:
-        _save_json(path, cache)
+        _update_json(path, {}, _put)
     except OSError:
         pass
     return detail
@@ -926,9 +1102,10 @@ def resolve_resource(item, action, context):
                 _submit_offline(params, provider, hit["url"], kind=kind)
                 hit["offline_submitted"] = True
                 hit["offline_provider"] = provider
-                cache[slug] = hit
                 try:
-                    _save_json(cache_path, cache)
+                    _update_json(cache_path, {},
+                                 lambda c: {**(c if isinstance(c, dict) else {}),
+                                            slug: hit})
                 except OSError:
                     pass
             return _ed2k_receipt(params, hit.get("offline_provider") or provider,
@@ -938,7 +1115,21 @@ def resolve_resource(item, action, context):
         if hit.get("access_code"):
             out["password"] = hit["access_code"]
         return out
-    detail = _detail_cached(slug, token, context)
+    # 检索报价已带价格/已解锁状态时跳过详情直解锁（省 1 次计额度调用），
+    # 服务端 max_points 兜底超价；报价缺失才查详情。
+    if (item or {}).get("points_known"):
+        remark = str((item or {}).get("remark") or "")
+        pan_guess = ""
+        for kind_name in OFFLINE_PANS:
+            if OFFLINE_LABEL[kind_name] in remark:
+                pan_guess = kind_name
+                break
+        detail = {"pan_type": pan_guess,
+                  "is_unlocked": bool((item or {}).get("is_unlocked")),
+                  "unlock_points": (item or {}).get("unlock_points") or 0,
+                  "title": (item or {}).get("title") or ""}
+    else:
+        detail = _detail_cached(slug, token, context)
     detail_pan = (detail.get("pan_type") or "").strip()
     if detail_pan in OFFLINE_PANS:
         if action == "copy_link":
@@ -987,9 +1178,10 @@ def resolve_resource(item, action, context):
         _submit_offline(params, provider, url, kind=kind)
         entry["offline_submitted"] = True
         entry["offline_provider"] = provider
-    cache[slug] = entry
     try:
-        _save_json(cache_path, cache)
+        _update_json(cache_path, {},
+                     lambda c: {**(c if isinstance(c, dict) else {}),
+                                slug: entry})
     except OSError:
         pass
     if entry.get("offline_submitted"):
@@ -1158,7 +1350,7 @@ def _fallback_by_text(message, params, token, context=None):
     cache = _load_json(cache_path, {})
     ckey = json.dumps(qs, sort_keys=True, ensure_ascii=False)
     chit = cache.get(ckey) or {}
-    if chit.get("rows") is not None and time.time() - chit.get("at", 0) < 600:
+    if chit.get("rows") is not None and time.time() - chit.get("at", 0) < 1800:
         data = {"items": chit["rows"]}
     elif _quota_exceeded_today(context):
         _queue_pending(context, message, title=name)
@@ -1178,12 +1370,16 @@ def _fallback_by_text(message, params, token, context=None):
                     "summary": "已识别栖影频道消息《%s》，站内检索失败（%s），"
                                "未解锁未扣分。" % (name, e)}
         rows0 = data if isinstance(data, list) else (data.get("items") or [])
-        cache[ckey] = {"at": time.time(), "rows": rows0}
-        if len(cache) > 50:
-            for k in sorted(cache, key=lambda k: cache[k].get("at", 0))[:-50]:
-                cache.pop(k, None)
+        def _put_fb(cache):
+            if not isinstance(cache, dict):
+                cache = {}
+            cache[ckey] = {"at": time.time(), "rows": rows0}
+            if len(cache) > 50:
+                for k in sorted(cache, key=lambda k: cache[k].get("at", 0))[:-50]:
+                    cache.pop(k, None)
+            return cache
         try:
-            _save_json(cache_path, cache)
+            _update_json(cache_path, {}, _put_fb)
         except OSError:
             pass
     rows = data if isinstance(data, list) else (data.get("items") or [])
