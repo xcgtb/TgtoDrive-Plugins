@@ -156,6 +156,127 @@ def _api(method, path, token, body=None, timeout=10):
     return payload.get("data", payload)
 
 
+# ---------- 每日调用额度（DAILY_QUOTA_EXCEEDED）----------
+# 口径：账号每日调用上限按等级（/me 的 api_daily_limit，如观影爱好者 300）；
+# 签到与查账户（/me）不计日额度，其余计入：资源检索、资源详情、解锁等。
+# 每分钟另有 60 次、解锁每分钟 10 次限流。额度北京时间零点重置。
+# 一旦撞到日额度，当天熔断：不再发计额度请求（检索走缓存、消息排队），
+# 零点后由定时心跳把排队消息重新投递给本体按限额处理，避免越刷越错。
+
+def _today():
+    return datetime.now(CST).strftime("%Y-%m-%d")
+
+
+def _is_quota_err(e):
+    return isinstance(e, HavenError) and (
+        e.code == "DAILY_QUOTA_EXCEEDED" or "DAILY_QUOTA" in str(e))
+
+
+def _quota_state(context):
+    return _load_json(_data_dir(context) / "quota.json", {})
+
+
+def _quota_exceeded_today(context):
+    return _quota_state(context).get("date") == _today()
+
+
+def _mark_quota(context):
+    try:
+        _save_json(_data_dir(context) / "quota.json",
+                   {"date": _today(), "at": int(time.time())})
+    except OSError:
+        pass
+
+
+def _queue_pending(context, message, title=""):
+    """额度用完时把频道/转发消息排队，零点后重试。按链接/正文去重。"""
+    path = _data_dir(context) / "pending_queue.json"
+    queue = _load_json(path, [])
+    if not isinstance(queue, list):
+        queue = []
+    text = str((message or {}).get("text") or "")[:4096]
+    links = [str(x) for x in ((message or {}).get("links") or [])][:10]
+    key = hashlib.sha256(
+        ("|".join(links) + "\n" + text).encode()).hexdigest()[:24]
+    if any(q.get("key") == key for q in queue):
+        return False
+    queue.append({"key": key, "title": title, "text": text, "links": links,
+                  "provider": (message or {}).get("provider") or "",
+                  "queued_date": _today(), "at": int(time.time())})
+    try:
+        _save_json(path, queue[-100:])
+    except OSError:
+        pass
+    return True
+
+
+def _dedup_notice(context, key):
+    """同一资源同一天只发一次回执（机器人+频道双入口合并）。
+
+    首次返回 True（照常回执），重复返回 False（回空 summary，本体不重复通知）。
+    """
+    path = _data_dir(context) / "notice_dedup.json"
+    state = _load_json(path, {})
+    if state.get("date") != _today():
+        state = {"date": _today(), "keys": []}
+    if key in state["keys"]:
+        return False
+    state["keys"] = (state["keys"] + [key])[-512:]
+    try:
+        _save_json(path, state)
+    except OSError:
+        pass
+    return True
+
+
+def _retry_pending(params, context):
+    """零点后把排队消息重新投递本体消息接口，按机器人限额处理。
+
+    只在排队日期之前（已过零点）且今天没撞额度时投递；
+    投递成功才出队，失败留队下轮再试。
+    """
+    path = _data_dir(context) / "pending_queue.json"
+    queue = _load_json(path, [])
+    if not isinstance(queue, list) or not queue:
+        return ""
+    if _quota_exceeded_today(context):
+        return ""
+    ttd = ((params or {}).get("ttd_token") or "").strip()
+    if not ttd:
+        return "栖影排队消息 %d 条待重试，但未填 TTD OpenAPI 令牌。" % len(queue)
+    done, remain = 0, []
+    for q in queue:
+        if q.get("queued_date", "") >= _today():
+            remain.append(q)
+            continue
+        text = q.get("text") or ""
+        for link in q.get("links") or []:
+            if link not in text:
+                text = (text + "\n" + link).strip()
+        body = json.dumps({"text": text, "confirmed": True,
+                           "message_id": "hdhaven-retry-%s-%s" % (
+                               q.get("key"), _today())}).encode()
+        req = urllib.request.Request(
+            "http://127.0.0.1:12366/api/media/plugins/messages", data=body,
+            headers={"Authorization": "Bearer " + ttd,
+                     "Content-Type": "application/json",
+                     "X-Toolbox-Request": "1"}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                json.loads(resp.read().decode("utf-8", "replace"))
+            done += 1
+        except Exception:
+            remain.append(q)
+    try:
+        _save_json(path, remain)
+    except OSError:
+        pass
+    if done:
+        return "栖影额度恢复，排队消息已重试 %d 条%s。" % (
+            done, ("，仍有 %d 条待重试" % len(remain)) if remain else "")
+    return ""
+
+
 # ---------- 授权 ----------
 
 def _authorize_link(context, redirect_uri=None, state=None):
@@ -254,13 +375,22 @@ def _status_payload(me):
 
 
 def _account_status(token, context):
-    """查 /me 并缓存公开状态到 token.json，不动 access_token。"""
+    """查 /me 并缓存公开状态到 token.json，不动 access_token。
+
+    /me 不计日额度，但本体频繁刷新状态时仍走 2 分钟缓存少打接口。
+    """
+    saved0 = _load_json(_data_dir(context) / "token.json", {})
+    if saved0.get("access_token") == token and saved0.get("status_at") \
+            and time.time() - saved0["status_at"] < 120 \
+            and saved0.get("points") is not None:
+        return _status_payload(saved0)
     me = _api("GET", "/me", token, timeout=10) or {}
     saved = _load_json(_data_dir(context) / "token.json", {})
     if saved.get("access_token") == token:
         for k in ("nickname", "points", "level", "user_number",
                   "checkin_today", "api_daily_limit"):
             saved[k] = me.get(k)
+        saved["status_at"] = int(time.time())
         try:
             _save_json(_data_dir(context) / "token.json", saved)
         except OSError:
@@ -607,8 +737,14 @@ def search_resources(query, params, context):
     cache_path = _data_dir(context) / "search_cache.json"
     cache = _load_json(cache_path, {})
     hit = cache.get(cache_key) or {}
-    if hit.get("items") is not None and time.time() - hit.get("at", 0) < 120:
+    if hit.get("items") is not None and time.time() - hit.get("at", 0) < 600:
         return {"items": hit["items"]}
+    if _quota_exceeded_today(context):
+        if hit.get("items") is not None:
+            return {"items": hit["items"]}
+        raise HavenError("DAILY_QUOTA_EXCEEDED",
+                         "栖影今日调用额度已用完，北京时间零点重置；"
+                         "检索暂停，未扣分。")
     data = None
     last_err = None
     for attempt, tmo in enumerate((8, 6)):
@@ -626,7 +762,9 @@ def search_resources(query, params, context):
                 break
             time.sleep(0.6)
     if last_err is not None:
-        if hit.get("items") is not None and time.time() - hit.get("at", 0) < 600:
+        if _is_quota_err(last_err):
+            _mark_quota(context)
+        if hit.get("items") is not None and time.time() - hit.get("at", 0) < 3600:
             return {"items": hit["items"]}
         raise last_err
     rows = data if isinstance(data, list) else (data.get("items") or [])
@@ -725,6 +863,36 @@ def _ed2k_receipt(params, provider, title="", spent=None, already=False,
     return {"error": text, "points_spent": spent}
 
 
+def _detail_cached(slug, token, context):
+    """资源详情 10 分钟缓存：查价/认领重复点不重复打计额度接口。"""
+    path = _data_dir(context) / "detail_cache.json"
+    cache = _load_json(path, {})
+    hit = cache.get(slug) or {}
+    if hit.get("detail") is not None and time.time() - hit.get("at", 0) < 600:
+        return hit["detail"]
+    if _quota_exceeded_today(context):
+        if hit.get("detail") is not None:
+            return hit["detail"]
+        raise HavenError("DAILY_QUOTA_EXCEEDED",
+                         "栖影今日调用额度已用完，北京时间零点重置，未解锁未扣分。")
+    try:
+        detail = _api("GET", "/resources/" + urllib.parse.quote(slug, safe=""),
+                      token, timeout=8) or {}
+    except HavenError as e:
+        if _is_quota_err(e):
+            _mark_quota(context)
+        raise
+    cache[slug] = {"at": time.time(), "detail": detail}
+    if len(cache) > 200:
+        for k in sorted(cache, key=lambda k: cache[k].get("at", 0))[:-200]:
+            cache.pop(k, None)
+    try:
+        _save_json(path, cache)
+    except OSError:
+        pass
+    return detail
+
+
 def resolve_resource(item, action, context):
     """点转存/复制确认后才解锁：查最新价，超 max_points 不扣分返回
     price_changed；解锁把 max_points 提交栖影（服务端强制上限），
@@ -770,8 +938,7 @@ def resolve_resource(item, action, context):
         if hit.get("access_code"):
             out["password"] = hit["access_code"]
         return out
-    detail = _api("GET", "/resources/" + urllib.parse.quote(slug, safe=""),
-                  token, timeout=8) or {}
+    detail = _detail_cached(slug, token, context)
     detail_pan = (detail.get("pan_type") or "").strip()
     if detail_pan in OFFLINE_PANS:
         if action == "copy_link":
@@ -790,13 +957,7 @@ def resolve_resource(item, action, context):
         price = 0
     if not owned and price > max_points:
         return {"error": "price_changed"}
-    balance_before = None
-    if not owned and price > 0:
-        try:
-            balance_before = (_api("GET", "/me", token, timeout=8)
-                              or {}).get("points")
-        except Exception:
-            balance_before = None
+    balance_before = None  # 不再为算扣分多打一次 /me，按报价计
     try:
         data = _api("POST",
                     "/resources/%s/unlock" % urllib.parse.quote(slug, safe=""),
@@ -804,6 +965,8 @@ def resolve_resource(item, action, context):
     except HavenError as e:
         if e.code == "PRICE_EXCEEDS_LIMIT":
             return {"error": "price_changed"}
+        if _is_quota_err(e):
+            _mark_quota(context)
         raise
     url = (data.get("url") or "").strip().splitlines()[0].strip() \
         if data.get("url") else ""
@@ -954,7 +1117,7 @@ def _claim_item(item, message, params, pan=""):
     return {"claimed": True, "item": item}
 
 
-def _fallback_by_text(message, params, token):
+def _fallback_by_text(message, params, token, context=None):
     """链接拿不到 slug 时，按正文片名/TMDB 回栖影检索认领（只查价）。
 
     唯一或明显最佳匹配才返回 item 交本体按限额解锁；多条分不清
@@ -990,13 +1153,39 @@ def _fallback_by_text(message, params, token):
         qs["pan"] = text_pan
     elif want in PAN_QUERY and not _any_offline_enabled(params):
         qs["pan"] = PAN_QUERY[want]
-    try:
-        data = _api("GET", "/resources?" + urllib.parse.urlencode(qs),
-                    token, timeout=8)
-    except Exception as e:
+    # 正文认领检索走与影视探索同一缓存，重复消息不重复打接口
+    cache_path = _data_dir(context) / "fallback_cache.json"
+    cache = _load_json(cache_path, {})
+    ckey = json.dumps(qs, sort_keys=True, ensure_ascii=False)
+    chit = cache.get(ckey) or {}
+    if chit.get("rows") is not None and time.time() - chit.get("at", 0) < 600:
+        data = {"items": chit["rows"]}
+    elif _quota_exceeded_today(context):
+        _queue_pending(context, message, title=name)
         return {"claimed": True,
-                "summary": "已识别栖影频道消息《%s》，站内检索失败（%s），"
-                           "未解锁未扣分。" % (name, e)}
+                "summary": _quota_summary(context, name)}
+    else:
+        try:
+            data = _api("GET", "/resources?" + urllib.parse.urlencode(qs),
+                        token, timeout=8)
+        except Exception as e:
+            if _is_quota_err(e):
+                _mark_quota(context)
+                _queue_pending(context, message, title=name)
+                return {"claimed": True,
+                        "summary": _quota_summary(context, name)}
+            return {"claimed": True,
+                    "summary": "已识别栖影频道消息《%s》，站内检索失败（%s），"
+                               "未解锁未扣分。" % (name, e)}
+        rows0 = data if isinstance(data, list) else (data.get("items") or [])
+        cache[ckey] = {"at": time.time(), "rows": rows0}
+        if len(cache) > 50:
+            for k in sorted(cache, key=lambda k: cache[k].get("at", 0))[:-50]:
+                cache.pop(k, None)
+        try:
+            _save_json(cache_path, cache)
+        except OSError:
+            pass
     rows = data if isinstance(data, list) else (data.get("items") or [])
     scored = []
     for r in rows:
@@ -1051,6 +1240,14 @@ def _fallback_by_text(message, params, token):
     return _claim_item(best[1], message, params, pan=best[2])
 
 
+def _quota_summary(context, name):
+    """额度用完回执：同一片名同一天只发一次，重复入口回空合并。"""
+    if not _dedup_notice(context, "quota:" + name):
+        return ""
+    return ("栖影 · 已识别栖影频道消息《%s》，今日调用额度已用完"
+            "（北京时间零点重置），已排队零点后自动重试，未解锁未扣分。" % name)
+
+
 def handle_message(message, context):
     """机器人/频道转发栖影资源：只识别查价返回 item，不在消息内解锁。
 
@@ -1071,17 +1268,21 @@ def handle_message(message, context):
                 "summary": "已识别栖影资源，但栖影插件未授权，未解锁未扣分。"}
     if slug:
         try:
-            detail = _api("GET", "/resources/" + urllib.parse.quote(slug, safe=""),
-                          token, timeout=8) or {}
+            detail = _detail_cached(slug, token, context)
             return _claim_item(_quote_item(detail, params), message, params,
                                pan=(detail.get("pan_type") or "").strip())
         except Exception as e:
-            fb = _fallback_by_text(message, params, token)
+            if _is_quota_err(e):
+                name = info.get("title") or "栖影资源"
+                _queue_pending(context, message, title=name)
+                return {"claimed": True,
+                        "summary": _quota_summary(context, name)}
+            fb = _fallback_by_text(message, params, token, context)
             if fb:
                 return fb
             return {"claimed": True,
                     "summary": "已识别栖影资源链接，查价失败（%s），未解锁未扣分。" % e}
-    return _fallback_by_text(message, params, token)
+    return _fallback_by_text(message, params, token, context)
 
 
 # ---------- 插件页运行 ----------
@@ -1112,7 +1313,14 @@ def run(params, context):
     elif action == "checkin":
         msg = _checkin(params, context, scheduled=False)
     elif action == "scheduled":
+        retry_msg = ""
+        try:
+            retry_msg = _retry_pending(params, context)
+        except Exception:
+            retry_msg = ""
         msg = _checkin(params, context, scheduled=True)
+        if retry_msg:
+            msg = retry_msg + msg
     elif action == "notify_test":
         msg = _notify_test(params, context)
     else:  # test
