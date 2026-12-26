@@ -9,6 +9,11 @@ v1.6.0 起联动栖影 HDHaven：追更定时按订阅 TMDB 查栖影资源，
 栖影授权复用栖影插件已保存的 Token（同机兄弟插件 data 目录），
 应用凭证由分发包内置（栖影应用审核要求）；GitHub 源码为占位符，
 源码包栖影联动自动停用、追更本体功能不受影响。
+
+v1.10.3 适配 TgtoDrive v8.10.38 剧集识别：候选/资源优先读本体
+结构化集数（嵌套 episode 对象优先，其次顶层 season / episode_start /
+episode_end / is_complete），缺失或为空时本地解析标题/备注/正文兜底；
+栖影联动行带集数字段（latest_episode 等）时按字段判新集。
 """
 import contextlib
 import fcntl
@@ -50,6 +55,176 @@ def _cn_int(s):
     if m:
         return _CN_NUM[m.group(1)] * 100 + (_cn_int(m.group(2)) if m.group(2) else 0)
     return None
+
+
+def _ep_int(value, limit=9999):
+    """结构化季/集号校验：本体协议季 0-999、集 0-9999 整数，
+    非法值（布尔/小数/越界/非数字）返回 None 按缺失处理。"""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        if isinstance(value, float) and not value.is_integer():
+            return None
+        v = int(str(value).strip()) if isinstance(value, str) else int(value)
+    except (TypeError, ValueError):
+        return None
+    return v if 0 <= v <= limit else None
+
+
+def _structured_episode(*objs):
+    """读本体 v8.10.38 结构化集数，返回 {season,start,end,is_complete}
+    或 None（无可用集数）。
+
+    每个对象先看嵌套 episode 对象（season_num/episode_num/
+    end_episode_num，兼容栖影条目的 season 写法），再看顶层
+    season/episode_start/episode_end/is_complete（栖影行另认
+    latest_episode）。字段为 None/非法视为缺失，继续找下一处；
+    只知最新集（只有 episode_end）也认；is_complete 且集数未知
+    按全集哨兵 999，与本地解析「全集/完结」口径一致。"""
+    season = start = end = None
+    complete = False
+    siblings = []
+    for obj in objs:
+        if not isinstance(obj, dict):
+            continue
+        for src in (obj.get('episode'), obj):
+            if not isinstance(src, dict):
+                continue
+            if season is None:
+                for k in ('season_num', 'season', 'season_number'):
+                    v = _ep_int(src.get(k), 999)
+                    if v is not None:
+                        season = v
+                        break
+            if start is None:
+                for k in ('episode_start', 'episode_num'):
+                    v = _ep_int(src.get(k))
+                    if v:
+                        start = v
+                        break
+            if end is None:
+                for k in ('episode_end', 'end_episode_num', 'latest_episode'):
+                    v = _ep_int(src.get(k))
+                    if v:
+                        end = v
+                        break
+            flag = src.get('is_complete')
+            if flag is True or flag == 1 or (
+                    isinstance(flag, str) and flag.lower() == 'true'):
+                complete = True
+            sib = src.get('sibling_episode_numbers')
+            if isinstance(sib, list):
+                siblings += [v for v in (_ep_int(x) for x in sib) if v]
+    if end is None and siblings:
+        end = max(siblings)
+    if end is None and start:
+        end = start
+    if end is None and complete:
+        end = 999
+    if end is None:
+        return None
+    if start and start > end:
+        start = None  # 终点小于起点是坏数据，追更只信终点
+    return {'season': season, 'start': start, 'end': end,
+            'is_complete': complete, 'structured': True}
+
+
+def _parse_episode_text(text):
+    """本地集数解析兜底（结构化缺失时用），覆盖本体文档写法：
+    S01E01-E17 / 更新1-17集 / 第1—17集 / 01~17集 / 第16、17集 /
+    E017 / EP 17 / 第十七集 / 更至17集 / 全24集 / S01全。
+    「更新至17集 / 全24集」取 17（24 是计划总数不算已有）；
+    有明确集数时「完结」不再顶成 999。识别不了返回 0。"""
+    text = str(text or '')
+    updated = [int(m.group(1)) for m in re.finditer(
+        r'更(?:新)?至\s*第?\s*0*(\d{1,3})\s*集', text)]
+    vals = []
+    for pat in [r'[Ss]\d{1,2}\s*[Ee]0*(\d{1,3})\s*[-—~至]\s*[Ee]?0*(\d{1,3})',
+                r'第\s*0*(\d{1,3})\s*[-—~、,，]\s*0*(\d{1,3})\s*集',
+                r'(?<![\d.])0*(\d{1,3})\s*[-—~]\s*0*(\d{1,3})\s*集',
+                r'(?<![\d.])0*(\d{1,3})\s*[、,，]\s*0*(\d{1,3})\s*集',
+                r'[Ee][Pp]\s*0*(\d{1,3})\b', r'[Ee]0*(\d{1,3})\b',
+                r'更新\s*0*(\d{1,3})\s*集', r'更\s*0*(\d{1,3})\s*集',
+                r'第\s*([0-9一二两三四五六七八九十百]+)\s*集']:
+        for m in re.finditer(pat, text):
+            vals += [int(x) if str(x).isdigit() else _cn_int(x)
+                     for x in m.groups() if x]
+    vals = [v for v in vals if v]
+    if updated:
+        vals += updated  # 全24集是计划总数，不并入已有集数
+    else:
+        for pat in [r'0*(\d{1,3})\s*集全', r'全\s*0*(\d{1,3})\s*集']:
+            vals += [int(m.group(1)) for m in re.finditer(pat, text)]
+    if vals:
+        return max(vals)
+    if re.search(r'[Ss]\d{1,2}\s*全|全集|完结', text):
+        return 999
+    return 0
+
+
+def _text_season(text):
+    """从文本认季号（S01 / Season 2 / 第2季），认不出返回 None。"""
+    text = str(text or '')
+    m = (re.search(r'[Ss]eason\s*0*(\d{1,2})\b', text)
+         or re.search(r'[Ss]0*(\d{1,2})(?=[Ee]|\b|[\s·.\-])', text)
+         or re.search(r'第\s*([0-9一二两三四五六七八九十]+)\s*季', text))
+    if not m:
+        return None
+    v = _cn_int(m.group(1))
+    return v if v and v <= 999 else None
+
+
+def _cand_episode(c):
+    """候选集数：本体结构化字段优先（candidate 内嵌套/顶层，
+    其次外层包装），缺失时本地解析标题/备注/正文兜底。
+    返回 {season,start,end,is_complete,structured}，end=0 表示未知。"""
+    c = c if isinstance(c, dict) else {}
+    cand = c.get('candidate') or {}
+    info = _structured_episode(cand, c)
+    if info:
+        return info
+    text = ' '.join(str(x) for x in (
+        cand.get('title'), cand.get('remark'), cand.get('message_body'),
+        cand.get('message_text'), cand.get('body'), cand.get('text'),
+        c.get('title')) if x)
+    end = _parse_episode_text(text)
+    return {'season': _text_season(text), 'start': None, 'end': end,
+            'is_complete': end == 999, 'structured': False}
+
+
+def _row_episode(row):
+    """栖影资源行集数：行带集数字段（latest_episode / episode_* /
+    episode 对象）优先，其次 episode_range 纯数字范围，最后本地
+    解析 episode_range/标题/备注/更新状态兜底。"""
+    row = row if isinstance(row, dict) else {}
+    info = _structured_episode(row)
+    if info:
+        return info
+    rng = str(row.get('episode_range') or '').strip()
+    m = (re.fullmatch(r'0*(\d{1,3})\s*[-—~]\s*0*(\d{1,3})', rng)
+         or re.fullmatch(r'0*(\d{1,3})', rng))
+    if m:
+        vals = [int(g) for g in m.groups() if g]
+        if vals and vals[-1] >= vals[0]:
+            return {'season': _text_season(rng), 'start': vals[0],
+                    'end': vals[-1], 'is_complete': False,
+                    'structured': True}
+    text = ' '.join(str(row.get(k) or '') for k in
+                    ('episode_range', 'title', 'remark', 'air_status',
+                     'media_title'))
+    end = _parse_episode_text(text)
+    return {'season': _text_season(text), 'start': None, 'end': end,
+            'is_complete': end == 999, 'structured': False}
+
+
+def _season_mismatch(sub, season):
+    """订阅明确指定了季、资源季号已知且不一致时才算不匹配；
+    订阅没指定季（跟最新季）或资源季号未知都不拦，维持旧行为。"""
+    try:
+        want = int((sub.get('metadata') or {}).get('season') or 0)
+    except (TypeError, ValueError):
+        want = 0
+    return bool(want > 0 and season and int(season) != want)
 
 
 def atomic(path, body, mode=0o644):
@@ -298,20 +473,6 @@ def chase_fix(params, context=None):
             headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token, 'X-Toolbox-Request': '1'})
         return _check_envelope(
             json.load(urllib.request.urlopen(r, timeout=120)))
-    def ep(text):
-        vals = []
-        for pat in [r'[Ss]\d{1,2}[Ee](\d{1,3})\s*[-—~]\s*[Ee]?(\d{1,3})', r'(\d{1,3})\s*集全',
-                    r'全\s*(\d{1,3})\s*集',
-                    r'更新至\s*(\d{1,3})\s*集', r'更\s*(\d{1,3})\s*集', r'1\s*[-—~]\s*(\d{1,3})\s*集',
-                    r'第\s*(\d{1,3})\s*[-—~、]\s*(\d{1,3})\s*集',
-                    r'(\d{1,3})\s*[-—~]\s*(\d{1,3})\s*集',
-                    r'[Ee][Pp]\s*0*(\d{1,3})\b', r'[Ee]0*(\d{1,3})\b', r'第\s*([0-9一二两三四五六七八九十百]+)\s*集']:
-            for m in re.finditer(pat, text or ''):
-                vals += [int(x) if str(x).isdigit() else _cn_int(x) for x in m.groups() if x]
-            vals = [v for v in vals if v]
-        if re.search(r'[Ss]\d{1,2}\s*全|全集|完结', text or ''):
-            return 999
-        return max(vals) if vals else 0
     try:
         req('/api/media/subscriptions/run-due','POST',{})
     except Exception:
@@ -332,21 +493,16 @@ def chase_fix(params, context=None):
     def cand_target(c, sub):
         cand = c.get('candidate') or {}
         return cand.get('target_provider') or c.get('target_provider') or cand.get('provider') or c.get('provider') or sub.get('target_provider') or '115'
-    def cand_ep(c):
-        cand = c.get('candidate') or {}
-        structured = cand.get('episode') or {}
-        vals = [structured.get('end_episode_num'), structured.get('episode_num')]
-        vals = [int(v) for v in vals if v]
-        if vals:
-            return max(vals)
-        return ep(cand.get('remark') or cand.get('message_body') or c.get('title'))
     # 已有集数按 (订阅, 网盘) 分别算：115 已有 17 集不影响光鸭转 17 集
+    # 集数读本体结构化字段优先、本地解析兜底（_cand_episode）
     have = {}
     for c in cands:
         if c['status'] == 'transferred' and c['subscription_id'] in subs:
-            e = cand_ep(c)
+            info = _cand_episode(c)
+            if _season_mismatch(subs[c['subscription_id']], info['season']):
+                continue
             key = (c['subscription_id'], cand_target(c, subs[c['subscription_id']]))
-            have[key] = max(have.get(key, 0), e)
+            have[key] = max(have.get(key, 0), info['end'])
     # 栖影账本：本插件经栖影转存过的集数并入已有集数，跨来源去重
     data_dir = Path(context.get('data_dir') or '.')
     ledger_path = data_dir / 'hdhaven_ledger.json'
@@ -368,7 +524,10 @@ def chase_fix(params, context=None):
         if sid not in subs or not subs[sid].get('enabled'):
             continue
         cand = c.get('candidate') or {}
-        e = cand_ep(c)
+        info = _cand_episode(c)
+        if _season_mismatch(subs[sid], info['season']):
+            continue
+        e = info['end']
         pts = cand.get('unlock_points') or 0
         for rule in rules_of(subs[sid]):
             target = rule['target_provider']
@@ -415,7 +574,7 @@ def chase_fix(params, context=None):
         except Exception as exc:
             lines.append('%s→%s 第%s集 转存失败：%s' % (subs[sid]['title'], disk_label.get(target, target), e, exc))
     lines += hdhaven_chase(params, context, subs, have, rules_of, disk_label,
-                           ep, req, ledger, ledger_path)
+                           _parse_episode_text, req, ledger, ledger_path)
     head = '追更完成：'
     return head + ('；'.join(lines) if lines else '没有需要补转的新集')
 
@@ -615,7 +774,12 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                     continue
                 text = ' '.join(str(row.get(k) or '') for k in
                                 ('episode_range', 'title', 'remark'))
-                e = ep(text)
+                # 行带集数字段（latest_episode 等）优先判新集，
+                # 缺失才本地解析文本兜底；订阅指定季且行季号不符跳过
+                info = _row_episode(row)
+                if _season_mismatch(sub, info['season']):
+                    continue
+                e = info['end']
                 pts = int(row.get('unlock_points') or 0)
                 owned = bool(row.get('is_unlocked'))
                 sharer = ((row.get('user') or {}).get('nickname') or '')
@@ -625,7 +789,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 kws = pref.get('must_contain') or rule.get('must_contain') or []
                 if kws and not all(k.lower() in text.lower() for k in kws):
                     continue
-                cands.append((e, 0 if owned else pts, row))
+                cands.append((e, 0 if owned else pts, row, info))
             cands.sort(key=lambda x: (-x[0], x[1]))
             new = [c for c in cands if c[0] > have_ep]
             if not new:
@@ -633,12 +797,13 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 lines.append('栖影·%s→%s 无新集：栖影最新第%s集，已有第%s集'
                              % (sub.get('title'), label, top, have_ep))
                 continue
-            e, cost, row = new[0]
+            e, cost, row, info = new[0]
             pts = int(row.get('unlock_points') or 0)
             owned = bool(row.get('is_unlocked'))
             desc = ('栖影·%s→%s 第%s集（%s）%s %s分 分享者%s 已有第%s集 上限%s分'
                     % (sub.get('title'), label, e,
-                       row.get('episode_range') or '',
+                       row.get('episode_range')
+                       or ('结构化集数' if info.get('structured') else ''),
                        ' '.join(row.get('video_resolution') or []),
                        0 if owned else pts,
                        ((row.get('user') or {}).get('nickname') or ''),
@@ -726,31 +891,12 @@ def _page_req(params, path, method='GET', data=None, timeout=10):
 
 
 def _ep_of(text):
-    vals = []
-    for pat in [r'[Ss]\d{1,2}[Ee](\d{1,3})\s*[-—~]\s*[Ee]?(\d{1,3})',
-                r'(\d{1,3})\s*集全', r'全\s*(\d{1,3})\s*集',
-                r'更新至\s*(\d{1,3})\s*集', r'更\s*(\d{1,3})\s*集',
-                r'1\s*[-—~]\s*(\d{1,3})\s*集',
-                r'第\s*(\d{1,3})\s*[-—~、]\s*(\d{1,3})\s*集',
-                r'(\d{1,3})\s*[-—~]\s*(\d{1,3})\s*集',
-                r'[Ee][Pp]\s*0*(\d{1,3})\b', r'[Ee]0*(\d{1,3})\b', r'第\s*([0-9一二两三四五六七八九十百]+)\s*集']:
-        for m in re.finditer(pat, text or ''):
-            vals += [int(x) if str(x).isdigit() else _cn_int(x) for x in m.groups() if x]
-            vals = [v for v in vals if v]
-    if re.search(r'[Ss]\d{1,2}\s*全|全集|完结', text or ''):
-        return 999
-    return max(vals) if vals else 0
+    return _parse_episode_text(text)
 
 
 def _cand_ep(c):
-    cand = c.get('candidate') or {}
-    structured = cand.get('episode') or {}
-    vals = [structured.get('end_episode_num'), structured.get('episode_num')]
-    vals = [int(v) for v in vals if v]
-    if vals:
-        return max(vals)
-    return _ep_of(cand.get('remark') or cand.get('message_body')
-                  or c.get('title'))
+    """页面已有集数：结构化优先、本地兜底（见 _cand_episode）。"""
+    return _cand_episode(c)['end']
 
 
 def _record_history(context, message):
@@ -838,14 +984,18 @@ def _list_subs(params, context):
         f_subs, f_cands = ex.submit(_subs), ex.submit(_cands)
         subs, cands = f_subs.result(), f_cands.result()
     have, pending = {}, {}
+    sub_by_id = {s.get('id'): s for s in subs}
     for c in cands:
         sid = c.get('subscription_id')
         cand = c.get('candidate') or {}
         target = (cand.get('target_provider') or c.get('target_provider')
                   or cand.get('provider') or c.get('provider') or '115')
         if c.get('status') == 'transferred':
+            info = _cand_episode(c)
+            if _season_mismatch(sub_by_id.get(sid) or {}, info['season']):
+                continue
             key = (sid, target)
-            have[key] = max(have.get(key, 0), _cand_ep(c))
+            have[key] = max(have.get(key, 0), info['end'])
         elif c.get('status') == 'skipped':
             pending[sid] = pending.get(sid, 0) + 1
     # 栖影账本已转集数并入已有（不回传分享链接/提取码）
