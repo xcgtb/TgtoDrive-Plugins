@@ -1,7 +1,5 @@
-"""完整性守门分享 v0.3.6：监控 115 真目录，电影直放、剧集按季集齐才移入本体中转空目录生成分享 strm。
-分类/中间层永不动；每轮判定 60、放行 20，首扫多轮。只清网盘侧，分享侧不碰、分享勿取消。
-Emby 地址/密钥留空读本体，批次结束只刷变化路径。"""
-__version__ = "0.3.6"
+"""剧集按季集齐后生成分享 STRM。"""
+__version__ = "0.3.7"
 LOGIC_VERSION = "0.3.5-season"  # 判定逻辑版本：变化时旧判定缓存失效重判
 import hashlib, json, os, re, time, urllib.request, urllib.parse
 from pathlib import Path

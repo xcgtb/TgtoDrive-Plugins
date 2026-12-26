@@ -2,11 +2,11 @@
   "schema_version": 1,
   "id": "ttd-wheel",
   "name": "随机选片转盘",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "author": "β",
   "entry": "plugin.py",
   "timeout": 60,
-  "description": "最近入库 50 部抽 8 部海报上转盘，停在哪部看哪部。只读不转存、无需令牌，需 TgtoDrive v8.10.37+。",
+  "description": "最近入库抽 8 部上转盘选片。",
   "inputs": [
     {
       "name": "action",
@@ -27,7 +27,7 @@
     "components": [
       {
         "type": "alert",
-        "text": "侧边栏「随机选片」开转盘；此处运行直接抽一部。",
+        "text": "侧边栏「随机选片」开转盘。",
         "style": {
           "tone": "warning"
         }

@@ -1,8 +1,5 @@
 # -*- coding: utf-8 -*-
-"""
-TTD「手动增量同步」触发插件：自动发现已保存组逐个触发，冲突（409）等待重试。
-用法见 README.md。
-"""
+"""触发已保存的手动增量组同步 STRM。"""
 
 import os
 import json
@@ -13,8 +10,8 @@ PLUGIN_MANIFEST = {
     "schema_version": 1,
     "id": "strm-incremental-sync",
     "name": "STRM 增量同步触发",
-    "version": "1.2.1",
-    "description": "触发全部已保存的手动增量组，冲突自动等待；可配 mdc webhook。",
+    "version": "1.2.2",
+    "description": "触发已保存的手动增量组同步 STRM。",
     "author": "β",
     "timeout": 600,
     "inputs": [
@@ -34,21 +31,21 @@ PLUGIN_MANIFEST = {
             "label": "只同步这个目录（可留空）",
             "type": "text",
             "default": "",
-            "help": "空=全部组；填目录名/ID/STRM路径关键词只同步匹配组。",
+            "help": "空=全部组，填关键词只同步匹配组。",
         },
         {
             "name": "token",
             "label": "OpenAPI 令牌（可留空）",
             "type": "password",
             "default": "",
-            "help": "OpenAPI 页创建；空则读环境变量 TGTO_OPENAPI_TOKEN。",
+            "help": "OpenAPI 页创建，空则读环境变量。",
         },
         {
             "name": "wait_seconds",
             "label": "等待同网盘任务结束上限（秒）",
             "type": "number",
             "default": 300,
-            "help": "同网盘已有任务时最多等几秒；0=不等待，勿超600。",
+            "help": "同网盘有任务时最多等几秒，0=不等待。",
         },
     ],
 }

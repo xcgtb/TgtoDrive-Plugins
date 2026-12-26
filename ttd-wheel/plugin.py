@@ -1,4 +1,4 @@
-"""随机选片转盘 v0.7.2：最近入库 50 部抽 8 部上转盘。只读、无需令牌。"""
+"""最近入库抽 8 部上转盘选片。"""
 import base64
 import io
 import json
@@ -111,7 +111,7 @@ def _poster_data(url):
         return ""
     small = url.replace("/t/p/w500/", "/t/p/w185/").replace("/t/p/original/", "/t/p/w185/")
     try:
-        req = urllib.request.Request(small, headers={"User-Agent": "ttd-wheel/0.7.2"})
+        req = urllib.request.Request(small, headers={"User-Agent": "ttd-wheel/0.7.3"})
         with urllib.request.urlopen(req, timeout=4) as resp:
             raw = resp.read(400_000)
         try:

@@ -2,10 +2,10 @@
   "schema_version": 1,
   "id": "ttd-chase-desk",
   "name": "追更订阅",
-  "version": "1.10.4",
+  "version": "1.10.5",
   "entry": "plugin.py",
   "timeout": 300,
-  "description": "有新集自动转存：查 TG/Re0 候选与栖影资源，集数最新优先、跨来源去重，网盘可多选 115/光鸭/123。定时每 5 分钟心跳，每部剧按自己的间隔检查。",
+  "description": "有新集自动转存到所选网盘。",
   "inputs": [
     {
       "name": "action",
@@ -26,20 +26,20 @@
           "value": "remove_detail"
         }
       ],
-      "help": "平时选「追更检查转存」并保存。详情页按钮没出现时选「安装详情页按钮」运行一次。"
+      "help": "平时选「追更检查转存」保存。"
     },
     {
       "name": "token",
       "label": "OpenAPI令牌（追更必填）",
       "type": "password",
-      "help": "系统工具 → 实用工具 → OpenAPI 创建，保存到本机。"
+      "help": "实用工具 → OpenAPI 创建。"
     },
     {
       "name": "hdhaven_enabled",
       "label": "栖影联动",
       "type": "boolean",
       "default": true,
-      "help": "同时查栖影（115/光鸭）。需完整包 + 栖影插件已授权，授权自动复用。"
+      "help": "同时查栖影，需完整包且栖影已授权。"
     },
     {
       "name": "hdhaven_global_max_points",
@@ -47,13 +47,13 @@
       "type": "number",
       "default": 10,
       "min": 0,
-      "help": "默认 10。实际上限=min(全局,订阅,规则)；改 0 只转免费/已解锁。"
+      "help": "默认 10，改 0 只转免费/已解锁。"
     },
     {
       "name": "hdhaven_token",
       "label": "栖影Token（一般不用填）",
       "type": "password",
-      "help": "留空复用栖影插件授权；没装栖影插件时才手填。"
+      "help": "留空复用栖影授权。"
     },
     {
       "name": "hdhaven_daily_budget",
@@ -61,7 +61,7 @@
       "type": "number",
       "default": 100,
       "min": 1,
-      "help": "默认 100 次/天（检索+解锁），用完当天停联动，零点重置。"
+      "help": "默认 100 次/天，用完停联动。"
     }
   ],
   "ui": {
@@ -69,7 +69,7 @@
     "components": [
       {
         "type": "alert",
-        "text": "填 OpenAPI 令牌保存，定时每 5 分钟心跳（cron */5 * * * *）。栖影积分三级上限、全局默认 10。",
+        "text": "填令牌保存，定时每 5 分钟心跳。",
         "style": {
           "tone": "warning"
         }

@@ -1,4 +1,4 @@
-/* ttd-wheel v0.7.2：数据走 TTD.call('pool') */
+/* ttd-wheel v0.7.3：数据走 TTD.call('pool') */
 'use strict';
 const stage=TTD.root.querySelector('#tw-stage');
 const esc=x=>String(x??'').replace(/[&<>"]/g,k=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[k]));

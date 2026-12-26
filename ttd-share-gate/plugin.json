@@ -1,133 +1,133 @@
 {
- "author": "β",
- "description": "监控 115 真目录，电影直放、剧集按季集齐才移入本体中转空目录生成分享 strm，未完结/缺集留监控。只清网盘侧、分享侧不碰；每轮判定 60、放行 20，全库首扫多轮。",
- "entry": "plugin.py",
- "id": "ttd-share-gate",
- "inputs": [
-  {
-   "default": "check",
-   "label": "运行动作",
-   "name": "action",
-   "options": [
+  "author": "β",
+  "description": "剧集按季集齐后生成分享 STRM。",
+  "entry": "plugin.py",
+  "id": "ttd-share-gate",
+  "inputs": [
     {
-     "label": "手动守门检查（立即）",
-     "value": "check"
+      "default": "check",
+      "label": "运行动作",
+      "name": "action",
+      "options": [
+        {
+          "label": "手动守门检查（立即）",
+          "value": "check"
+        },
+        {
+          "label": "定时守门检查（按间隔）",
+          "value": "scheduled"
+        },
+        {
+          "label": "查看守门记录",
+          "value": "status"
+        }
+      ],
+      "type": "select"
     },
     {
-     "label": "定时守门检查（按间隔）",
-     "value": "scheduled"
+      "help": "实用工具 → OpenAPI 创建。",
+      "label": "OpenAPI令牌（必填）",
+      "name": "token",
+      "type": "password"
     },
     {
-     "label": "查看守门记录",
-     "value": "status"
+      "help": "填真目录 ID 或路径，如 影视媒体库/剧集。",
+      "label": "监控目录（真目录，只填这一个）",
+      "name": "staging_folder_id",
+      "type": "text"
+    },
+    {
+      "help": "勿填，插件自动读本体中转空目录。",
+      "label": "本体中转目录（自动读取，勿填）",
+      "name": "target_folder_id",
+      "type": "text"
+    },
+    {
+      "default": 30,
+      "help": "定时检查最小间隔，手动不受限。",
+      "label": "检查间隔（分钟）",
+      "name": "interval_minutes",
+      "type": "number"
+    },
+    {
+      "default": true,
+      "label": "启用守门",
+      "name": "enabled",
+      "type": "boolean"
+    },
+    {
+      "default": true,
+      "help": "开：按季集齐才放行；关：有视频直放。",
+      "label": "检查完整性",
+      "name": "check_completeness",
+      "type": "boolean"
+    },
+    {
+      "default": true,
+      "help": "只清网盘侧，分享侧不碰。",
+      "label": "启用清理",
+      "name": "cleanup_enabled",
+      "type": "boolean"
+    },
+    {
+      "default": 10,
+      "help": "无视频且无变化满此分钟才删。",
+      "label": "无视频无变化清理（分钟）",
+      "name": "cleanup_delay_minutes",
+      "type": "number"
+    },
+    {
+      "help": "留空按本体映射自动找。",
+      "label": "本地普通strm库路径（可空）",
+      "name": "local_strm_root",
+      "type": "text"
+    },
+    {
+      "default": false,
+      "label": "演练模式（只判断不移动不删除）",
+      "name": "dry_run",
+      "type": "boolean"
+    },
+    {
+      "default": "",
+      "help": "留空读本体已配地址。",
+      "label": "Emby地址",
+      "name": "emby_url",
+      "type": "text"
+    },
+    {
+      "help": "留空读本体已配密钥，勿分享。",
+      "label": "Emby API密钥（可空）",
+      "name": "emby_api_key",
+      "type": "password"
+    },
+    {
+      "help": "留空读本体路径映射。",
+      "label": "Emby侧strm根路径",
+      "name": "emby_path_prefix",
+      "type": "text"
+    },
+    {
+      "help": "留空自动认。",
+      "label": "本机strm根路径（可空）",
+      "name": "emby_host_prefix",
+      "type": "text"
     }
-   ],
-   "type": "select"
-  },
-  {
-   "help": "系统工具-实用工具-OpenAPI 创建，存本机 settings.json",
-   "label": "OpenAPI令牌（必填）",
-   "name": "token",
-   "type": "password"
-  },
-  {
-   "help": "真目录，只填这一个。主目录如 影视媒体库，或子分类 影视媒体库/剧集/日韩剧集；填 ID 或路径，路径从 115 根逐层用 / 分隔，不要开头 /、不要「115网盘」前缀、目录名须与 115 一致",
-   "label": "监控目录（真目录，只填这一个）",
-   "name": "staging_folder_id",
-   "type": "text"
-  },
-  {
-   "help": "勿填：本体自建分享选任意空目录当中转（勿放文件、关定时扫描），插件自动读",
-   "label": "本体中转目录（自动读取，勿填）",
-   "name": "target_folder_id",
-   "type": "text"
-  },
-  {
-   "default": 30,
-   "help": "定时检查的最小间隔；每轮判定 60、放行 20，首扫多轮。手动不受限",
-   "label": "检查间隔（分钟）",
-   "name": "interval_minutes",
-   "type": "number"
-  },
-  {
-   "default": true,
-   "label": "启用守门",
-   "name": "enabled",
-   "type": "boolean"
-  },
-  {
-   "default": true,
-   "help": "开：电影直放，剧集完结/按季集齐才放行。关：有视频直放（清理照常）",
-   "label": "检查完整性",
-   "name": "check_completeness",
-   "type": "boolean"
-  },
-  {
-   "default": true,
-   "help": "无视频片目删进 115 回收站；已放行清网盘侧普通 strm+附属，分享侧不碰",
-   "label": "启用清理",
-   "name": "cleanup_enabled",
-   "type": "boolean"
-  },
-  {
-   "default": 10,
-   "help": "无视频且内容连续无变化满此分钟才删，防刚转存误删",
-   "label": "无视频无变化清理（分钟）",
-   "name": "cleanup_delay_minutes",
-   "type": "number"
-  },
-  {
-   "help": "留空按本体映射自动找；映射不对才填。分享侧永不删",
-   "label": "本地普通strm库路径（可空）",
-   "name": "local_strm_root",
-   "type": "text"
-  },
-  {
-   "default": false,
-   "label": "演练模式（只判断不移动不删除）",
-   "name": "dry_run",
-   "type": "boolean"
-  },
-  {
-   "default": "",
-   "help": "留空读本体已配地址",
-   "label": "Emby地址",
-   "name": "emby_url",
-   "type": "text"
-  },
-  {
-   "help": "留空读本体已配密钥，都空不通知；存本机勿分享",
-   "label": "Emby API密钥（可空）",
-   "name": "emby_api_key",
-   "type": "password"
-  },
-  {
-   "help": "留空读本体路径映射（默认 /strm），不同才改",
-   "label": "Emby侧strm根路径",
-   "name": "emby_path_prefix",
-   "type": "text"
-  },
-  {
-   "help": "留空自动认，路径换算不对才填",
-   "label": "本机strm根路径（可空）",
-   "name": "emby_host_prefix",
-   "type": "text"
-  }
- ],
- "name": "完整性守门分享",
- "schema_version": 1,
- "timeout": 600,
- "ui": {
-  "components": [
-   {
-    "style": {
-     "tone": "warning"
-    },
-    "text": "两目录别搞混：①本体自建分享选任意空目录当中转（勿放文件、关定时扫描，插件自动读）；②插件监控目录才是真目录，如 影视媒体库 或 影视媒体库/剧集/日韩剧集，填 ID 或路径（不要开头 /、不要「115网盘」前缀）。先演练再关演练；定时选「定时守门检查」。电影直放、剧集按季集齐放行；分享勿取消，取消 strm 播不了。",
-    "type": "alert"
-   }
   ],
-  "layout": "stack"
- },
- "version": "0.3.6"
+  "name": "完整性守门分享",
+  "schema_version": 1,
+  "timeout": 600,
+  "ui": {
+    "components": [
+      {
+        "style": {
+          "tone": "warning"
+        },
+        "text": "监控填真目录，中转用本体空目录，先演练再真实运行。",
+        "type": "alert"
+      }
+    ],
+    "layout": "stack"
+  },
+  "version": "0.3.7"
 }
