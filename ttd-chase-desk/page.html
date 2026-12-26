@@ -6,14 +6,23 @@
     </div>
     <div class="cd-head-btns">
       <button type="button" id="cd-refresh" class="cd-btn">刷新</button>
+      <button type="button" id="cd-add" class="cd-btn">添加订阅</button>
       <button type="button" id="cd-run" class="cd-btn primary">立即追更</button>
-      <button type="button" id="cd-settings" class="cd-btn">追更设置</button>
     </div>
   </header>
   <div id="cd-banner" class="cd-banner" hidden></div>
   <nav class="cd-tabs">
     <button type="button" data-tab="subs" class="on">我的订阅</button>
     <button type="button" data-tab="history">运行记录</button>
+    <button type="button" data-tab="settings">设置</button>
   </nav>
   <main id="cd-main"><div class="cd-loading">正在加载…</div></main>
+  <div id="cd-modal" class="cd-modal" hidden>
+    <div class="cd-modal-box" role="dialog" aria-modal="true">
+      <div class="cd-modal-head"><b id="cd-modal-title"></b>
+        <button type="button" id="cd-modal-close" class="cd-btn small">关闭</button></div>
+      <div id="cd-modal-body"></div>
+      <div id="cd-modal-foot" class="cd-modal-foot"></div>
+    </div>
+  </div>
 </div>

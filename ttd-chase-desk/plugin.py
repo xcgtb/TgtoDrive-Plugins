@@ -398,7 +398,7 @@ def _page_req(params, path, method='GET', data=None, timeout=10):
     import json, urllib.request
     token = (params.get('token') or '').strip()
     if not token:
-        raise RuntimeError('请先在「追更设置」填 OpenAPI 令牌并保存。')
+        raise RuntimeError('请先在「追更订阅 → 设置」填 OpenAPI 令牌并保存。')
     base = (params.get('base') or 'http://127.0.0.1:12366').rstrip('/')
     r = urllib.request.Request(
         base + path, method=method,
@@ -522,6 +522,14 @@ def _list_subs(params, context):
             'poster_url': poster, 'targets': targets,
             'pending': pending.get(s['id'], 0),
             'max_points': (s.get('preferences') or {}).get('max_points'),
+            'tmdb_id': s.get('tmdb_id') or s.get('external_id'),
+            'transfer_mode': s.get('transfer_mode'),
+            'sharer': ((s.get('rules') or [{}])[0].get('preferences') or
+                       s.get('preferences') or {}).get('sharer') or '',
+            'must_contain': ((s.get('rules') or [{}])[0].get('preferences') or
+                             s.get('preferences') or {}).get('must_contain') or [],
+            'resolutions': ((s.get('rules') or [{}])[0].get('preferences') or
+                            s.get('preferences') or {}).get('resolutions') or [],
         })
     return {
         'subs': out,
@@ -530,6 +538,8 @@ def _list_subs(params, context):
             'hdhaven_global_max_points': int(
                 params.get('hdhaven_global_max_points') or 0),
             'token_saved': bool((params.get('token') or '').strip()),
+            'hdhaven_token_saved': bool(
+                (params.get('hdhaven_token') or '').strip()),
         },
     }
 
@@ -578,6 +588,196 @@ def _history(params, context):
     return {'runs': rows[:30], 'ledger': ledger_rows[:30], 'body': body}
 
 
+def _settings_path(context):
+    return Path((context or {}).get('data_dir') or '.').parent / 'settings.json'
+
+
+def _save_settings(params, payload, context):
+    import json, time
+    new = dict(params or {})
+    token = str(payload.get('token') or '').strip()
+    if token:
+        # 先用新令牌验证，通了才落盘，避免把好令牌覆盖坏
+        _page_req({**new, 'token': token}, '/api/media/subscriptions')
+        new['token'] = token
+    if payload.get('clear_hdhaven_token'):
+        new['hdhaven_token'] = ''
+    elif str(payload.get('hdhaven_token') or '').strip():
+        new['hdhaven_token'] = str(payload['hdhaven_token']).strip()
+    new['hdhaven_enabled'] = bool(payload.get('hdhaven_enabled', True))
+    try:
+        pts = int(payload.get('hdhaven_global_max_points') or 0)
+    except (TypeError, ValueError):
+        raise ValueError('栖影全局积分上限必须是整数。')
+    if pts < 0 or pts > 100000:
+        raise ValueError('栖影全局积分上限超出范围。')
+    new['hdhaven_global_max_points'] = pts
+    new.setdefault('action', 'fix')
+    path = _settings_path(context)
+    doc = {}
+    try:
+        doc = json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        doc = {}
+    if not isinstance(doc, dict):
+        doc = {}
+    doc['params'] = new
+    doc['saved_at'] = int(time.time())
+    atomic(path, json.dumps(doc, ensure_ascii=False).encode(), 0o600)
+    return {'message': '设置已保存', 'settings': {
+        'hdhaven_enabled': new['hdhaven_enabled'],
+        'hdhaven_global_max_points': pts,
+        'token_saved': bool((new.get('token') or '').strip()),
+        'hdhaven_token_saved': bool((new.get('hdhaven_token') or '').strip())}}
+
+
+def _sub_payload(payload, current=None):
+    """按旧版编辑规则组装订阅 payload；current 为现有订阅（编辑）或 None（新增）。"""
+    disks = [d for d in (payload.get('disks') or [])
+             if d in ('115', 'guangya', '123')]
+    disks = list(dict.fromkeys(disks))
+    if not disks:
+        raise ValueError('至少选一个转存网盘。')
+    try:
+        points = int(payload.get('points') or 0)
+        interval = int(payload.get('interval') or 360)
+        season = int(payload.get('season') or 0)
+    except (TypeError, ValueError):
+        raise ValueError('积分上限/检查间隔/季必须是整数。')
+    if points < 0 or points > 100000:
+        raise ValueError('积分上限超出范围。')
+    if interval < 5 or interval > 10080:
+        raise ValueError('检查间隔需在 5 分钟到 7 天之间。')
+    if season < 0 or season > 100:
+        raise ValueError('季数超出范围。')
+    cur = current or {}
+    metadata = dict(cur.get('metadata') or {})
+    media_type = cur.get('media_type') or cur.get('entity_type') or payload.get('media_type') or 'tv'
+    if media_type == 'tv':
+        old_season = int(metadata.get('season') or 0)
+        metadata['season'] = season or None
+        if season != old_season:
+            metadata['episode'] = None
+    old_rule = (cur.get('rules') or [{}])[0]
+    pref = dict(old_rule.get('preferences') or cur.get('preferences') or {})
+    quality = payload.get('quality') or 'keep'
+    if quality == '2160p':
+        pref['resolutions'] = ['2160p', '1080p']
+    elif quality == '1080p':
+        pref['resolutions'] = ['1080p', '2160p']
+    pref['sharer'] = str(payload.get('sharer') or '').strip()
+    kw = payload.get('keywords')
+    if isinstance(kw, str):
+        kw = [x.strip() for x in kw.replace('，', ',').split(',') if x.strip()]
+    pref['must_contain'] = [str(x).strip() for x in (kw or []) if str(x).strip()]
+    names = {'115': '115', 'guangya': '光鸭', '123': '123'}
+    rules = []
+    for k in disks:
+        old = next((r for r in (cur.get('rules') or [])
+                    if r.get('target_provider') == k), {})
+        rule = {'name': '自动追更 ' + names[k], 'enabled': True,
+                'message_keywords': [], 'must_contain': [],
+                'must_not_contain': []}
+        rule.update(old)
+        rule.update({'target_provider': k, 'max_points': points,
+                     'preferences': pref, 'enabled': True})
+        rules.append(rule)
+    out = {'metadata': metadata, 'interval_minutes': interval,
+           'target_provider': disks[0],
+           'preferences': {**(cur.get('preferences') or {}), **pref,
+                           'max_points': points},
+           'rules': rules, 'enabled': bool(payload.get('enabled', True))}
+    return out
+
+
+def _get_sub(params, sid):
+    subs = _page_req(params, '/api/media/subscriptions').get('data') or []
+    return next((s for s in subs if s.get('id') == sid), None)
+
+
+def _edit_sub(params, payload):
+    sid = payload.get('id')
+    if not isinstance(sid, int) or sid <= 0:
+        raise ValueError('订阅编号无效，请刷新页面。')
+    cur = _get_sub(params, sid)
+    if not cur:
+        raise ValueError('订阅不存在，请刷新页面。')
+    body = _sub_payload(payload, cur)
+    _page_req(params, '/api/media/subscriptions/%d' % sid,
+              method='PATCH', data=body)
+    after = _get_sub(params, sid) or {}
+    disks = [r.get('target_provider') for r in (after.get('rules') or [])
+             if r.get('enabled') is not False]
+    return {'message': '已保存修改', 'id': sid,
+            'enabled': bool(after.get('enabled')),
+            'interval_minutes': after.get('interval_minutes'),
+            'disks': disks,
+            'max_points': (after.get('preferences') or {}).get('max_points')}
+
+
+def _add_sub(params, payload):
+    item = payload.get('item') or {}
+    tmdb = item.get('tmdb_id')
+    if not isinstance(tmdb, int) or tmdb <= 0:
+        raise ValueError('作品编号无效。')
+    subs = _page_req(params, '/api/media/subscriptions').get('data') or []
+    media_type = item.get('media_type') or 'tv'
+    if any(str(s.get('tmdb_id') or s.get('external_id')) == str(tmdb)
+           and (s.get('media_type') or s.get('entity_type')) == media_type
+           for s in subs):
+        raise ValueError('此作品已订阅，请刷新后查看。')
+    body = _sub_payload({**payload, 'media_type': media_type})
+    body.update({'source': 'tmdb', 'entity_type': media_type,
+                 'media_type': media_type, 'external_id': str(tmdb),
+                 'tmdb_id': tmdb, 'title': item.get('title') or '未命名',
+                 'original_title': item.get('original_title') or '',
+                 'poster_url': item.get('poster_url') or '',
+                 'year': item.get('year') or '',
+                 'transfer_mode': 'manual'})
+    r = _page_req(params, '/api/media/subscriptions', method='POST', data=body)
+    return {'message': '已加入追更', 'result': r.get('data') or {}}
+
+
+def _search_media(params, payload):
+    import urllib.parse
+    q = str(payload.get('q') or '').strip()
+    if not q:
+        raise ValueError('请输入片名。')
+    media_type = payload.get('media_type') if payload.get('media_type') in ('tv', 'movie') else 'tv'
+    qs = urllib.parse.urlencode({'q': q, 'media_type': media_type, 'page': '1'})
+    r = _page_req(params, '/api/media/search?' + qs)
+    rows = (r.get('data') or {}).get('items') or r.get('data') or []
+    if isinstance(rows, dict):
+        rows = rows.get('items') or []
+    out = []
+    for x in rows:
+        tmdb = x.get('tmdb_id') or (x.get('external_id') if x.get('source') == 'tmdb' else None)
+        try:
+            tmdb = int(tmdb)
+        except (TypeError, ValueError):
+            continue
+        if x.get('entity_type') == 'person':
+            continue
+        poster = x.get('poster_url') or ''
+        if not poster.startswith('https://image.tmdb.org/'):
+            poster = ''
+        out.append({'tmdb_id': tmdb, 'title': x.get('title') or '未命名',
+                    'original_title': x.get('original_title') or '',
+                    'year': x.get('year') or (x.get('metadata') or {}).get('year') or '',
+                    'media_type': x.get('entity_type') or x.get('media_type') or media_type,
+                    'poster_url': poster})
+    return {'items': out[:30]}
+
+
+def _providers(params):
+    r = _page_req(params, '/api/media/providers')
+    targets = ((r.get('data') or {}).get('transfer') or {}).get('targets') or {}
+    return {'targets': {k: {'configured': bool((targets.get(k) or {}).get('configured')),
+                             'path': (targets.get(k) or {}).get('path') or
+                             (targets.get(k) or {}).get('folder_name') or ''}
+                        for k in ('115', 'guangya', '123')}}
+
+
 def handle_page_action(action, payload, context):
     params = (context or {}).get('params') or {}
     payload = payload or {}
@@ -590,13 +790,46 @@ def handle_page_action(action, payload, context):
         enabled = bool(payload.get('enabled'))
         _page_req(params, '/api/media/subscriptions/%d' % sid,
                   method='PATCH', data={'enabled': enabled})
-        return {'id': sid, 'enabled': enabled,
-                'message': '已启用追更' if enabled else '已停用追更'}
+        after = _get_sub(params, sid) or {}
+        return {'id': sid, 'enabled': bool(after.get('enabled')),
+                'message': '已继续追更' if enabled else '已暂停追更'}
+    if action == 'edit_sub':
+        return _edit_sub(params, payload)
+    if action == 'add_sub':
+        return _add_sub(params, payload)
+    if action == 'delete_sub':
+        sid = payload.get('id')
+        if not isinstance(sid, int) or sid <= 0:
+            raise ValueError('订阅编号无效，请刷新页面。')
+        _page_req(params, '/api/media/subscriptions/%d' % sid, method='DELETE')
+        if _get_sub(params, sid):
+            raise RuntimeError('删除后仍能读到该订阅，请刷新确认。')
+        return {'id': sid, 'message': '已取消订阅'}
+    if action == 'check_sub':
+        sid = payload.get('id')
+        if not isinstance(sid, int) or sid <= 0:
+            raise ValueError('订阅编号无效，请刷新页面。')
+        r = _page_req(params, '/api/media/subscriptions/%d/run' % sid,
+                      method='POST', data={}, timeout=14)
+        data = r.get('data') or {}
+        if data.get('status') == 'failed':
+            raise RuntimeError(data.get('message') or '检查失败，请看运行记录。')
+        return {'message': data.get('message') or r.get('message') or '已提交检查'}
+    if action == 'search_media':
+        return _search_media(params, payload)
+    if action == 'providers':
+        return _providers(params)
+    if action == 'save_settings':
+        return _save_settings(params, payload, context)
     if action == 'run_now':
-        # 追更一轮可能耗时数分钟，超过页面动作 15 秒上限，不在这里跑；
-        # 页面按钮引导到原生运行入口（追更设置页/插件窗口点运行）。
-        return {'message': '追更一轮耗时较长，请点右上角「追更设置」'
-                           '在原生运行入口点运行，或等定时心跳自动跑。'}
+        # 提交本体插件任务异步跑，不在页面动作 15 秒内等结果
+        r = _page_req(params, '/api/toolbox/plugins/ttd-chase-desk/run',
+                      method='POST',
+                      data={'params': params, 'save_settings': False},
+                      timeout=14)
+        job = (r.get('data') or {}).get('job') or r.get('job') or {}
+        return {'message': '已提交追更，稍后在运行记录看结果',
+                'job_status': job.get('status')}
     if action == 'history':
         return _history(params, context)
     raise ValueError('未知页面动作：%s' % action)

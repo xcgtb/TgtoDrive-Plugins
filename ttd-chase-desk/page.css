@@ -49,3 +49,22 @@
 .cd-sec{font-size:15px;font-weight:700;margin:22px 0 4px}
 .cd-sec:first-child{margin-top:0}
 @media(max-width:640px){.cd{padding:14px 12px 40px}.cd-grid{grid-template-columns:1fr}.cd-head h1{font-size:20px}}
+.cd-btn.small{padding:5px 10px;font-size:12px}
+.cd-btn.danger{color:#dc2626;border-color:#dc2626}
+.cd-card-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+.cd-modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:flex-start;justify-content:center;padding:24px 12px;z-index:50;overflow:auto}
+.cd-modal[hidden]{display:none}
+.cd-modal-box{background:var(--ttd-bg,#fff);color:var(--ttd-text);border:1px solid var(--ttd-border);border-radius:16px;max-width:560px;width:100%;padding:18px}
+.cd-modal-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+.cd-modal-head b{font-size:16px}
+.cd-modal-foot{display:flex;gap:8px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap}
+.cd-form{display:grid;gap:12px}
+.cd-form label{display:grid;gap:5px;font-size:13px;color:var(--ttd-sub)}
+.cd-form input[type=text],.cd-form input[type=number],.cd-form input[type=password],.cd-form input[type=search],.cd-form select{border:1px solid var(--ttd-border);border-radius:10px;padding:9px 11px;background:transparent;color:var(--ttd-text);font-size:14px;width:100%}
+.cd-checks{display:flex;gap:14px;flex-wrap:wrap;font-size:13px}
+.cd-checks label{display:flex;align-items:center;gap:6px;color:var(--ttd-text)}
+.cd-form .cd-hint{font-size:12px;color:var(--ttd-sub)}
+.cd-results{display:grid;gap:8px;margin-top:10px}
+.cd-result{display:flex;gap:10px;align-items:center;text-align:left;border:1px solid var(--ttd-border);background:transparent;color:var(--ttd-text);border-radius:12px;padding:8px;cursor:pointer;width:100%}
+.cd-result img{width:40px;aspect-ratio:2/3;object-fit:cover;border-radius:6px}
+.cd-result small{color:var(--ttd-sub);display:block}
