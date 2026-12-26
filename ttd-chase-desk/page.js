@@ -24,6 +24,11 @@ async function call(action, payload) {
 
 let tab = 'subs';
 let data = null;
+let historyData = null;
+// 自动刷新/局部刷新状态：写操作进行中或刚完成时，自动刷新不覆盖本地结果
+let refreshing = false, activeOps = 0, mutationSeq = 0;
+let searchSeq = 0, searchTimer = null;
+const AUTO_REFRESH_MS = 45000; // 45 秒，只刷订阅列表局部
 
 const fmtTime = (v) => {
   if (!v) return '';
@@ -45,42 +50,85 @@ function banner(s) {
 function posterSrc(u) {
   return u ? u.replace(/\/t\/p\/(original|w\d+)\//, '/t/p/w185/') : '';
 }
-function renderSubs() {
+function updateSummary() {
   const subs = (data && data.subs) || [];
   const on = subs.filter((x) => x.enabled).length;
   $('#cd-summary').textContent = subs.length
     ? on + ' 部追更中' + (subs.length - on ? ' · ' + (subs.length - on) + ' 部已暂停' : '')
     : '还没有订阅';
+}
+function cardHtml(x) {
+  const have = (x.targets || []).map((t) =>
+    esc(DISKS[t.provider] || t.provider) + ' ' +
+    (t.have_ep >= 999 ? '全集' : '第' + (t.have_ep || 0) + '集')).join(' · ');
+  const state = !x.enabled ? '已暂停'
+    : x.status === 'failed' ? '检查失败'
+    : x.status === 'running' ? '检查中' : '追更中';
+  const meta = [state, have,
+    x.enabled && x.next_check_at ? '下次 ' + fmtTime(x.next_check_at) : '']
+    .filter(Boolean).join(' · ');
+  return '<article class="cd-card' + (x.enabled ? '' : ' off') +
+    '" data-sub-id="' + x.id + '">' +
+    '<div class="cd-poster">' + esc(x.title) +
+    (x.poster_url ? '<img loading="lazy" decoding="async" fetchpriority="low" referrerpolicy="no-referrer" src="' +
+      esc(posterSrc(x.poster_url)) + '" alt="">' : '') + '</div>' +
+    '<div class="cd-info"><div class="cd-title">' + esc(x.title) +
+    (x.year ? ' <span class="cd-year">' + esc(x.year) + '</span>' : '') + '</div>' +
+    '<div class="cd-meta">' + meta + '</div>' +
+    '<div class="cd-card-actions">' +
+    '<button type="button" class="cd-btn small" data-act="check" data-id="' + x.id + '">立即检查</button>' +
+    '<button type="button" class="cd-btn small" data-act="edit" data-id="' + x.id + '">编辑</button>' +
+    '<span class="cd-more-wrap"><button type="button" class="cd-btn small" data-act="more" data-id="' + x.id + '" aria-label="更多操作">···</button>' +
+    '<span class="cd-menu" hidden>' +
+    '<button type="button" data-act="toggle" data-id="' + x.id + '">' + (x.enabled ? '暂停追更' : '继续追更') + '</button>' +
+    '<button type="button" class="danger" data-act="delete" data-id="' + x.id + '">取消订阅</button>' +
+    '</span></span></div></div></article>';
+}
+function renderSubs() {
+  const subs = (data && data.subs) || [];
+  updateSummary();
   if (!subs.length) {
     $('#cd-main').innerHTML = '<div class="cd-empty"><strong>还没有订阅</strong>' +
-      '在影视发现点开作品详情，点「追更订阅」加入；也可以点「添加订阅」搜索添加。</div>';
+      '在影视发现点开作品详情，点「追更订阅」加入；也可以点「添加订阅」搜索添加。' +
+      '<span class="cd-empty-hint">若本体订阅页里有订阅、这里却为空，点右上「刷新」；仍为空请到「设置」确认令牌已保存。</span></div>';
     return;
   }
-  $('#cd-main').innerHTML = '<div class="cd-grid">' + subs.map((x) => {
-    const have = (x.targets || []).map((t) =>
-      esc(DISKS[t.provider] || t.provider) + ' ' +
-      (t.have_ep >= 999 ? '全集' : '第' + (t.have_ep || 0) + '集')).join(' · ');
-    const state = !x.enabled ? '已暂停'
-      : x.status === 'failed' ? '检查失败' : '追更中';
-    const meta = [state, have,
-      x.enabled && x.next_check_at ? '下次 ' + fmtTime(x.next_check_at) : '']
-      .filter(Boolean).join(' · ');
-    return '<article class="cd-card' + (x.enabled ? '' : ' off') + '">' +
-      '<div class="cd-poster">' + esc(x.title) +
-      (x.poster_url ? '<img loading="lazy" decoding="async" fetchpriority="low" referrerpolicy="no-referrer" src="' +
-        esc(posterSrc(x.poster_url)) + '" alt="">' : '') + '</div>' +
-      '<div class="cd-info"><div class="cd-title">' + esc(x.title) +
-      (x.year ? ' <span class="cd-year">' + esc(x.year) + '</span>' : '') + '</div>' +
-      '<div class="cd-meta">' + meta + '</div>' +
-      '<div class="cd-card-actions">' +
-      '<button type="button" class="cd-btn small" data-act="check" data-id="' + x.id + '">立即检查</button>' +
-      '<button type="button" class="cd-btn small" data-act="edit" data-id="' + x.id + '">编辑</button>' +
-      '<span class="cd-more-wrap"><button type="button" class="cd-btn small" data-act="more" data-id="' + x.id + '" aria-label="更多操作">···</button>' +
-      '<span class="cd-menu" hidden>' +
-      '<button type="button" data-act="toggle" data-id="' + x.id + '">' + (x.enabled ? '暂停追更' : '继续追更') + '</button>' +
-      '<button type="button" class="danger" data-act="delete" data-id="' + x.id + '">取消订阅</button>' +
-      '</span></span></div></div></article>';
-  }).join('') + '</div>';
+  $('#cd-main').innerHTML = '<div class="cd-grid">' +
+    subs.map(cardHtml).join('') + '</div>';
+}
+// 操作后只换这一张卡，不整页重拉、不动其他卡片/海报/滚动位置
+function replaceCard(x) {
+  updateSummary();
+  const el = root.querySelector('[data-sub-id="' + x.id + '"]');
+  if (!el || tab !== 'subs') { if (tab === 'subs') renderSubs(); return; }
+  const tmp = document.createElement('div');
+  tmp.innerHTML = cardHtml(x);
+  el.replaceWith(tmp.firstElementChild);
+}
+function removeCard(id) {
+  const el = root.querySelector('[data-sub-id="' + id + '"]');
+  if (el) el.remove();
+  updateSummary();
+  if (!((data && data.subs) || []).length) renderSubs();
+}
+// 首次加载骨架屏（已有数据时刷新不再闪骨架）
+function skeletonHtml(kind) {
+  if (kind === 'logs') {
+    return '<div class="cd-skel" role="status" aria-label="正在加载记录">' +
+      '<div class="cd-skel-log"><i></i><i></i></div>'.repeat(5) + '</div>';
+  }
+  return '<div class="cd-grid cd-skel" role="status" aria-label="正在加载订阅">' +
+    ('<div class="cd-skel-card"><span class="cd-skel-poster"></span>' +
+     '<span class="cd-skel-lines"><i></i><i></i><i></i></span></div>').repeat(6) +
+    '</div>';
+}
+// 弹窗开着 / 正在输入 / ···菜单开着时，自动刷新一律跳过不打扰
+function isEditing() {
+  if (!$('#cd-modal').hidden) return true;
+  const a = root.activeElement || document.activeElement;
+  if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName || '')) return true;
+  if (a && a.isContentEditable) return true;
+  return !!root.querySelector('.cd-menu:not([hidden])');
 }
 
 async function toggle(btn, idArg) {
@@ -89,15 +137,57 @@ async function toggle(btn, idArg) {
   if (!sub) return;
   const next = !sub.enabled;
   btn.disabled = true;
+  activeOps++;
   try {
     const r = await call('toggle_sub', { id: id, enabled: next });
     sub.enabled = r.enabled;
-    renderSubs();
+    mutationSeq++;
+    replaceCard(sub);
     TTD.notify('《' + sub.title + '》' + r.message, 'success');
   } catch (e) {
     TTD.notify(e.message || '操作失败', 'error');
     btn.disabled = false;
+  } finally { activeOps--; }
+}
+
+// ---- 运行记录无新集合并：连续无新集条目汇总一行，有变化/失败单独显示 ----
+// 单轮消息里的多处「无新集」也折成一句，完整原文在展开详情里保留。
+function runSegments(msg) {
+  return String(msg || '').replace(/^追更完成：/, '')
+    .split(/[；\n]/).map((x) => x.trim()).filter(Boolean);
+}
+function isNoNewSeg(seg) {
+  return /无新集|没有需要补转的新集|无到期订阅跳过|未到检查间隔跳过|栖影联动已关闭/.test(seg) ||
+    /^栖影联动子预算 \d+\/\d+$/.test(seg) || /^栖影积分余额/.test(seg);
+}
+function summarizeRun(r) {
+  const segs = runSegments(r && r.message);
+  const keep = segs.filter((x) => !isNoNewSeg(x));
+  const n = segs.length - keep.length;
+  return { keep: keep, noNew: n, total: segs.length,
+    summary: keep.length
+      ? keep.join('；') + (n ? '；另 ' + n + ' 处无新集' : '')
+      : '暂无新集' + (n > 1 ? '（' + n + ' 处）' : '') };
+}
+function isNoNewRun(r) {
+  const sm = summarizeRun(r);
+  return !r.drill && sm.total > 0 && sm.keep.length === 0;
+}
+function isNoNewBody(b) {
+  if (b.transferred_count) return false;
+  if (b.status === 'no_update' || b.status === 'skipped') return true;
+  return (!b.status || b.status === 'success') &&
+    /无新|没有.*新|暂无更新|无更新|未发现/.test(b.message || '');
+}
+// 连续同类（无新集）条目归一组；有变化/失败的条目自成一组、打断合并
+function groupConsecutive(list, pred) {
+  const out = [];
+  for (const item of list) {
+    const last = out[out.length - 1];
+    if (pred(item) && last && last.merged) last.items.push(item);
+    else out.push({ merged: !!pred(item), items: [item] });
   }
+  return out;
 }
 
 function renderHistory(h) {
@@ -106,13 +196,31 @@ function renderHistory(h) {
   const detail = (rows) => '<div class="cd-log-detail" hidden>' + rows.filter(Boolean).map((r) =>
     '<div><span>' + esc(r[0]) + '</span><b>' + esc(r[1]) + '</b></div>').join('') + '</div>';
   let html = '<div class="cd-sec">追更运行记录</div>';
-  html += runs.length ? '<div class="cd-logs">' + runs.map((r) =>
-    '<div class="cd-log" data-expand><div class="cd-log-head"><b>' +
-    (r.drill ? '演练' : '追更检查') + '</b><time>' + esc(fmtTime(r.at)) +
-    '</time>' + chev + '</div><p>' + esc(r.message) + '</p>' +
-    detail([['时间', fmtTime(r.at)], ['类型', r.drill ? '演练' : '追更检查'],
-      ['完整结果', r.message || '']]) + '</div>').join('') + '</div>'
-    : '<div class="cd-empty">还没有插件运行记录，定时心跳或手动运行后会出现在这里。</div>';
+  if (!runs.length) {
+    html += '<div class="cd-empty">还没有插件运行记录，定时心跳或手动运行后会出现在这里。</div>';
+  } else {
+    html += '<div class="cd-logs">' + groupConsecutive(runs, isNoNewRun).map((g) => {
+      if (g.items.length > 1) {
+        const latest = g.items[0], earliest = g.items[g.items.length - 1];
+        const places = g.items.reduce((a, r) => a + summarizeRun(r).noNew, 0);
+        return '<div class="cd-log merged" data-expand><div class="cd-log-head"><b>' +
+          '暂无新集 · 连续 ' + g.items.length + ' 轮</b>' +
+          '<span class="cd-badge"><i></i>已合并</span><time>' +
+          esc(fmtTime(latest.at)) + '</time>' + chev + '</div><p>' +
+          esc(fmtTime(earliest.at) + ' – ' + fmtTime(latest.at) + ' 共 ' +
+            g.items.length + ' 轮检查均无新集' +
+            (places > g.items.length ? '（共 ' + places + ' 处）' : '') +
+            '，点开看每轮原文') + '</p>' +
+          detail(g.items.map((r) => [fmtTime(r.at), r.message || ''])) + '</div>';
+      }
+      const r = g.items[0];
+      return '<div class="cd-log" data-expand><div class="cd-log-head"><b>' +
+        (r.drill ? '演练' : '追更检查') + '</b><time>' + esc(fmtTime(r.at)) +
+        '</time>' + chev + '</div><p>' + esc(summarizeRun(r).summary) + '</p>' +
+        detail([['时间', fmtTime(r.at)], ['类型', r.drill ? '演练' : '追更检查'],
+          ['完整结果', r.message || '']]) + '</div>';
+    }).join('') + '</div>';
+  }
   if (ledger.length) {
     const titles = {};
     ((data && data.subs) || []).forEach((x) => { titles[x.id] = x.title; });
@@ -131,23 +239,42 @@ function renderHistory(h) {
   }
   if (body.length) {
     html += '<div class="cd-sec">本体订阅检查记录</div><div class="cd-logs">' +
-      body.map((b) => '<div class="cd-log" data-expand><div class="cd-log-head"><b>' +
-        esc(b.title || '到期检查') + '</b><span class="cd-badge">' +
-        esc(STATUS[b.status] || b.status || '') + '</span><time>' +
-        esc(fmtTime(b.started_at)) + '</time>' + chev + '</div><p>' +
-        esc([b.trigger_type === 'scheduled' ? '定时' : '手动',
-          '候选 ' + (b.selected_count == null ? 0 : b.selected_count),
-          '转存 ' + (b.transferred_count == null ? 0 : b.transferred_count),
-          b.message || ''].filter(Boolean).join(' · ')) +
-        '</p>' + detail([['时间', fmtTime(b.started_at)],
-          ['状态', STATUS[b.status] || b.status || ''],
-          ['触发', b.trigger_type === 'scheduled' ? '定时' : '手动'],
-          ['候选', String(b.selected_count == null ? 0 : b.selected_count)],
-          ['转存', String(b.transferred_count == null ? 0 : b.transferred_count)],
-          ['完整结果', b.message || '']]) + '</div>').join('') + '</div>';
+      groupConsecutive(body, isNoNewBody).map((g) => {
+        if (g.items.length > 1) {
+          const latest = g.items[0], earliest = g.items[g.items.length - 1];
+          const titles = [...new Set(g.items.map((b) => b.title).filter(Boolean))];
+          return '<div class="cd-log merged" data-expand><div class="cd-log-head"><b>' +
+            '暂无更新 · 连续 ' + g.items.length + ' 次</b>' +
+            '<span class="cd-badge"><i></i>已合并</span><time>' +
+            esc(fmtTime(latest.started_at)) + '</time>' + chev + '</div><p>' +
+            esc(fmtTime(earliest.started_at) + ' – ' + fmtTime(latest.started_at) +
+              ' 共 ' + g.items.length + ' 次检查暂无更新' +
+              (titles.length ? '：' + titles.slice(0, 4).join('、') +
+                (titles.length > 4 ? ' 等 ' + titles.length + ' 部' : '') : '')) +
+            '</p>' + detail(g.items.map((b) => [
+              fmtTime(b.started_at),
+              [b.title || '到期检查', STATUS[b.status] || b.status || '',
+               b.message || ''].filter(Boolean).join(' · ')])) + '</div>';
+        }
+        const b = g.items[0];
+        return '<div class="cd-log" data-expand><div class="cd-log-head"><b>' +
+          esc(b.title || '到期检查') + '</b><span class="cd-badge">' +
+          esc(STATUS[b.status] || b.status || '') + '</span><time>' +
+          esc(fmtTime(b.started_at)) + '</time>' + chev + '</div><p>' +
+          esc([b.trigger_type === 'scheduled' ? '定时' : '手动',
+            '候选 ' + (b.selected_count == null ? 0 : b.selected_count),
+            '转存 ' + (b.transferred_count == null ? 0 : b.transferred_count),
+            b.message || ''].filter(Boolean).join(' · ')) +
+          '</p>' + detail([['时间', fmtTime(b.started_at)],
+            ['状态', STATUS[b.status] || b.status || ''],
+            ['触发', b.trigger_type === 'scheduled' ? '定时' : '手动'],
+            ['候选', String(b.selected_count == null ? 0 : b.selected_count)],
+            ['转存', String(b.transferred_count == null ? 0 : b.transferred_count)],
+            ['完整结果', b.message || '']]) + '</div>';
+      }).join('') + '</div>';
   }
   $('#cd-main').innerHTML = html;
-  document.querySelectorAll('#cd-main .cd-log[data-expand]').forEach((el) => {
+  root.querySelectorAll('.cd-log[data-expand]').forEach((el) => {
     el.addEventListener('click', () => {
       const d = el.querySelector('.cd-log-detail');
       const open = el.classList.toggle('open');
@@ -164,7 +291,11 @@ function modal(title, body, foot) {
   $('#cd-modal-foot').innerHTML = foot || '';
   $('#cd-modal').hidden = false;
 }
-function closeModal() { $('#cd-modal').hidden = true; }
+function closeModal() {
+  $('#cd-modal').hidden = true;
+  searchSeq++; // 作废未回来的搜索结果，关弹窗后不再回填
+  if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
+}
 $('#cd-modal-close').addEventListener('click', closeModal);
 $('#cd-modal').addEventListener('click', (e) => {
   if (e.target === $('#cd-modal')) closeModal();
@@ -200,8 +331,16 @@ function renderSettings() {
         clear_hdhaven_token: $('#set-hd-clear').checked });
       if (data) data.settings = r.settings;
       banner(r.settings);
+      mutationSeq++;
+      // 只清密码框，不整表重渲染（保留滚动/焦点/其他输入）
+      $('#set-token').value = '';
+      $('#set-token').placeholder = '已保存，留空不改';
+      $('#set-hd-token').value = '';
+      if (r.settings.hdhaven_token_saved) {
+        $('#set-hd-token').placeholder = '已保存，留空不改';
+      }
+      $('#set-hd-clear').checked = false;
       TTD.notify(r.message, 'success');
-      renderSettings();
     } catch (err) { TTD.notify(err.message || '保存失败', 'error'); }
   });
 }
@@ -273,12 +412,33 @@ async function openEdit(id) {
     '<button type="button" class="cd-btn primary" id="ed-save">保存修改</button>');
   $('#ed-cancel').addEventListener('click', closeModal);
   $('#ed-save').addEventListener('click', async () => {
+    const payload = collectEdit();
+    activeOps++;
     try {
-      const r = await call('edit_sub', { id: id, ...collectEdit() });
+      const r = await call('edit_sub', { id: id, ...payload });
       closeModal();
+      // 用后端回执+本次表单值更新本地这一张卡，不整页重拉列表/记录
+      const x = (data.subs || []).find((v) => v.id === id);
+      if (x) {
+        x.enabled = r.enabled != null ? r.enabled : payload.enabled;
+        x.interval_minutes = r.interval_minutes || payload.interval;
+        x.max_points = r.max_points != null ? r.max_points : payload.points;
+        x.sharer = payload.sharer;
+        x.season = payload.season;
+        x.must_contain = String(payload.keywords || '')
+          .replace(/，/g, ',').split(',').map((v) => v.trim()).filter(Boolean);
+        if (payload.quality !== 'keep') x.resolutions = [payload.quality];
+        const have = {};
+        (x.targets || []).forEach((t) => { have[t.provider] = t.have_ep; });
+        const disks = (r.disks && r.disks.length) ? r.disks : payload.disks;
+        x.targets = disks.map((d) => ({ provider: d,
+          have_ep: have[d] || 0, max_points: payload.points }));
+        mutationSeq++;
+        replaceCard(x);
+      }
       TTD.notify(r.message, 'success');
-      await load();
     } catch (e) { TTD.notify(e.message || '保存失败', 'error'); }
+    finally { activeOps--; }
   });
 }
 
@@ -291,12 +451,16 @@ function confirmDelete(id) {
     '<button type="button" class="cd-btn danger" id="del-ok">确认取消订阅</button>');
   $('#del-cancel').addEventListener('click', closeModal);
   $('#del-ok').addEventListener('click', async () => {
+    activeOps++;
     try {
       const r = await call('delete_sub', { id: id });
       closeModal();
+      if (data) data.subs = (data.subs || []).filter((v) => v.id !== id);
+      mutationSeq++;
+      removeCard(id);
       TTD.notify(r.message, 'success');
-      await load();
     } catch (e) { TTD.notify(e.message || '删除失败', 'error'); }
+    finally { activeOps--; }
   });
 }
 
@@ -309,12 +473,18 @@ function confirmCheck(id) {
     '<button type="button" class="cd-btn primary" id="chk-ok">确认立即检查</button>');
   $('#chk-cancel').addEventListener('click', closeModal);
   $('#chk-ok').addEventListener('click', async () => {
+    activeOps++;
     try {
       const r = await call('check_sub', { id: id });
       closeModal();
+      x.status = 'running';
+      mutationSeq++;
+      replaceCard(x);
       TTD.notify(r.message, 'success');
-      await load();
+      // 稍后只静默刷订阅列表看结果（弹窗/输入中会自动跳过，等自动刷新）
+      setTimeout(() => refreshSubs(), 4000);
     } catch (e) { TTD.notify(e.message || '检查失败', 'error'); }
+    finally { activeOps--; }
   });
 }
 
@@ -335,12 +505,15 @@ async function openAdd(prefill) {
     '<div><button type="submit" class="cd-btn primary">搜索</button></div></form>' +
     '<div id="add-results" class="cd-results"></div>', '');
   const doSearch = async () => {
+    const seq = ++searchSeq;
     const box = $('#add-results');
+    if (!box) return;
     box.innerHTML = '<div class="cd-loading">正在搜索…</div>';
     try {
       const mediaType = root.querySelector('[name=add-type]:checked').value;
       const r = await call('search_media',
         { q: $('#add-q').value, media_type: mediaType });
+      if (seq !== searchSeq || $('#cd-modal').hidden) return; // 旧结果不覆盖新输入
       const items = r.items || [];
       box.innerHTML = items.length ? items.map((it, i) =>
         '<button type="button" class="cd-result" data-pick="' + i + '">' +
@@ -352,11 +525,29 @@ async function openAdd(prefill) {
       box.querySelectorAll('[data-pick]').forEach((b) =>
         b.addEventListener('click', () => openAddForm(items[Number(b.dataset.pick)])));
     } catch (err) {
+      if (seq !== searchSeq || $('#cd-modal').hidden) return;
       box.innerHTML = '<div class="cd-empty">' + esc(err.message || '搜索失败') + '</div>';
     }
   };
+  // 输入防抖 300ms：停打 300ms 才搜；中文输入法组字中不搜，组字结束再排
+  const scheduleSearch = () => {
+    if (searchTimer) clearTimeout(searchTimer);
+    if (!$('#add-q').value.trim()) {
+      searchSeq++;
+      $('#add-results').innerHTML = '';
+      return;
+    }
+    searchTimer = setTimeout(doSearch, 300);
+  };
+  $('#add-q').addEventListener('input', (e) => {
+    if (!e.isComposing) scheduleSearch();
+  });
+  $('#add-q').addEventListener('compositionend', scheduleSearch);
+  root.querySelectorAll('[name=add-type]').forEach((r) =>
+    r.addEventListener('change', scheduleSearch));
   $('#cd-search-form').addEventListener('submit', (e) => {
     e.preventDefault();
+    if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
     doSearch();
   });
   if (prefill && prefill.title) doSearch();
@@ -368,27 +559,92 @@ function openAddForm(item) {
     '<button type="button" class="cd-btn primary" id="add-save">开启自动追更</button>');
   $('#add-cancel').addEventListener('click', closeModal);
   $('#add-save').addEventListener('click', async () => {
+    activeOps++;
+    let released = false;
     try {
       const r = await call('add_sub', { item: item, ...collectEdit() });
       closeModal();
-      TTD.notify(r.message, 'success');
       tab = 'subs';
       root.querySelectorAll('[data-tab]').forEach((x) =>
         x.classList.toggle('on', x.dataset.tab === 'subs'));
-      await load();
+      mutationSeq++;
+      activeOps--; released = true; // 列表局部刷新前先释放写锁
+      const ok = await refreshSubs({ force: true });
+      if (!ok && data) renderSubs();
+      TTD.notify(r.message + (ok ? '' : '（列表刷新失败，请点刷新）'), 'success');
     } catch (e) { TTD.notify(e.message || '添加失败', 'error'); }
+    finally { if (!released) activeOps--; }
   });
 }
 
 let pendingChecked = false;
+function subsSig(d) {
+  return JSON.stringify({ subs: (d && d.subs) || [],
+    settings: (d && d.settings) || {} });
+}
+// 只刷订阅列表局部：数据没变不重渲染（不闪海报/不丢滚动/不关菜单）；
+// 弹窗/输入/菜单/后台标签页/写操作中一律跳过（force 仅手动刷新与添加后用）
+async function refreshSubs(opts) {
+  opts = opts || {};
+  if (refreshing || activeOps > 0) return false;
+  if (!opts.force && (tab !== 'subs' || isEditing() || document.hidden)) {
+    return false;
+  }
+  refreshing = true;
+  const seq = mutationSeq;
+  try {
+    const next = await call('list_subs');
+    if (seq !== mutationSeq) return false; // 期间有写操作，旧结果作废
+    const changed = subsSig(next) !== subsSig(data);
+    data = next;
+    banner(data.settings);
+    if (tab === 'subs' && (changed || opts.force)) {
+      const y = window.scrollY || 0;
+      renderSubs();
+      if (y) window.scrollTo(0, y);
+    }
+    // 详情页刚记录的待添加作品：不在编辑时直接打开，不被自动刷新吞掉
+    if (next.pending && next.pending.title && tab === 'subs' && !isEditing()) {
+      pendingChecked = true;
+      openAdd(next.pending);
+    }
+    return true;
+  } catch (e) {
+    if (opts.manual) TTD.notify(e.message || '刷新失败', 'error');
+    return false;
+  } finally { refreshing = false; }
+}
+async function refreshHistory(opts) {
+  opts = opts || {};
+  if (refreshing || activeOps > 0) return false;
+  if (!opts.force && (tab !== 'history' || isEditing() || document.hidden ||
+      root.querySelector('.cd-log.open'))) return false;
+  refreshing = true;
+  try {
+    const next = await call('history');
+    const changed = JSON.stringify(next) !== JSON.stringify(historyData);
+    historyData = next;
+    if (tab === 'history' && (changed || opts.force)) renderHistory(next);
+    return true;
+  } catch (e) {
+    if (opts.manual) TTD.notify(e.message || '读取记录失败', 'error');
+    return false;
+  } finally { refreshing = false; }
+}
 async function load() {
-  $('#cd-main').innerHTML = '<div class="cd-loading">正在加载…</div>';
+  if (!data) { // 首次加载骨架屏；已有数据时保留现画面只刷局部
+    $('#cd-main').innerHTML = skeletonHtml(tab === 'history' ? 'logs' : 'cards');
+  }
   try {
     data = await call('list_subs');
     banner(data.settings);
     if (tab === 'subs') renderSubs();
     else if (tab === 'settings') renderSettings();
-    else renderHistory(await call('history'));
+    else {
+      if (!historyData) $('#cd-main').innerHTML = skeletonHtml('logs');
+      historyData = await call('history');
+      renderHistory(historyData);
+    }
     if (!pendingChecked) {
       pendingChecked = true;
       if (data.pending && data.pending.title) openAdd(data.pending);
@@ -407,19 +663,45 @@ root.querySelectorAll('[data-tab]').forEach((b) =>
       x.classList.toggle('on', x === b));
     if (tab === 'subs') { if (data) renderSubs(); else load(); return; }
     if (tab === 'settings') { if (data) renderSettings(); else load(); return; }
-    $('#cd-main').innerHTML = '<div class="cd-loading">正在加载…</div>';
-    try { renderHistory(await call('history')); }
-    catch (e) { TTD.notify(e.message || '读取记录失败', 'error'); }
+    if (historyData) { // 先用缓存秒开，再静默更新（展开着记录时不打扰）
+      renderHistory(historyData);
+      refreshHistory();
+    } else {
+      $('#cd-main').innerHTML = skeletonHtml('logs');
+      if (!await refreshHistory({ force: true, manual: true }) && !historyData) {
+        $('#cd-main').innerHTML =
+          '<div class="cd-empty"><strong>记录加载失败</strong>请点右上「刷新」重试。</div>';
+      }
+    }
   }));
 
-$('#cd-refresh').addEventListener('click', load);
+$('#cd-refresh').addEventListener('click', async () => {
+  const btn = $('#cd-refresh');
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '刷新中…';
+  try {
+    if (tab === 'subs') await refreshSubs({ force: true, manual: true });
+    else if (tab === 'history') await refreshHistory({ force: true, manual: true });
+    else await load();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+});
 $('#cd-add').addEventListener('click', openAdd);
 $('#cd-run').addEventListener('click', async () => {
   try {
     const r = await call('run_now');
     TTD.notify(r.message, 'success');
+    setTimeout(() => refreshSubs(), 8000);
   } catch (e) { TTD.notify(e.message || '操作失败', 'error'); }
 });
+// 自动刷新：每 45 秒只刷订阅列表局部；编辑弹窗/输入中/菜单开着/页面隐藏时跳过
+const autoTimer = setInterval(() => {
+  if (root.isConnected === false) { clearInterval(autoTimer); return; }
+  if (tab === 'subs') refreshSubs();
+}, AUTO_REFRESH_MS);
 root.addEventListener('error', (e) => {
   if (e.target && e.target.tagName === 'IMG') e.target.remove();
 }, true);

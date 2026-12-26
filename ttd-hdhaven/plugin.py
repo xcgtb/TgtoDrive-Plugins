@@ -1,7 +1,7 @@
 """栖影 HDHaven 站点适配插件（作者 β）。
 
 影视探索站点接入（与 Re0 并排）+ 每日自动签到（普通/赌狗可选、时间可设、机器人通知）。
-每位用户授权自己的栖影账号，积分花自己的。v0.4.4 恢复手动粘贴授权兜底（内网 http 用户用），基础配置 OAuth 为主路。v0.4.0 起适配 TgtoDrive 新插件协议：
+每位用户授权自己的栖影账号，积分花自己的。v0.6.1 额度满明确提示、账号卡今日额度用量（本地计数）、签到本地日期已签跳过。v0.4.4 恢复手动粘贴授权兜底（内网 http 用户用），基础配置 OAuth 为主路。v0.4.0 起适配 TgtoDrive 新插件协议：
 基础配置 OAuth 自动授权；检索只读查价、绝不扣分，
 付费资源显示积分，用户点转存/复制并确认后才按需解锁扣分；机器人/频道转发
 栖影资源链接可识别查价，由本体按单次/每日限额决定是否解锁转存。
@@ -176,7 +176,11 @@ def _require_token(params, context):
     return t
 
 
-def _api(method, path, token, body=None, timeout=10):
+def _api(method, path, token, body=None, timeout=10, context=None):
+    # 计额度接口（资源检索/详情/解锁）每次调用本地计数，供账号卡显示
+    # 今日用量；/me、签到不计额度不计数。计数失败不挡接口调用。
+    if context is not None and _is_counted_path(path):
+        _count_quota_use(context)
     payload = _request(method, API + path, token=token, body=body, timeout=timeout)
     return payload.get("data", payload)
 
@@ -187,6 +191,9 @@ def _api(method, path, token, body=None, timeout=10):
 # 每分钟另有 60 次、解锁每分钟 10 次限流。额度北京时间零点重置。
 # 一旦撞到日额度，当天熔断：不再发计额度请求（检索走缓存、消息排队），
 # 零点后由定时心跳把排队消息重新投递给本体按限额处理，避免越刷越错。
+
+QUOTA_MSG = "栖影今日额度用完，零点重置"
+
 
 def _today():
     return datetime.now(CST).strftime("%Y-%m-%d")
@@ -211,6 +218,115 @@ def _mark_quota(context):
                    {"date": _today(), "at": int(time.time())})
     except OSError:
         pass
+    # 服务端已报额度满：本地计数若因他处调用少计，补到已知上限，
+    # 账号卡显示 已用/上限 不自相矛盾（上限未知则不动计数）。
+    def _bump(state):
+        if not isinstance(state, dict) or state.get("date") != _today():
+            state = {"date": _today(), "count": 0,
+                     "limit": (state or {}).get("limit")
+                     if isinstance(state, dict) else None}
+        if state.get("limit"):
+            state["count"] = max(int(state.get("count") or 0),
+                                  int(state["limit"]))
+        return state
+    try:
+        _update_json(_data_dir(context) / "quota_usage.json", {}, _bump)
+    except OSError:
+        pass
+
+
+def _is_counted_path(path):
+    """计日额度的接口：资源检索/详情/解锁（/me、签到不计）。"""
+    p = str(path or "")
+    return p == "/resources" or p.startswith("/resources?") \
+        or p.startswith("/resources/")
+
+
+def _quota_usage_state(context):
+    state = _load_json(_data_dir(context) / "quota_usage.json", {})
+    if not isinstance(state, dict):
+        state = {}
+    if state.get("date") != _today():
+        # 按日重置计数；上限是等级属性，跨日保留作兜底显示
+        return {"date": _today(), "count": 0, "limit": state.get("limit")}
+    return state
+
+
+def _count_quota_use(context):
+    def _inc(state):
+        if not isinstance(state, dict) or state.get("date") != _today():
+            state = {"date": _today(), "count": 0,
+                     "limit": (state or {}).get("limit")
+                     if isinstance(state, dict) else None}
+        state["count"] = int(state.get("count") or 0) + 1
+        return state
+    try:
+        _update_json(_data_dir(context) / "quota_usage.json", {}, _inc)
+    except OSError:
+        pass
+
+
+def _remember_quota_limit(context, limit):
+    """把 /me 返回的 api_daily_limit 存本地，账号卡用量显示用。"""
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        return
+    if limit <= 0:
+        return
+    if _quota_usage_state(context).get("limit") == limit:
+        return
+
+    def _set(state):
+        if not isinstance(state, dict) or state.get("date") != _today():
+            state = {"date": _today(), "count": 0}
+        state["limit"] = limit
+        return state
+    try:
+        _update_json(_data_dir(context) / "quota_usage.json", {}, _set)
+    except OSError:
+        pass
+
+
+def _quota_usage(context, limit=None):
+    """(今日已用, 上限或 None)：上限优先用接口返回值，缺失用本地存的。"""
+    state = _quota_usage_state(context)
+    used = int(state.get("count") or 0)
+    if limit is None:
+        limit = state.get("limit")
+    try:
+        limit = int(limit) if limit is not None else None
+    except (TypeError, ValueError):
+        limit = None
+    if limit is not None and limit <= 0:
+        limit = None
+    return used, limit
+
+
+def _quota_usage_text(context, limit=None):
+    used, limit = _quota_usage(context, limit)
+    if limit is not None:
+        return "今日额度 %s/%s" % (used, limit)
+    return "今日额度已用 %s" % used
+
+
+def _quota_errors():
+    return [{"source": "hdhaven", "code": "DAILY_QUOTA_EXCEEDED",
+             "error": QUOTA_MSG, "message": QUOTA_MSG}]
+
+
+def _quota_search_result():
+    """检索撞额度：不抛异常（本体只会报通用站点查询失败），
+    返回结构里 errors/message/summary 都带明确文案，力所能及透传。"""
+    return {"items": [], "error": QUOTA_MSG, "message": QUOTA_MSG,
+            "summary": QUOTA_MSG, "errors": _quota_errors()}
+
+
+def _quota_resolve_result():
+    """详情/解锁撞额度：error/message/summary 带明确文案，未扣分。"""
+    return {"error": QUOTA_MSG, "message": QUOTA_MSG,
+            "summary": QUOTA_MSG, "errors": _quota_errors(),
+            "points_spent": 0}
 
 
 def _queue_pending(context, message, title=""):
@@ -406,11 +522,13 @@ def _exchange_manual(params, context):
                           redirect_uri=MANUAL_REDIRECT_URI)
 
 
-def _status_payload(me):
+def _status_payload(me, context=None):
     """基础配置账号卡：协议只渲染 username + balance 两字段，
-    把等级/ID/签到/每日上限拼进 username 富文本对齐 RE0 富卡片观感；
+    把等级/ID/签到/今日额度用量拼进 username 富文本对齐 RE0 富卡片观感；
     另附 detail 等结构化字段，本体若透传可直接用，不透传也无害。
-    栖影接口无累计签到天数/分享数/授权过期，不编造。"""
+    栖影接口无累计签到天数/分享数/授权过期，不编造。
+    今日额度用量为本地计数（计额度接口每次调用 +1，按日重置），
+    上限用 /me 的 api_daily_limit，接口没给且本地没存则只显示已用。"""
     me = me or {}
     level = (me.get("level") or {}).get("name") if isinstance(me.get("level"), dict) else me.get("level")
     parts = [str(me.get("nickname") or "栖影账号")]
@@ -420,15 +538,24 @@ def _status_payload(me):
         parts.append("ID %s" % me.get("user_number"))
     if me.get("checkin_today") is not None:
         parts.append("今日已签" if me.get("checkin_today") else "今日未签")
-    if me.get("api_daily_limit") is not None:
-        parts.append("每日上限 %s" % me.get("api_daily_limit"))
+    used = limit = None
+    if context is not None:
+        used, limit = _quota_usage(context, me.get("api_daily_limit"))
+        parts.append("今日额度 %s/%s" % (used, limit) if limit is not None
+                     else "今日额度已用 %s" % used)
+    elif me.get("api_daily_limit") is not None:
+        limit = me.get("api_daily_limit")
+        parts.append("每日上限 %s" % limit)
     detail = " · ".join(parts[1:])
     return {"authorized": True, "username": " · ".join(parts),
             "balance": me.get("points"),
             "nickname": me.get("nickname"), "level": level,
             "user_number": me.get("user_number"),
             "checkin_today": me.get("checkin_today"),
-            "api_daily_limit": me.get("api_daily_limit"),
+            "api_daily_limit": limit if limit is not None
+            else me.get("api_daily_limit"),
+            "quota_used": used, "api_quota_used": used,
+            "quota_limit": limit,
             "detail": detail, "description": detail}
 
 
@@ -441,19 +568,24 @@ def _account_status(token, context):
     if saved0.get("access_token") == token and saved0.get("status_at") \
             and time.time() - saved0["status_at"] < 120 \
             and saved0.get("points") is not None:
-        return _status_payload(saved0)
+        # /me 走缓存，但今日额度用量每次读本地计数文件，保持实时
+        return _status_payload(saved0, context)
     me = _api("GET", "/me", token, timeout=10) or {}
+    _remember_quota_limit(context, me.get("api_daily_limit"))
+    if me.get("checkin_today"):
+        _remember_checkin_today(context)
     saved = _load_json(_data_dir(context) / "token.json", {})
     if saved.get("access_token") == token:
         for k in ("nickname", "points", "level", "user_number",
                   "checkin_today", "api_daily_limit"):
-            saved[k] = me.get(k)
+            if me.get(k) is not None:
+                saved[k] = me.get(k)
         saved["status_at"] = int(time.time())
         try:
             _save_json(_data_dir(context) / "token.json", saved)
         except OSError:
             pass
-    return _status_payload(me)
+    return _status_payload(me, context)
 
 
 # ---------- 新协议 OAuth 回调（基础配置登录） ----------
@@ -497,7 +629,7 @@ def get_oauth_status(context):
                 or "401" in str(e) or "授权" in str(e):
             return {"authorized": False}
         saved = _load_json(_data_dir(context) / "token.json", {})
-        return _status_payload(saved)
+        return _status_payload(saved, context)
 
 
 def logout_oauth(context):
@@ -613,6 +745,28 @@ def _send_notify(params, text, force=False):
         return "机器人通知发送失败：%s" % e
 
 
+def _remember_checkin_today(context):
+    """把今日已签记进本地 checkin.json（/me 查到已签时同步，
+    之后 _checkin 先读本地日期即可跳过，不再打接口）。"""
+    path = _data_dir(context) / "checkin.json"
+    state = _load_json(path, {})
+    if isinstance(state, dict) and (
+            state.get("last_checkin_date") == _today()
+            or state.get("last_date") == _today()):
+        return
+
+    def _set(state):
+        if not isinstance(state, dict):
+            state = {}
+        state["last_checkin_date"] = _today()
+        state["last_date"] = _today()
+        return state
+    try:
+        _update_json(path, {}, _set)
+    except OSError:
+        pass
+
+
 def _checkin(params, context, scheduled=False):
     params = params or {}
     if scheduled and not params.get("auto_checkin", True):
@@ -621,9 +775,14 @@ def _checkin(params, context, scheduled=False):
     today = now.strftime("%Y-%m-%d")
     state_path = _data_dir(context) / "checkin.json"
     state = _load_json(state_path, {})
+    if not isinstance(state, dict):
+        state = {}
+    # 先读本地签到日期：今天已签直接跳过，不打签到接口也不打 /me
+    # （手动立即签到与定时心跳一致；旧版字段 last_date 兼容读）
+    if state.get("last_checkin_date") == today \
+            or state.get("last_date") == today:
+        return "栖影今日已签到（本地记录 %s），跳过。" % today
     if scheduled:
-        if state.get("last_date") == today:
-            return "今日已签到（%s），跳过。" % today
         hh, mm = _checkin_time(params)
         if (now.hour, now.minute) < (hh, mm):
             return "未到签到时间 %02d:%02d，跳过。" % (hh, mm)
@@ -635,7 +794,9 @@ def _checkin(params, context, scheduled=False):
     earned = data.get("earned")
     streak = data.get("checkin_streak")
     points = data.get("points")
-    _save_json(state_path, {"last_date": today, "points": points,
+    # 签到成功（含服务端报今日已签）写本地日期，下次先读本地跳过
+    _save_json(state_path, {"last_checkin_date": today, "last_date": today,
+                            "points": points,
                             "streak": streak, "mode": mode,
                             "at": int(time.time())})
     if already:
@@ -868,13 +1029,12 @@ def _raw_rows(qs, token, context):
         if rows is not None:
             return rows
         raise HavenError("DAILY_QUOTA_EXCEEDED",
-                         "栖影今日调用额度已用完，北京时间零点重置；"
-                         "检索暂停，未扣分。")
+                         QUOTA_MSG + "；检索暂停，未扣分。")
     data, last_err = None, None
     for attempt, tmo in enumerate((8, 6)):
         try:
             data = _api("GET", "/resources?" + urllib.parse.urlencode(qs),
-                        token, timeout=tmo)
+                        token, timeout=tmo, context=context)
             last_err = None
             break
         except HavenError as e:
@@ -888,6 +1048,8 @@ def _raw_rows(qs, token, context):
     if last_err is not None:
         if _is_quota_err(last_err):
             _mark_quota(context)
+            if rows is not None:
+                return rows  # 额度满仍返回缓存，不报失败
         if rows is not None and time.time() - hit.get("at", 0) < 3600:
             return rows
         raise last_err
@@ -949,7 +1111,12 @@ def search_resources(query, params, context):
         _retry_pending(params, context)
     except Exception:
         pass
-    rows = _raw_rows(qs, token, context)
+    try:
+        rows = _raw_rows(qs, token, context)
+    except HavenError as e:
+        if _is_quota_err(e):
+            return _quota_search_result()
+        raise
     items = []
     for r in rows[:30]:
         pan = (r.get("pan_type") or "").strip()
@@ -1046,13 +1213,15 @@ def _detail_cached(slug, token, context):
         if hit.get("detail") is not None:
             return hit["detail"]
         raise HavenError("DAILY_QUOTA_EXCEEDED",
-                         "栖影今日调用额度已用完，北京时间零点重置，未解锁未扣分。")
+                         QUOTA_MSG + "，未解锁未扣分。")
     try:
         detail = _api("GET", "/resources/" + urllib.parse.quote(slug, safe=""),
-                      token, timeout=8) or {}
+                      token, timeout=8, context=context) or {}
     except HavenError as e:
         if _is_quota_err(e):
             _mark_quota(context)
+            if hit.get("detail") is not None:
+                return hit["detail"]  # 额度满仍返回缓存
         raise
     def _put(cache):
         if not isinstance(cache, dict):
@@ -1129,7 +1298,12 @@ def resolve_resource(item, action, context):
                   "unlock_points": (item or {}).get("unlock_points") or 0,
                   "title": (item or {}).get("title") or ""}
     else:
-        detail = _detail_cached(slug, token, context)
+        try:
+            detail = _detail_cached(slug, token, context)
+        except HavenError as e:
+            if _is_quota_err(e):
+                return _quota_resolve_result()
+            raise
     detail_pan = (detail.get("pan_type") or "").strip()
     if detail_pan in OFFLINE_PANS:
         if action == "copy_link":
@@ -1148,16 +1322,20 @@ def resolve_resource(item, action, context):
         price = 0
     if not owned and price > max_points:
         return {"error": "price_changed"}
+    if _quota_exceeded_today(context):
+        return _quota_resolve_result()
     balance_before = None  # 不再为算扣分多打一次 /me，按报价计
     try:
         data = _api("POST",
                     "/resources/%s/unlock" % urllib.parse.quote(slug, safe=""),
-                    token, body={"max_points": max_points}, timeout=10) or {}
+                    token, body={"max_points": max_points}, timeout=10,
+                    context=context) or {}
     except HavenError as e:
         if e.code == "PRICE_EXCEEDS_LIMIT":
             return {"error": "price_changed"}
         if _is_quota_err(e):
             _mark_quota(context)
+            return _quota_resolve_result()
         raise
     url = (data.get("url") or "").strip().splitlines()[0].strip() \
         if data.get("url") else ""
@@ -1359,7 +1537,7 @@ def _fallback_by_text(message, params, token, context=None):
     else:
         try:
             data = _api("GET", "/resources?" + urllib.parse.urlencode(qs),
-                        token, timeout=8)
+                        token, timeout=8, context=context)
         except Exception as e:
             if _is_quota_err(e):
                 _mark_quota(context)
@@ -1440,8 +1618,8 @@ def _quota_summary(context, name):
     """额度用完回执：同一片名同一天只发一次，重复入口回空合并。"""
     if not _dedup_notice(context, "quota:" + name):
         return ""
-    return ("栖影 · 已识别栖影频道消息《%s》，今日调用额度已用完"
-            "（北京时间零点重置），已排队零点后自动重试，未解锁未扣分。" % name)
+    return ("栖影 · 已识别栖影频道消息《%s》，%s，"
+            "已排队零点后自动重试，未解锁未扣分。" % (name, QUOTA_MSG))
 
 
 def handle_message(message, context):
@@ -1521,10 +1699,13 @@ def run(params, context):
         msg = _notify_test(params, context)
     else:  # test
         me = _api("GET", "/me", _require_token(params, context), timeout=15)
+        _remember_quota_limit(context, me.get("api_daily_limit"))
+        if me.get("checkin_today"):
+            _remember_checkin_today(context)
         level = (me.get("level") or {}).get("name") or ""
-        msg = ("连接正常：栖影账号 %s%s，积分 %s，今日%s签到，每日调用上限 %s。" % (
+        msg = ("连接正常：栖影账号 %s%s，积分 %s，今日%s签到，%s。" % (
             me.get("nickname"), ("（%s）" % level) if level else "",
             me.get("points"), "已" if me.get("checkin_today") else "未",
-            me.get("api_daily_limit") if me.get("api_daily_limit") is not None else "不限"))
+            _quota_usage_text(context, me.get("api_daily_limit"))))
     return {"message": msg,
             "ui": [{"type": "alert", "text": msg, "style": {"tone": "success"}}]}

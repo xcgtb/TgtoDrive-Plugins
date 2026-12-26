@@ -1,11 +1,12 @@
 {
   "author": "β",
-  "description": "栖影 HDHaven 站点适配 v0.6.0：检索原始行按TMDB缓存30分钟本地过滤换筛选不重复打接口、详情缓存30分钟、解锁跳过详情直解（服务端上限兜底）、集数写法归一化S01E01（第X集/E01/01-02等本体可识别）、缓存/队列/账本文件锁、排队过期3天清理每轮最多重试20条。栖影 HDHaven 站点适配：影视探索里与 Re0 并排出现，115+光鸭+ED2K+磁力资源（ED2K/磁力解锁后离线到115/光鸭，默认115可在设置改）。授权主路在基础配置点栖影登录自动完成（https 域名访问用）；内网 http 地址访问授权不了时，用设置页手动授权兜底粘贴回调链接。登录状态显示账号积分。检索只读查价绝不扣分，付费资源显示积分，点转存/复制确认后才解锁扣分，免费/已解锁0分。转发栖影频道消息/资源链接给机器人或频道监控可识别查价并自动解锁转存（频道「直达链接」32位ID与正文片名/TMDB认领均支持）（默认关闭；开启前先在我的插件把单次上限设10分、每日上限设500分再勾选保存，任一上限为0则仅允许免费资源）。每日自动签到（普通/赌狗可选、时间可设、机器人通知得分）。每位用户授权自己的栖影账号，积分花自己的，Token 只存本机。",
+  "description": "栖影 HDHaven 站点适配 v0.6.1：额度满明确提示「栖影今日额度用完，零点重置」（检索/详情/解锁返回结构带文案、缓存命中仍返回缓存）、基础配置账号卡显示今日额度已用/上限（本地计数按日重置，上限取账号接口返回值）、签到先读本地日期今天已签直接跳过不打接口。v0.6.0：检索原始行按TMDB缓存30分钟本地过滤换筛选不重复打接口、详情缓存30分钟、解锁跳过详情直解（服务端上限兜底）、集数写法归一化S01E01（第X集/E01/01-02等本体可识别）、缓存/队列/账本文件锁、排队过期3天清理每轮最多重试20条。栖影 HDHaven 站点适配：影视探索里与 Re0 并排出现，115+光鸭+ED2K+磁力资源（ED2K/磁力解锁后离线到115/光鸭，默认115可在设置改）。授权主路在基础配置点栖影登录自动完成（https 域名访问用）；内网 http 地址访问授权不了时，用设置页手动授权兜底粘贴回调链接。登录状态显示账号积分。检索只读查价绝不扣分，付费资源显示积分，点转存/复制确认后才解锁扣分，免费/已解锁0分。转发栖影频道消息/资源链接给机器人或频道监控可识别查价并自动解锁转存（频道「直达链接」32位ID与正文片名/TMDB认领均支持）（默认关闭；开启前先在我的插件把单次上限设10分、每日上限设500分再勾选保存，任一上限为0则仅允许免费资源）。每日自动签到（普通/赌狗可选、时间可设、机器人通知得分）。每位用户授权自己的栖影账号，积分花自己的，Token 只存本机。",
   "entry": "plugin.py",
   "id": "ttd-hdhaven",
   "inputs": [
     {
       "default": "scheduled",
+      "help": "日常不用改：https 域名访问去基础配置点栖影登录；内网 http 授权不了用下方手动授权区。定时心跳复用已保存设置，所以这里默认保持「定时签到」。",
       "label": "运行动作",
       "name": "action",
       "options": [
@@ -34,8 +35,7 @@
           "value": "notify_test"
         }
       ],
-      "type": "select",
-      "help": "日常不用改：https 域名访问去基础配置点栖影登录；内网 http 授权不了用下方手动授权区。定时心跳复用已保存设置，所以这里默认保持「定时签到」。"
+      "type": "select"
     },
     {
       "help": "内网手动授权用：点「① 生成授权链接」，在打开的栖影页面确认授权（四项全勾），跳转 example.com 后把地址栏完整链接粘贴到这里，点「② 完成授权」。若提示没找到授权码，先点保存设置再点「② 完成授权」。授权码10分钟有效、只能用一次，完成后这框可清空。https 域名用户不用填，去基础配置登录即可。",
@@ -57,23 +57,23 @@
     },
     {
       "default": true,
+      "help": "开：影视探索、转发、频道监控都识别 ED2K 资源，解锁后由本体离线下载到下方目标网盘。积分限额与 115/光鸭共用同一套单次/每日上限。",
       "label": "启用 ED2K 资源",
       "name": "enable_ed2k",
-      "type": "boolean",
-      "help": "开：影视探索、转发、频道监控都识别 ED2K 资源，解锁后由本体离线下载到下方目标网盘。积分限额与 115/光鸭共用同一套单次/每日上限。"
+      "type": "boolean"
     },
     {
       "default": true,
+      "help": "开：影视探索、转发、频道监控都识别磁力资源，解锁后由本体离线下载到下方目标网盘。积分限额与 115/光鸭共用同一套单次/每日上限。",
       "label": "启用磁力资源",
       "name": "enable_magnet",
-      "type": "boolean",
-      "help": "开：影视探索、转发、频道监控都识别磁力资源，解锁后由本体离线下载到下方目标网盘。积分限额与 115/光鸭共用同一套单次/每日上限。"
+      "type": "boolean"
     },
     {
       "default": "115",
+      "help": "影视探索和机器人转发时 ED2K/磁力离线到的网盘；频道监控按频道目标网盘离线（115频道到115、光鸭频道到光鸭），不受此项影响。",
       "label": "ED2K/磁力 离线到",
       "name": "ed2k_target",
-      "type": "select",
       "options": [
         {
           "label": "115",
@@ -84,7 +84,7 @@
           "value": "guangya"
         }
       ],
-      "help": "影视探索和机器人转发时 ED2K/磁力离线到的网盘；频道监控按频道目标网盘离线（115频道到115、光鸭频道到光鸭），不受此项影响。"
+      "type": "select"
     },
     {
       "default": true,
@@ -95,9 +95,9 @@
     },
     {
       "default": "normal",
+      "help": "普通签到稳得积分；赌狗签到按档位随机倍数，得分可能为负、扣到0为止，且不加经验。两者每天二选一。",
       "label": "签到方式",
       "name": "checkin_mode",
-      "type": "select",
       "options": [
         {
           "label": "普通签到（稳得积分）",
@@ -108,41 +108,41 @@
           "value": "gamble"
         }
       ],
-      "help": "普通签到稳得积分；赌狗签到按档位随机倍数，得分可能为负、扣到0为止，且不加经验。两者每天二选一。"
+      "type": "select"
     },
     {
       "default": "00:05",
+      "help": "格式 HH:MM，如 00:05。定时计划用每5分钟心跳（*/5 * * * *）复用已保存设置，到这个时间后当天第一次心跳自动签到；改这里保存即可，不用改定时计划。",
       "label": "签到时间（北京时间）",
       "name": "checkin_time",
-      "type": "text",
-      "help": "格式 HH:MM，如 00:05。定时计划用每5分钟心跳（*/5 * * * *）复用已保存设置，到这个时间后当天第一次心跳自动签到；改这里保存即可，不用改定时计划。"
+      "type": "text"
     },
     {
       "default": true,
+      "help": "开：签到后用本体已配置的 Telegram 通知机器人推送得分（样式对齐 Re0 签到通知）。需在下方填 TTD OpenAPI 令牌；没填则只记运行记录。",
       "label": "签到机器人通知",
       "name": "notify_checkin",
-      "type": "boolean",
-      "help": "开：签到后用本体已配置的 Telegram 通知机器人推送得分（样式对齐 Re0 签到通知）。需在下方填 TTD OpenAPI 令牌；没填则只记运行记录。"
+      "type": "boolean"
     },
     {
+      "help": "在本体「实用工具 → OpenAPI」创建令牌后填这里：ED2K/磁力资源解锁后靠它提交本体离线下载（不填离线类转存会报错且不扣分），签到通知也靠它读本体通知机器人配置。保存在本机 settings.json，不要分享。",
       "label": "TTD OpenAPI 令牌（ED2K/磁力离线/签到通知用）",
       "name": "ttd_token",
-      "type": "password",
-      "help": "在本体「实用工具 → OpenAPI」创建令牌后填这里：ED2K/磁力资源解锁后靠它提交本体离线下载（不填离线类转存会报错且不扣分），签到通知也靠它读本体通知机器人配置。保存在本机 settings.json，不要分享。"
+      "type": "password"
     }
   ],
   "media_sources": [
     {
-      "id": "hdhaven",
-      "label": "栖影",
-      "resolve": true,
       "auth": {
         "authorize_url": "https://hdhaven.com/oauth/authorize?client_id=__HDHAVEN_CLIENT_ID__&response_type=code&scope=account%3Aread%20checkin%3Awrite%20resources%3Aread%20resources%3Aunlock",
         "callback": true,
-        "status": true,
+        "dynamic": true,
         "logout": true,
-        "dynamic": true
+        "status": true
       },
+      "icon": "plugin://icons/hdhaven.png",
+      "id": "hdhaven",
+      "label": "栖影",
       "message_patterns": [
         "hdhaven.com/resource/*",
         "hdhaven.com/resources/*",
@@ -150,146 +150,147 @@
         "www.hdhaven.com/resource/*",
         "www.hdhaven.com/resources/*",
         "www.hdhaven.com/media/*"
-      ]
+      ],
+      "resolve": true
     }
   ],
   "name": "栖影 HDHaven",
   "schema_version": 1,
   "timeout": 120,
   "ui": {
-    "layout": "stack",
     "components": [
       {
-        "type": "alert",
         "style": {
           "tone": "warning"
         },
-        "text": "授权分两种：用 https 域名访问 TgtoDrive，去影视探索「基础配置」点栖影「登录/授权」自动完成（主路）；用内网 http 地址（如 192.168.x.x）访问、基础配置授权跳不回来时，用下方「手动授权（内网兜底）」粘贴回调链接。检索绝不扣分：付费资源显示积分，点转存/复制并确认后才解锁扣分。"
+        "text": "授权分两种：用 https 域名访问 TgtoDrive，去影视探索「基础配置」点栖影「登录/授权」自动完成（主路）；用内网 http 地址（如 192.168.x.x）访问、基础配置授权跳不回来时，用下方「手动授权（内网兜底）」粘贴回调链接。检索绝不扣分：付费资源显示积分，点转存/复制并确认后才解锁扣分。",
+        "type": "alert"
       },
       {
         "type": "divider"
       },
       {
-        "type": "text",
-        "text": "手动授权（内网兜底）：内网 http 地址访问 TgtoDrive 时基础配置登录可能跳不回来，用这里。① 点「生成授权链接」→ 结果里点链接登录栖影确认授权（四项权限全勾）→ 页面跳转 example.com 后复制地址栏完整链接 → 粘贴到「授权码」框 → ② 点「完成授权」。看到账号积分即完成。https 域名访问的用户优先用基础配置登录，不用手动。"
+        "text": "手动授权（内网兜底）：内网 http 地址访问 TgtoDrive 时基础配置登录可能跳不回来，用这里。① 点「生成授权链接」→ 结果里点链接登录栖影确认授权（四项权限全勾）→ 页面跳转 example.com 后复制地址栏完整链接 → 粘贴到「授权码」框 → ② 点「完成授权」。看到账号积分即完成。https 域名访问的用户优先用基础配置登录，不用手动。",
+        "type": "text"
       },
       {
-        "type": "button",
-        "label": "① 生成授权链接（手动兜底）",
         "action": "run",
+        "label": "① 生成授权链接（手动兜底）",
         "params": {
           "action": "authorize"
         },
         "style": {
-          "tone": "primary",
-          "size": "large"
-        }
+          "size": "large",
+          "tone": "primary"
+        },
+        "type": "button"
       },
       {
-        "type": "field",
-        "name": "auth_code"
+        "name": "auth_code",
+        "type": "field"
       },
       {
-        "type": "button",
-        "label": "② 完成授权（手动兜底）",
         "action": "run",
+        "label": "② 完成授权（手动兜底）",
         "params": {
           "action": "exchange"
         },
         "style": {
-          "tone": "primary",
-          "size": "large"
-        }
+          "size": "large",
+          "tone": "primary"
+        },
+        "type": "button"
       },
       {
-        "type": "alert",
         "style": {
           "tone": "warning"
         },
-        "text": "转发识别开启顺序（重要）：先在「我的插件」栖影站点开关处把单次上限填 10、每日上限填 500，再勾选机器人/频道监控并保存。两个上限任一为 0，弹窗都会提示「仅允许免费资源」、付费资源不会自动解锁；看到这个提示先取消，回去把两个上限都填好再保存。"
+        "text": "转发识别开启顺序（重要）：先在「我的插件」栖影站点开关处把单次上限填 10、每日上限填 500，再勾选机器人/频道监控并保存。两个上限任一为 0，弹窗都会提示「仅允许免费资源」、付费资源不会自动解锁；看到这个提示先取消，回去把两个上限都填好再保存。",
+        "type": "alert"
       },
       {
         "type": "divider"
       },
       {
-        "type": "grid",
-        "columns": 2,
         "children": [
           {
-            "type": "button",
-            "label": "测试连接",
             "action": "run",
+            "label": "测试连接",
             "params": {
               "action": "test"
-            }
+            },
+            "type": "button"
           },
           {
-            "type": "button",
-            "label": "立即签到",
             "action": "run",
+            "label": "立即签到",
             "params": {
               "action": "checkin"
-            }
+            },
+            "type": "button"
           }
-        ]
+        ],
+        "columns": 2,
+        "type": "grid"
       },
       {
-        "type": "field",
-        "name": "enable_115"
+        "name": "enable_115",
+        "type": "field"
       },
       {
-        "type": "field",
-        "name": "enable_guangya"
+        "name": "enable_guangya",
+        "type": "field"
       },
       {
-        "type": "field",
-        "name": "enable_ed2k"
+        "name": "enable_ed2k",
+        "type": "field"
       },
       {
-        "type": "field",
-        "name": "enable_magnet"
+        "name": "enable_magnet",
+        "type": "field"
       },
       {
-        "type": "field",
-        "name": "ed2k_target"
+        "name": "ed2k_target",
+        "type": "field"
       },
       {
-        "type": "field",
-        "name": "auto_checkin"
+        "name": "auto_checkin",
+        "type": "field"
       },
       {
-        "type": "field",
-        "name": "checkin_mode"
+        "name": "checkin_mode",
+        "type": "field"
       },
       {
-        "type": "field",
-        "name": "checkin_time"
+        "name": "checkin_time",
+        "type": "field"
       },
       {
-        "type": "field",
-        "name": "notify_checkin"
+        "name": "notify_checkin",
+        "type": "field"
       },
       {
-        "type": "field",
-        "name": "ttd_token"
+        "name": "ttd_token",
+        "type": "field"
       },
       {
-        "type": "button",
-        "label": "发送签到通知测试",
         "action": "run",
+        "label": "发送签到通知测试",
         "params": {
           "action": "notify_test"
-        }
+        },
+        "type": "button"
       },
       {
-        "type": "field",
-        "name": "action"
+        "name": "action",
+        "type": "field"
       },
       {
-        "type": "text",
-        "text": "定时签到：在本体「定时执行」建计划，cron 每5分钟心跳（*/5 * * * *）、勾选复用已保存设置，运行动作保持「定时签到」；实际签到时刻由上方「签到时间」决定，改时间保存即可。转发识别：先在「我的插件」栖影站点开关处填单次上限 10 分、每日上限 500 分，再勾选机器人/频道监控保存（任一上限为0则仅允许免费资源，弹窗出现该提示说明上限没填全）；转发栖影资源链接给机器人或频道命中后，本体查价、限额内才解锁转存，超限只回执不扣分。"
+        "text": "定时签到：在本体「定时执行」建计划，cron 每5分钟心跳（*/5 * * * *）、勾选复用已保存设置，运行动作保持「定时签到」；实际签到时刻由上方「签到时间」决定，改时间保存即可。转发识别：先在「我的插件」栖影站点开关处填单次上限 10 分、每日上限 500 分，再勾选机器人/频道监控保存（任一上限为0则仅允许免费资源，弹窗出现该提示说明上限没填全）；转发栖影资源链接给机器人或频道命中后，本体查价、限额内才解锁转存，超限只回执不扣分。",
+        "type": "text"
       }
-    ]
+    ],
+    "layout": "stack"
   },
-  "version": "0.6.0"
+  "version": "0.6.1"
 }

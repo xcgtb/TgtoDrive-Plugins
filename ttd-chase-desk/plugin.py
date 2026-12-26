@@ -93,6 +93,47 @@ def _save_json_locked(path, obj):
         atomic(Path(path), json.dumps(obj, ensure_ascii=False).encode(), 0o600)
 
 
+def _check_envelope(payload):
+    """本体接口错误信封（HTTP 200 + success:false/code/message）必须抛错，
+    不能被 .get('data') or [] 吞成空列表——否则令牌失效/无权限时
+    追更页会误报「还没有订阅」。成功信封原样返回。"""
+    if isinstance(payload, dict):
+        if payload.get('success') is False or payload.get('ok') is False:
+            raise RuntimeError(str(payload.get('message')
+                                   or payload.get('error')
+                                   or '本体接口返回失败，请检查令牌后刷新'))
+        code = payload.get('code')
+        if code not in (None, 0, 200, '0', '200') and (
+                payload.get('message') or payload.get('error')):
+            raise RuntimeError(str(payload.get('message')
+                                   or payload.get('error')))
+        err = payload.get('error')
+        if isinstance(err, str) and err and payload.get('data') is None:
+            raise RuntimeError(err)
+    return payload
+
+
+def _rows(payload, *keys):
+    """从本体列表接口响应里取列表，兼容 data:[...] / data:{items:[...]} /
+    {items:[...]} / 裸列表。取不到列表就抛错说明格式异常，
+    不再静默当空列表（真空列表仍返回 []）。"""
+    _check_envelope(payload)
+    keys = keys or ('items', 'list', 'subscriptions', 'rows')
+    data = payload.get('data') if isinstance(payload, dict) else payload
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for k in keys:
+            if isinstance(data.get(k), list):
+                return data[k]
+    if isinstance(payload, dict):
+        for k in keys:
+            if isinstance(payload.get(k), list):
+                return payload[k]
+    raise RuntimeError('本体接口返回格式异常（未找到订阅列表），'
+                       '请刷新；仍异常请检查设置里的令牌和本体版本')
+
+
 def _today_cst():
     from datetime import datetime, timedelta, timezone
     return datetime.now(timezone(timedelta(hours=8))).strftime('%Y-%m-%d')
@@ -255,7 +296,8 @@ def chase_fix(params, context=None):
         r = urllib.request.Request(base + path, method=method,
             data=json.dumps(data).encode() if data is not None else None,
             headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token, 'X-Toolbox-Request': '1'})
-        return json.load(urllib.request.urlopen(r, timeout=120))
+        return _check_envelope(
+            json.load(urllib.request.urlopen(r, timeout=120)))
     def ep(text):
         vals = []
         for pat in [r'[Ss]\d{1,2}[Ee](\d{1,3})\s*[-—~]\s*[Ee]?(\d{1,3})', r'(\d{1,3})\s*集全',
@@ -274,8 +316,8 @@ def chase_fix(params, context=None):
         req('/api/media/subscriptions/run-due','POST',{})
     except Exception:
         pass
-    cands = req('/api/media/subscriptions/candidates?limit=200')['data']
-    subs = {s['id']: s for s in req('/api/media/subscriptions')['data']}
+    cands = _rows(req('/api/media/subscriptions/candidates?limit=200'))
+    subs = {s['id']: s for s in _rows(req('/api/media/subscriptions'))}
     disk_label = {'115': '115 网盘', 'guangya': '光鸭云盘', '123': '123 云盘'}
     def rules_of(sub):
         rules = [r for r in (sub.get('rules') or []) if r.get('enabled') is not False and r.get('target_provider')]
@@ -679,7 +721,8 @@ def _page_req(params, path, method='GET', data=None, timeout=10):
         headers={'Content-Type': 'application/json',
                  'Authorization': 'Bearer ' + token,
                  'X-Toolbox-Request': '1'})
-    return json.load(urllib.request.urlopen(r, timeout=timeout))
+    return _check_envelope(
+        json.load(urllib.request.urlopen(r, timeout=timeout)))
 
 
 def _ep_of(text):
@@ -783,12 +826,12 @@ def _list_subs(params, context):
     import json
     from concurrent.futures import ThreadPoolExecutor
     def _subs():
-        return _page_req(params, '/api/media/subscriptions').get('data') or []
+        # 接口报错/格式异常直接抛错给页面显示，不吞成「还没有订阅」
+        return _rows(_page_req(params, '/api/media/subscriptions'))
     def _cands():
         try:
-            return _page_req(
-                params, '/api/media/subscriptions/candidates?limit=200'
-            ).get('data') or []
+            return _rows(_page_req(
+                params, '/api/media/subscriptions/candidates?limit=200'))
         except Exception:
             return []
     with ThreadPoolExecutor(max_workers=2) as ex:
@@ -922,9 +965,8 @@ def _history(params, context):
         ledger_rows.sort(key=lambda x: x.get('at') or 0, reverse=True)
     body = []
     try:
-        hist = _page_req(
-            params, '/api/media/subscriptions/history?limit=20'
-        ).get('data') or []
+        hist = _rows(_page_req(
+            params, '/api/media/subscriptions/history?limit=20'))
         for h in hist:
             body.append({
                 'started_at': h.get('started_at'), 'status': h.get('status'),
@@ -1043,7 +1085,7 @@ def _sub_payload(payload, current=None):
 
 
 def _get_sub(params, sid):
-    subs = _page_req(params, '/api/media/subscriptions').get('data') or []
+    subs = _rows(_page_req(params, '/api/media/subscriptions'))
     return next((s for s in subs if s.get('id') == sid), None)
 
 
@@ -1072,7 +1114,7 @@ def _add_sub(params, payload):
     tmdb = item.get('tmdb_id')
     if not isinstance(tmdb, int) or tmdb <= 0:
         raise ValueError('作品编号无效。')
-    subs = _page_req(params, '/api/media/subscriptions').get('data') or []
+    subs = _rows(_page_req(params, '/api/media/subscriptions'))
     media_type = item.get('media_type') or 'tv'
     if any(str(s.get('tmdb_id') or s.get('external_id')) == str(tmdb)
            and (s.get('media_type') or s.get('entity_type')) == media_type
