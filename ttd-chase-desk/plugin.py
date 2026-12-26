@@ -590,7 +590,7 @@ def _norm_poster(value):
         return 'https://image.tmdb.org' + v
     if v.startswith('/') and v.rsplit('.', 1)[-1].lower() in (
             'jpg', 'jpeg', 'png', 'webp'):
-        return 'https://image.tmdb.org/t/p/w500' + v
+        return 'https://image.tmdb.org/t/p/w185' + v
     return ''
 
 
@@ -619,7 +619,7 @@ def _sub_poster(params, s, cache, cache_path):
                    '/api/media/details/tmdb/movie/%d' % tmdb])
     for path in paths:
         try:
-            detail = _page_req(params, path, timeout=8).get('data') or {}
+            detail = _page_req(params, path, timeout=3).get('data') or {}
         except Exception:
             continue
         poster = _norm_poster(detail.get('poster_url')
@@ -639,13 +639,19 @@ def _sub_poster(params, s, cache, cache_path):
 
 def _list_subs(params, context):
     import json
-    subs = _page_req(params, '/api/media/subscriptions').get('data') or []
-    try:
-        cands = _page_req(
-            params, '/api/media/subscriptions/candidates?limit=500'
-        ).get('data') or []
-    except Exception:
-        cands = []
+    from concurrent.futures import ThreadPoolExecutor
+    def _subs():
+        return _page_req(params, '/api/media/subscriptions').get('data') or []
+    def _cands():
+        try:
+            return _page_req(
+                params, '/api/media/subscriptions/candidates?limit=500'
+            ).get('data') or []
+        except Exception:
+            return []
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        f_subs, f_cands = ex.submit(_subs), ex.submit(_cands)
+        subs, cands = f_subs.result(), f_cands.result()
     have, pending = {}, {}
     for c in cands:
         sid = c.get('subscription_id')
@@ -677,6 +683,15 @@ def _list_subs(params, context):
             poster_cache = {}
     except Exception:
         poster_cache = {}
+    # 海报补齐并行（仅缺海报的订阅），不串行拖慢列表
+    from concurrent.futures import ThreadPoolExecutor as _TPE
+    def _poster_of(s):
+        try:
+            return s['id'], _sub_poster(params, s, poster_cache, cache_path)
+        except Exception:
+            return s['id'], ''
+    with _TPE(max_workers=4) as ex:
+        posters = dict(ex.map(_poster_of, subs))
     out = []
     for s in subs:
         rules = [r for r in (s.get('rules') or [])
@@ -695,7 +710,7 @@ def _list_subs(params, context):
             targets.append({'provider': t,
                             'have_ep': have.get((s['id'], t), 0),
                             'max_points': r.get('max_points')})
-        poster = _sub_poster(params, s, poster_cache, cache_path)
+        poster = posters.get(s['id'], '')
         out.append({
             'id': s['id'], 'title': s.get('title') or '未命名',
             'enabled': bool(s.get('enabled')), 'status': s.get('status'),
@@ -716,7 +731,12 @@ def _list_subs(params, context):
             'resolutions': ((s.get('rules') or [{}])[0].get('preferences') or
                             s.get('preferences') or {}).get('resolutions') or [],
         })
+    try:
+        pending_add = _pending_add({}, context).get('pending')
+    except Exception:
+        pending_add = None
     return {
+        'pending': pending_add,
         'subs': out,
         'settings': {
             'hdhaven_enabled': params.get('hdhaven_enabled', True) is not False,

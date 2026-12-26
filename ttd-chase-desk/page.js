@@ -22,79 +22,54 @@ const fmtInterval = (m) => !m ? '默认间隔'
 
 function banner(s) {
   const el = $('#cd-banner');
-  if (!s) { el.hidden = true; return; }
-  const parts = [];
-  if (!s.token_saved) parts.push('<b>未填 OpenAPI 令牌</b>，请到本页「设置」标签填写保存');
-  parts.push('栖影联动' + (s.hdhaven_enabled ? '开' : '关'));
-  parts.push('真实运行');
-  parts.push('栖影全局积分上限 ' + s.hdhaven_global_max_points +
-    (s.hdhaven_global_max_points === 0 ? '（只转免费/已解锁）' : ' 分'));
-  el.innerHTML = parts.join(' · ');
+  if (!s || s.token_saved) { el.hidden = true; return; }
+  el.innerHTML = '<b>未填 OpenAPI 令牌</b>，请到「设置」填写保存';
   el.hidden = false;
 }
 
+function posterSrc(u) {
+  return u ? u.replace(/\/t\/p\/(original|w\d+)\//, '/t/p/w185/') : '';
+}
 function renderSubs() {
   const subs = (data && data.subs) || [];
   const on = subs.filter((x) => x.enabled).length;
   $('#cd-summary').textContent = subs.length
-    ? on + ' 部追更中 · ' + (subs.length - on) + ' 部已暂停 · 定时心跳按每部间隔检查'
+    ? on + ' 部追更中' + (subs.length - on ? ' · ' + (subs.length - on) + ' 部已暂停' : '')
     : '还没有订阅';
   if (!subs.length) {
     $('#cd-main').innerHTML = '<div class="cd-empty"><strong>还没有订阅</strong>' +
-      '在影视发现点开作品详情，点「加入频道监控」旁的「追更订阅」加入；' +
-      '也可以点右上「添加订阅」搜索片名添加。</div>';
+      '在影视发现点开作品详情，点「追更订阅」加入；也可以点「添加订阅」搜索添加。</div>';
     return;
   }
   $('#cd-main').innerHTML = '<div class="cd-grid">' + subs.map((x) => {
-    const badge = !x.enabled
-      ? '<span class="cd-badge"><i></i>已暂停</span>'
-      : x.status === 'failed'
-        ? '<span class="cd-badge warn"><i></i>检查失败</span>'
-        : '<span class="cd-badge on"><i></i>追更中</span>';
-    const meta = [x.media_type === 'movie' ? '电影' : '剧集',
-      x.season ? '第 ' + x.season + ' 季' : '', x.year || '',
-      fmtInterval(x.interval_minutes),
-      x.enabled && x.next_check_at ? '下次 ' + fmtTime(x.next_check_at) : '',
-      STATUS[x.status] || ''].filter(Boolean).join(' · ');
-    const targets = (x.targets || []).map((t) =>
-      '<div><b>' + esc(DISKS[t.provider] || t.provider) + '</b> 已有 ' +
-      (t.have_ep >= 999 ? '全集' : '第 ' + (t.have_ep || 0) + ' 集') +
-      (t.max_points != null ? ' · 积分上限 ' + t.max_points + ' 分' : '') + '</div>').join('');
+    const have = (x.targets || []).map((t) =>
+      esc(DISKS[t.provider] || t.provider) + ' ' +
+      (t.have_ep >= 999 ? '全集' : '第' + (t.have_ep || 0) + '集')).join(' · ');
+    const state = !x.enabled ? '已暂停'
+      : x.status === 'failed' ? '检查失败' : '追更中';
+    const meta = [state, have,
+      x.enabled && x.next_check_at ? '下次 ' + fmtTime(x.next_check_at) : '']
+      .filter(Boolean).join(' · ');
     return '<article class="cd-card' + (x.enabled ? '' : ' off') + '">' +
       '<div class="cd-poster">' + esc(x.title) +
-      (x.poster_url ? '<img loading="lazy" referrerpolicy="no-referrer" src="' +
-        esc(x.poster_url) + '" alt="">' : '') + '</div>' +
-      '<div class="cd-info"><div class="cd-title">' + esc(x.title) + '</div>' +
-      '<div class="cd-meta">' + esc(meta) + '</div>' +
-      '<div class="cd-badges">' + badge +
-      (x.pending ? '<span class="cd-badge">待转候选 ' + x.pending + '</span>' : '') +
-      '</div><div class="cd-targets">' + targets + '</div>' +
+      (x.poster_url ? '<img loading="lazy" decoding="async" fetchpriority="low" referrerpolicy="no-referrer" src="' +
+        esc(posterSrc(x.poster_url)) + '" alt="">' : '') + '</div>' +
+      '<div class="cd-info"><div class="cd-title">' + esc(x.title) +
+      (x.year ? ' <span class="cd-year">' + esc(x.year) + '</span>' : '') + '</div>' +
+      '<div class="cd-meta">' + meta + '</div>' +
       '<div class="cd-card-actions">' +
-      '<button type="button" class="cd-btn small" data-edit="' + x.id + '">编辑</button>' +
-      '<button type="button" class="cd-btn small" data-check="' + x.id + '">立即检查</button>' +
-      '<button type="button" class="cd-btn small" data-togglebtn="' + x.id + '">' +
-      (x.enabled ? '暂停' : '继续追更') + '</button>' +
-      '<button type="button" class="cd-btn small danger" data-delete="' + x.id + '">取消订阅</button>' +
-      '</div></div>' +
-      '<div class="cd-switch"><button type="button" role="switch" data-toggle="' + x.id +
-      '" aria-checked="' + (x.enabled ? 'true' : 'false') +
-      '" aria-label="' + (x.enabled ? '暂停' : '继续追更') + esc(x.title) + '"></button>' +
-      '<span>' + (x.enabled ? '追更中' : '已暂停') + '</span></div></article>';
+      '<button type="button" class="cd-btn small" data-act="check" data-id="' + x.id + '">立即检查</button>' +
+      '<button type="button" class="cd-btn small" data-act="edit" data-id="' + x.id + '">编辑</button>' +
+      '<span class="cd-more-wrap"><button type="button" class="cd-btn small" data-act="more" data-id="' + x.id + '" aria-label="更多操作">···</button>' +
+      '<span class="cd-menu" hidden>' +
+      '<button type="button" data-act="toggle" data-id="' + x.id + '">' + (x.enabled ? '暂停追更' : '继续追更') + '</button>' +
+      '<button type="button" class="danger" data-act="delete" data-id="' + x.id + '">取消订阅</button>' +
+      '</span></span></div></div></article>';
   }).join('') + '</div>';
-  root.querySelectorAll('[data-toggle]').forEach((b) =>
-    b.addEventListener('click', () => toggle(b)));
-  root.querySelectorAll('[data-togglebtn]').forEach((b) =>
-    b.addEventListener('click', () => toggle(b, Number(b.dataset.togglebtn))));
-  root.querySelectorAll('[data-edit]').forEach((b) =>
-    b.addEventListener('click', () => openEdit(Number(b.dataset.edit))));
-  root.querySelectorAll('[data-check]').forEach((b) =>
-    b.addEventListener('click', () => confirmCheck(Number(b.dataset.check))));
-  root.querySelectorAll('[data-delete]').forEach((b) =>
-    b.addEventListener('click', () => confirmDelete(Number(b.dataset.delete))));
 }
 
 async function toggle(btn, idArg) {
-  const id = idArg || Number(btn.dataset.toggle);
+  const id = idArg || Number(btn.dataset.id || btn.dataset.toggle);
   const sub = (data.subs || []).find((x) => x.id === id);
   if (!sub) return;
   const next = !sub.enabled;
@@ -111,7 +86,7 @@ async function toggle(btn, idArg) {
 }
 
 function renderHistory(h) {
-  const runs = h.runs || [], ledger = h.ledger || [], body = h.body || [];
+  const runs = (h.runs || []).slice(0, 20), ledger = (h.ledger || []).slice(0, 20), body = (h.body || []).slice(0, 20);
   let html = '<div class="cd-sec">追更运行记录</div>';
   html += runs.length ? '<div class="cd-logs">' + runs.map((r) =>
     '<div class="cd-log"><div class="cd-log-head"><b>' +
@@ -333,7 +308,7 @@ async function openAdd(prefill) {
       const items = r.items || [];
       box.innerHTML = items.length ? items.map((it, i) =>
         '<button type="button" class="cd-result" data-pick="' + i + '">' +
-        (it.poster_url ? '<img src="' + esc(it.poster_url) + '" alt="">' : '') +
+        (it.poster_url ? '<img loading="lazy" decoding="async" src="' + esc(posterSrc(it.poster_url)) + '" alt="">' : '') +
         '<span><b>' + esc(it.title) + '</b><small>' +
         esc([it.year, it.media_type === 'movie' ? '电影' : '剧集']
           .filter(Boolean).join(' · ')) + '</small></span></button>').join('')
@@ -380,11 +355,7 @@ async function load() {
     else renderHistory(await TTD.call('history'));
     if (!pendingChecked) {
       pendingChecked = true;
-      // 详情页「追更订阅」按钮带过来的片名：自动打开添加并搜索
-      try {
-        const r = await TTD.call('pending_add', {});
-        if (r && r.pending && r.pending.title) openAdd(r.pending);
-      } catch (e) { /* 无待添加记录时静默 */ }
+      if (data.pending && data.pending.title) openAdd(data.pending);
     }
   } catch (e) {
     $('#cd-summary').textContent = '加载失败';
@@ -417,4 +388,22 @@ root.addEventListener('error', (e) => {
   if (e.target && e.target.tagName === 'IMG') e.target.remove();
 }, true);
 
+
+$('#cd-main').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-act]');
+  if (!b) { root.querySelectorAll('.cd-menu').forEach((m) => { m.hidden = true; }); return; }
+  const id = Number(b.dataset.id), act = b.dataset.act;
+  if (act === 'more') {
+    const menu = b.parentElement.querySelector('.cd-menu');
+    const was = menu.hidden;
+    root.querySelectorAll('.cd-menu').forEach((m) => { m.hidden = true; });
+    menu.hidden = !was;
+    return;
+  }
+  root.querySelectorAll('.cd-menu').forEach((m) => { m.hidden = true; });
+  if (act === 'edit') openEdit(id);
+  else if (act === 'check') confirmCheck(id);
+  else if (act === 'delete') confirmDelete(id);
+  else if (act === 'toggle') toggle(b, id);
+});
 load();
