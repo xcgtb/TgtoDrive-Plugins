@@ -338,7 +338,7 @@ function renderSettings() {
   $('#cd-main').innerHTML =
     '<form class="cd-form" id="cd-settings-form">' +
     '<label>OpenAPI 令牌（追更必填）<input type="password" id="set-token" ' +
-    'placeholder="' + (s.token_saved ? '已保存，留空不改' : '系统工具 → 实用工具 → OpenAPI 创建后填这里') +
+    'placeholder="' + (s.token_saved ? '已保存，填新令牌可更换' : '必填：系统工具 → 实用工具 → OpenAPI 创建后填这里') +
     '" autocomplete="off"></label>' +
     '<div class="cd-checks"><label><input type="checkbox" id="set-hd-enabled"' +
     (s.hdhaven_enabled ? ' checked' : '') + '> 栖影联动</label></div>' +
@@ -364,6 +364,11 @@ function renderSettings() {
   });
   $('#cd-settings-form').addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (!$('#set-token').value.trim() && !(data && data.settings && data.settings.token_saved)) {
+      TTD.notify('OpenAPI 令牌必填，请先填写', 'error');
+      $('#set-token').focus();
+      return;
+    }
     try {
       const r = await call('save_settings', {
         token: $('#set-token').value,
@@ -376,7 +381,7 @@ function renderSettings() {
       mutationSeq++;
       // 只清密码框，不整表重渲染（保留滚动/焦点/其他输入）
       $('#set-token').value = '';
-      $('#set-token').placeholder = '已保存，留空不改';
+      $('#set-token').placeholder = '已保存，填新令牌可更换';
       $('#set-hd-token').value = '';
       if (r.settings.hdhaven_token_saved) {
         $('#set-hd-token').placeholder = '已保存，留空不改';

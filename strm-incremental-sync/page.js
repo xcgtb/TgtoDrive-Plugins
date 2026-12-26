@@ -1,10 +1,11 @@
 'use strict';
-const CONFIG = {"fields": [{"name": "provider", "label": "网盘类型", "type": "select", "options": [{"label": "115 网盘", "value": "115"}, {"label": "123 云盘", "value": "123"}, {"label": "光鸭云盘", "value": "guangya"}]}, {"name": "only", "label": "只同步这个目录（可留空）", "type": "text", "help": "空=全部组，填关键词只同步匹配组。"}, {"name": "token", "label": "OpenAPI 令牌（可留空）", "type": "password", "help": "OpenAPI 页创建，空则读环境变量。", "secret": true}, {"name": "wait_seconds", "label": "等待同网盘任务结束上限（秒）", "type": "number", "help": "同网盘有任务时最多等几秒，0=不等待。"}], "buttons": [{"action": "run_now", "label": "立即同步", "primary": true, "saveFirst": true}]};
+const CONFIG = {"fields": [{"name": "provider", "label": "网盘类型", "type": "select", "options": [{"label": "115 网盘", "value": "115"}, {"label": "123 云盘", "value": "123"}, {"label": "光鸭云盘", "value": "guangya"}]}, {"name": "only", "label": "只同步这个目录（可留空）", "type": "text", "help": "空=全部组，填关键词只同步匹配组。"}, {"name": "token", "label": "OpenAPI 令牌（必填）", "type": "password", "help": "必填。实用工具 → OpenAPI 创建后填这里。", "secret": true, "required": true}, {"name": "wait_seconds", "label": "等待同网盘任务结束上限（秒）", "type": "number", "help": "同网盘有任务时最多等几秒，0=不等待。"}], "buttons": [{"action": "run_now", "label": "立即同步", "primary": true, "saveFirst": true}]};
 const root = TTD.root;
 const $ = (s) => root.querySelector(s);
 const esc = (x) => String(x == null ? '' : x).replace(/[&<>"']/g, (k) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[k]));
 let chain = Promise.resolve();
+let lastSaved = {};
 function call(action, payload) {
   const run = async () => {
     for (let i = 0; ; i++) {
@@ -42,8 +43,8 @@ function fieldHtml(f, values, saved) {
       '>' + esc(o.label) + '</option>').join('') + '</select>';
   } else if (f.secret) {
     input = '<input type="password" id="f-' + f.name + '" autocomplete="off" placeholder="' +
-      (saved[f.name] ? '已保存，留空不改' : '未填写') + '">' +
-      (saved[f.name] ? '<label class="sp-clear"><input type="checkbox" id="c-' + f.name +
+      (saved[f.name] ? '已保存，填新令牌可更换' : '必填，未填写') + '">' +
+      (saved[f.name] && !f.required ? '<label class="sp-clear"><input type="checkbox" id="c-' + f.name +
         '">清除已保存的值</label>' : '');
   } else {
     input = '<input type="' + (f.type === 'number' ? 'number' : 'text') + '" id="f-' + f.name +
@@ -88,6 +89,7 @@ async function load() {
   banner('正在加载设置…');
   try {
     const r = await call('get_settings');
+    lastSaved = r.secret_saved || {};
     $('#sp-form').innerHTML = CONFIG.fields.map((f) =>
       fieldHtml(f, r.values || {}, r.secret_saved || {})).join('');
     renderStatus(r.status);
@@ -95,7 +97,14 @@ async function load() {
   } catch (e) { banner('加载失败：' + ((e && e.message) || e), 'err'); }
 }
 async function save() {
-  const r = await call('save_settings', collect());
+  const payload = collect();
+  for (const f of CONFIG.fields) {
+    if (f.required && !String(payload[f.name] || '').trim() && !lastSaved[f.name]) {
+      throw new Error(f.label + '，请先填写');
+    }
+  }
+  const r = await call('save_settings', payload);
+  lastSaved = r.secret_saved || lastSaved;
   renderStatus(r.status);
   banner(r.message || '设置已保存', 'ok');
   return r;

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "strm-incremental-sync",
   "name": "STRM 增量同步触发",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "description": "触发已保存的手动增量组同步 STRM。",
   "author": "β",
   "timeout": 600,
@@ -36,10 +36,10 @@
     },
     {
       "name": "token",
-      "label": "OpenAPI 令牌（可留空）",
+      "label": "OpenAPI 令牌（必填）",
       "type": "password",
       "default": "",
-      "help": "OpenAPI 页创建，空则读环境变量。"
+      "help": "必填。实用工具 → OpenAPI 创建后填这里。"
     },
     {
       "name": "wait_seconds",

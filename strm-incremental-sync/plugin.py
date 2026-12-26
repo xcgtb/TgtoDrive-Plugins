@@ -11,7 +11,7 @@ PLUGIN_MANIFEST = {
     "schema_version": 1,
     "id": "strm-incremental-sync",
     "name": "STRM 增量同步触发",
-    "version": "1.2.3",
+    "version": "1.2.4",
     "description": "触发已保存的手动增量组同步 STRM。",
     "author": "β",
     "timeout": 600,
@@ -41,10 +41,10 @@ PLUGIN_MANIFEST = {
         },
         {
             "name": "token",
-            "label": "OpenAPI 令牌（可留空）",
+            "label": "OpenAPI 令牌（必填）",
             "type": "password",
             "default": "",
-            "help": "OpenAPI 页创建，空则读环境变量。",
+            "help": "必填。实用工具 → OpenAPI 创建后填这里。",
         },
         {
             "name": "wait_seconds",
@@ -134,12 +134,9 @@ def _trigger(base_url, token, provider, group_id, deadline):
 
 
 def run(params, context):
-    token = (params.get("token") or "").strip() or (os.environ.get("TGTO_OPENAPI_TOKEN") or "").strip()
+    token = (params.get("token") or "").strip()
     if not token:
-        raise ValueError(
-            "未配置令牌：请在插件表单「OpenAPI 令牌」里填写，"
-            "或在 TTD 容器环境变量 TGTO_OPENAPI_TOKEN 中设置。"
-        )
+        raise ValueError("OpenAPI 令牌必填：请在插件设置里填写并保存。")
 
     provider = (params.get("provider") or "115").strip()
     only = (params.get("only") or "").strip()
@@ -205,8 +202,7 @@ def run(params, context):
 
 
 def _page_status(params, context):
-    has = bool((params.get("token") or "").strip()
-               or (os.environ.get("TGTO_OPENAPI_TOKEN") or "").strip())
+    has = bool((params.get("token") or "").strip())
     return ["网盘 %s · 令牌%s" % (params.get("provider") or "115",
                                    "已配置" if has else "未配置")]
 
@@ -215,8 +211,7 @@ def _page_extra(action, payload, context):
     if action != "run_now":
         return None
     params = _page_params(context)
-    token = (params.get("token") or "").strip() or \
-        (os.environ.get("TGTO_OPENAPI_TOKEN") or "").strip()
+    token = str(params.get("token") or "").strip()
     if not token:
         raise ValueError("先填 OpenAPI 令牌并保存。")
     base_url = (os.environ.get("TGTO_OPENAPI_BASE_URL") or "").strip() \
@@ -316,6 +311,8 @@ def _page_save(payload, context):
                     r"^([01]?\d|2[0-3]):[0-5]\d$", v):
                 raise ValueError("签到时间填 HH:MM，如 00:05。")
             new[name] = v
+    if not str(new.get("token") or "").strip():
+        raise ValueError("OpenAPI 令牌必填，请先填写并保存。")
     doc["params"] = new
     doc["saved_at"] = int(time.time())
     path = _page_settings_path(context)

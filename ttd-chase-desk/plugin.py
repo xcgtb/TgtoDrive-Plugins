@@ -1186,6 +1186,8 @@ def _save_settings(params, payload, context):
         # 先用新令牌验证，通了才落盘，避免把好令牌覆盖坏
         _page_req({**new, 'token': token}, '/api/media/subscriptions')
         new['token'] = token
+    elif not str(new.get('token') or '').strip():
+        raise ValueError('OpenAPI 令牌必填，请先填写并保存。')
     if payload.get('clear_hdhaven_token'):
         new['hdhaven_token'] = ''
     elif str(payload.get('hdhaven_token') or '').strip():
