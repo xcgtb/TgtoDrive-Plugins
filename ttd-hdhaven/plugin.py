@@ -21,8 +21,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # 打包时由构建脚本注入真实值；源码仓库里保持占位。
-CLIENT_ID = "aeb13342-38f4-447d-aa45-6fad0fc45a21"
-APP_KEY = "hda_c1c8ea3ac047f764321213709e827b75ec74feb12a1af12ed63652557b7f4e21"
+CLIENT_ID = "__HDHAVEN_CLIENT_ID__"
+APP_KEY = "__HDHAVEN_APP_KEY__"
 
 API = "https://hdhaven.com/api/openapi/v1"
 TOKEN_URL = "https://hdhaven.com/api/openapi/oauth/token"
@@ -33,9 +33,20 @@ MANUAL_REDIRECT_URI = "https://example.com/hdhaven-callback"
 SCOPES = "account:read checkin:write resources:read resources:unlock"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0 Safari/537.36")
-PAN_OK = {"115", "光鸭", "guangya"}
-PAN_QUERY = {"115": "115", "guangya": "光鸭"}
+PAN_OK = {"115", "光鸭", "guangya", "ed2k"}
+PAN_QUERY = {"115": "115", "guangya": "光鸭", "ed2k": "ed2k"}
 PAN_PROVIDER = {"115": "115", "光鸭": "guangya", "guangya": "guangya"}
+# ED2K 不是网盘分享：解锁拿到 ed2k 链接后由本体离线下载到目标网盘
+# （本体支持 ED2K 离线到 115/光鸭）。resolve 条目的 provider 只能是
+# 115/123/guangya，所以 ED2K 条目 provider 填离线目标网盘。
+ED2K_TARGETS = ("115", "guangya")
+
+
+def _ed2k_target(params, override=None):
+    if override in ED2K_TARGETS:
+        return override
+    t = str((params or {}).get("ed2k_target") or "115").strip()
+    return t if t in ED2K_TARGETS else "115"
 UUID_RE = re.compile(
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
     r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -465,10 +476,17 @@ def _title_of(r):
     return " ".join(parts) or media or "栖影资源"
 
 
-def _quote_item(r):
-    """栖影资源行 -> 新协议 resolve 条目（只读查价，不解锁不扣分）。"""
+def _quote_item(r, params=None, target_override=None):
+    """栖影资源行 -> 新协议 resolve 条目（只读查价，不解锁不扣分）。
+
+    ED2K 资源 provider 填离线目标网盘（默认 115，可在设置改光鸭；
+    频道监控按频道目标网盘），备注标明 ED2K 离线。
+    """
     pan = (r.get("pan_type") or "").strip()
-    provider = PAN_PROVIDER.get(pan)
+    if pan == "ed2k":
+        provider = _ed2k_target(params, target_override)
+    else:
+        provider = PAN_PROVIDER.get(pan)
     slug = (r.get("slug") or "").strip()
     if not provider or not slug:
         return None
@@ -484,7 +502,9 @@ def _quote_item(r):
         remark_bits.append("解锁需 %s 积分" % points)
     else:
         remark_bits.append("免费")
-    if pan:
+    if pan == "ed2k":
+        remark_bits.append("ED2K离线到%s" % ("115" if provider == "115" else "光鸭"))
+    elif pan:
         remark_bits.append(pan)
     if r.get("share_size"):
         remark_bits.append(str(r["share_size"]))
@@ -517,14 +537,21 @@ def search_resources(query, params, context):
     """
     params = _ctx_params(params, context)
     token = _require_token(params, context)
-    if not (params.get("enable_115", True) or params.get("enable_guangya", True)):
+    if not (params.get("enable_115", True) or params.get("enable_guangya", True)
+            or params.get("enable_ed2k", True)):
         return {"items": []}
     provider = (query.get("provider") or "").strip()
     if provider and provider not in PAN_QUERY:
         return {"items": []}
-    if provider == "115" and not params.get("enable_115", True):
+    # 筛选某网盘时 ED2K 可离线到该网盘，仍要出；对应分享关了但
+    # ED2K 开着也出。筛选 ed2k 只出 ED2K。
+    if provider == "115" and not params.get("enable_115", True) \
+            and not params.get("enable_ed2k", True):
         return {"items": []}
-    if provider == "guangya" and not params.get("enable_guangya", True):
+    if provider == "guangya" and not params.get("enable_guangya", True) \
+            and not params.get("enable_ed2k", True):
+        return {"items": []}
+    if provider == "ed2k" and not params.get("enable_ed2k", True):
         return {"items": []}
     qs = {"page": 1, "page_size": 30, "sort": "newest"}
     if query.get("tmdb_id"):
@@ -539,14 +566,20 @@ def search_resources(query, params, context):
         qs["season"] = int(query["season"])
     if query.get("episode"):
         qs["episode"] = int(query["episode"])
-    if provider:
+    if provider == "ed2k":
+        qs["pan"] = "ed2k"
+    elif provider and not params.get("enable_ed2k", True):
         qs["pan"] = PAN_QUERY[provider]
+    # provider 为 115/光鸭且 ED2K 开着：不带 pan 拉全部，本地过滤，
+    # 否则 ED2K 条目会被站内 pan 筛选排除。
     # 检索缓存+瞬时错误重试：栖影接口偶发快速报错/限流时，
     # 旧版单次请求直接失败、本体显示「站点查询失败」。
     # 同一查询 2 分钟内走缓存；接口报错先重试一次，
     # 仍失败则用 10 分钟内缓存兜底，没有缓存才报错。
-    cache_key = json.dumps([qs, bool(params.get("enable_115", True)),
-                            bool(params.get("enable_guangya", True))],
+    cache_key = json.dumps([qs, provider, bool(params.get("enable_115", True)),
+                            bool(params.get("enable_guangya", True)),
+                            bool(params.get("enable_ed2k", True)),
+                            _ed2k_target(params)],
                            sort_keys=True, ensure_ascii=False)
     cache_path = _data_dir(context) / "search_cache.json"
     cache = _load_json(cache_path, {})
@@ -583,9 +616,17 @@ def search_resources(query, params, context):
             continue
         if pan in ("光鸭", "guangya") and not params.get("enable_guangya", True):
             continue
+        if pan == "ed2k" and not params.get("enable_ed2k", True):
+            continue
+        if provider in ED2K_TARGETS and pan not in ("ed2k",) \
+                and PAN_PROVIDER.get(pan) != provider:
+            continue
+        if provider == "ed2k" and pan != "ed2k":
+            continue
         if r.get("validate_status") == "invalid":
             continue
-        item = _quote_item(r)
+        item = _quote_item(r, params,
+                           target_override=provider if provider in ED2K_TARGETS else None)
         if item:
             items.append(item)
     items = items[:100]
@@ -599,6 +640,35 @@ def search_resources(query, params, context):
     except OSError:
         pass
     return {"items": items}
+
+
+def _submit_offline(params, provider, link):
+    """ED2K 解锁后由插件提交本体离线下载（本体 resolve 协议只认
+    网盘分享链接、拒绝 ed2k share_url，实测 PLUGIN_INVALID_RESULT；
+    离线走本体公开接口 POST /api/media/resources/offline，
+    ED2K 支持离线到 115/光鸭）。需插件设置填 TTD OpenAPI 令牌。
+    """
+    ttd = ((params or {}).get("ttd_token") or "").strip()
+    if not ttd:
+        raise RuntimeError(
+            "ED2K 离线需要 TTD OpenAPI 令牌：请在插件设置填「TTD OpenAPI 令牌」"
+            "（本体实用工具→OpenAPI 创建）后重试，本次未解锁未扣分。")
+    body = json.dumps({"source": "plugin:ttd-hdhaven:hdhaven",
+                       "provider": provider, "link": link}).encode()
+    req = urllib.request.Request(
+        "http://127.0.0.1:12366/api/media/resources/offline", data=body,
+        headers={"Authorization": "Bearer " + ttd,
+                 "Content-Type": "application/json",
+                 "X-Toolbox-Request": "1"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            payload = json.loads(resp.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as e:
+        raise RuntimeError("ED2K 离线提交失败（本体 %s）：%s"
+                           % (e.code, e.read().decode("utf-8", "replace")[:200])) from None
+    if not payload.get("success"):
+        raise RuntimeError("ED2K 离线提交失败：%s" % (payload.get("message") or payload))
+    return payload.get("message") or "已提交离线任务"
 
 
 def resolve_resource(item, action, context):
@@ -618,14 +688,38 @@ def resolve_resource(item, action, context):
         max_points = 0
     cache_path = _data_dir(context) / "unlocked.json"
     cache = _load_json(cache_path, {})
+    provider = str((item or {}).get("provider") or "115").strip()
+    if provider not in ED2K_TARGETS:
+        provider = "115"
     hit = cache.get(slug)
     if hit and hit.get("url"):
+        if hit["url"].startswith("ed2k://"):
+            if action == "copy_link":
+                raise RuntimeError(
+                    "ED2K 资源本体协议不支持复制链接，未扣分；请点转存离线到网盘。")
+            if not hit.get("offline_submitted"):
+                _submit_offline(params, provider, hit["url"])
+                hit["offline_submitted"] = True
+                hit["offline_provider"] = provider
+                cache[slug] = hit
+                try:
+                    _save_json(cache_path, cache)
+                except OSError:
+                    pass
         out = {"share_url": hit["url"], "points_spent": 0}
         if hit.get("access_code"):
             out["password"] = hit["access_code"]
         return out
     detail = _api("GET", "/resources/" + urllib.parse.quote(slug, safe=""),
                   token, timeout=8) or {}
+    if (detail.get("pan_type") or "").strip() == "ed2k":
+        if action == "copy_link":
+            raise RuntimeError(
+                "ED2K 资源本体协议不支持复制链接，未解锁未扣分；请点转存离线到网盘。")
+        if not ((params or {}).get("ttd_token") or "").strip():
+            raise RuntimeError(
+                "ED2K 离线需要 TTD OpenAPI 令牌：请在插件设置填「TTD OpenAPI 令牌」"
+                "（本体实用工具→OpenAPI 创建）后重试，本次未解锁未扣分。")
     owned = bool(detail.get("is_unlocked"))
     try:
         price = int(detail.get("unlock_points") or 0)
@@ -659,8 +753,13 @@ def resolve_resource(item, action, context):
         spent = max(0, int(balance_before) - int(balance))
     else:
         spent = price
-    cache[slug] = {"url": url, "access_code": data.get("access_code") or "",
-                   "at": int(time.time())}
+    entry = {"url": url, "access_code": data.get("access_code") or "",
+             "at": int(time.time())}
+    if url.startswith("ed2k://") and action != "copy_link":
+        _submit_offline(params, provider, url)
+        entry["offline_submitted"] = True
+        entry["offline_provider"] = provider
+    cache[slug] = entry
     try:
         _save_json(cache_path, cache)
     except OSError:
@@ -673,34 +772,100 @@ def resolve_resource(item, action, context):
     return out
 
 
-def handle_message(message, context):
-    """机器人/频道转发栖影资源链接：只识别查价返回 item，不在消息内解锁。
+HEX32_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{32}(?![0-9a-fA-F])")
+MEDIA_LINK_RE = re.compile(r"/media/(movie|tv)/(\d+)")
 
-    本体按用户设置的单次/每日积分限额检查后，再调 resolve_resource。
+
+def _slug_from_link(link):
+    """从栖影链接提取资源 slug。
+
+    频道「直达链接」形如 hdhaven.com/resource/115/<32位hex>，
+    32 位 hex 是 slug（UUID）去掉横线，必须补回横线接口才认；
+    网页复制的链接可能直接带带横线 UUID。
     """
-    context = context or {}
-    params = _ctx_params(None, context)
-    links = (message or {}).get("links") or []
-    if not links:
-        return None
-    m = UUID_RE.search(str(links[0]))
+    link = str(link or "")
+    m = UUID_RE.search(link)
+    if m:
+        return m.group(0).lower()
+    m = HEX32_RE.search(link)
+    if m:
+        h = m.group(0).lower()
+        return "%s-%s-%s-%s-%s" % (h[:8], h[8:12], h[12:16], h[16:20], h[20:])
+    return ""
+
+
+def _parse_channel_text(text):
+    """解析栖影频道消息正文（HDHaven115 等）：片名/TMDB/网盘/大小/分享人。
+
+    转发消息的资源 URL 在 TG 文字链接实体和按钮里，正文只有
+    「直达链接」字样；本体若没把实体 URL 交给插件，就靠正文这些
+    字段回站内检索认领。只认带频道特征的消息，避免误认领普通聊天。
+    """
+    text = str(text or "")
+    info = {}
+    info["feature"] = ("直达链接" in text or "查看资源详情" in text
+                       or ("《" in text and "TMDB" in text
+                           and ("115网盘" in text or "光鸭" in text
+                                or "ED2K" in text)))
+    m = re.search(r"《([^》]{1,80})》", text)
+    if m:
+        title = m.group(1).strip()
+        ym = re.search(r"^(.*?)\s*[（(](\d{4})[）)]\s*$", title)
+        if ym:
+            info["title"] = ym.group(1).strip()
+            info["year"] = ym.group(2)
+        else:
+            info["title"] = title
+    m = re.search(r"TMDB\s*[:：]?\s*(\d{2,10})", text)
+    if m:
+        info["tmdb_id"] = m.group(1)
+    head = text[:200]
+    if "ED2K" in head:
+        info["provider"] = "ed2k"
+    elif "115网盘" in head or "[115" in head:
+        info["provider"] = "115"
+    elif "光鸭" in head:
+        info["provider"] = "guangya"
+    m = re.search(r"大小\s*[:：]\s*([\d.]+)\s*(TB|GB|MB)", text, re.I)
+    if m:
+        info["size"] = "%s %s" % (m.group(1), m.group(2).upper())
+    m = re.search(r"分享人\s*[:：]\s*([^\s#,，]+)", text)
+    if m:
+        info["sharer"] = m.group(1)
+    m = re.search(r"集数\s*[:：]\s*([^\n]{1,40})", text)
+    if m:
+        info["episodes"] = m.group(1).strip()
+    return info
+
+
+def _size_gb(s):
+    m = re.match(r"\s*([\d.]+)\s*(TB|GB|MB)", str(s or ""), re.I)
     if not m:
         return None
-    slug = m.group(0)
-    token = _token(params, context)
-    if not token:
-        return {"claimed": True,
-                "summary": "已识别栖影资源链接，但栖影插件未授权，未解锁未扣分。"}
-    try:
-        detail = _api("GET", "/resources/" + urllib.parse.quote(slug, safe=""),
-                      token, timeout=8) or {}
-    except Exception as e:
-        return {"claimed": True,
-                "summary": "已识别栖影资源链接，查价失败（%s），未解锁未扣分。" % e}
-    item = _quote_item(detail)
+    v = float(m.group(1))
+    return v * {"TB": 1024, "GB": 1, "MB": 1 / 1024}[m.group(2).upper()]
+
+
+def _claim_item(item, message, params, pan=""):
+    """认领前统一校验：网盘开关与频道目标网盘。返回回执或 item 结果。
+
+    ED2K 条目 provider 是离线目标：频道监控时按频道目标网盘离线
+    （115 频道离线到 115、光鸭频道离线到光鸭），机器人转发按设置。
+    """
     if not item:
         return {"claimed": True,
-                "summary": "已识别栖影资源，但不是 115/光鸭资源，未解锁未扣分。"}
+                "summary": "已识别栖影资源，但不是 115/光鸭/ED2K 资源，未解锁未扣分。"}
+    want = ((message or {}).get("provider") or "").strip()
+    if pan == "ed2k":
+        if not params.get("enable_ed2k", True):
+            return {"claimed": True,
+                    "summary": "已识别栖影 ED2K 资源，但插件设置已关闭 ED2K，未解锁未扣分。"}
+        if want in ED2K_TARGETS:
+            item = dict(item, provider=want,
+                        remark=(item.get("remark") or "").replace(
+                            "ED2K离线到115", "ED2K离线到%s" % ("115" if want == "115" else "光鸭")).replace(
+                            "ED2K离线到光鸭", "ED2K离线到%s" % ("115" if want == "115" else "光鸭")))
+        return {"claimed": True, "item": item}
     if item["provider"] == "115" and not params.get("enable_115", True):
         return {"claimed": True,
                 "summary": "已识别栖影 115 资源，但插件设置已关闭 115，未解锁未扣分。"}
@@ -708,11 +873,135 @@ def handle_message(message, context):
             and not params.get("enable_guangya", True):
         return {"claimed": True,
                 "summary": "已识别栖影光鸭资源，但插件设置已关闭光鸭，未解锁未扣分。"}
-    want = ((message or {}).get("provider") or "").strip()
     if want and want != item["provider"]:
         return {"claimed": True,
                 "summary": "已识别栖影资源，但网盘与频道目标不一致，未解锁未扣分。"}
     return {"claimed": True, "item": item}
+
+
+def _fallback_by_text(message, params, token):
+    """链接拿不到 slug 时，按正文片名/TMDB 回栖影检索认领（只查价）。
+
+    唯一或明显最佳匹配才返回 item 交本体按限额解锁；多条分不清
+    只回执不解锁，避免转错资源扣错分。
+    """
+    info = _parse_channel_text((message or {}).get("text"))
+    # /media/movie/<tmdb_id> 链接也能提供 TMDB 编号
+    for link in (message or {}).get("links") or []:
+        m = MEDIA_LINK_RE.search(str(link))
+        if m and not info.get("tmdb_id"):
+            info["tmdb_id"] = m.group(2)
+            info["feature"] = True
+    if not info.get("feature") or not (info.get("tmdb_id") or info.get("title")):
+        return None
+    name = info.get("title") or "栖影资源"
+    if info.get("provider") == "ed2k" and not params.get("enable_ed2k", True):
+        return {"claimed": True,
+                "summary": "已识别栖影频道消息《%s》，但插件设置已关闭 ED2K，"
+                           "未解锁未扣分。" % name}
+    # want=频道目标网盘（115/光鸭）或正文网盘；ED2K 正文时只找 ED2K，
+    # 离线目标由频道目标/设置决定。
+    want = ((message or {}).get("provider") or "").strip() \
+        or info.get("provider") or ""
+    text_pan = info.get("provider") or ""
+    qs = {"page": 1, "page_size": 30, "sort": "newest"}
+    if info.get("tmdb_id"):
+        qs["tmdb_id"] = info["tmdb_id"]
+    else:
+        qs["q"] = info["title"][:100]
+    if text_pan == "ed2k":
+        qs["pan"] = "ed2k"
+    elif want in PAN_QUERY and not params.get("enable_ed2k", True):
+        qs["pan"] = PAN_QUERY[want]
+    try:
+        data = _api("GET", "/resources?" + urllib.parse.urlencode(qs),
+                    token, timeout=8)
+    except Exception as e:
+        return {"claimed": True,
+                "summary": "已识别栖影频道消息《%s》，站内检索失败（%s），"
+                           "未解锁未扣分。" % (name, e)}
+    rows = data if isinstance(data, list) else (data.get("items") or [])
+    scored = []
+    for r in rows:
+        if r.get("validate_status") == "invalid":
+            continue
+        pan = (r.get("pan_type") or "").strip()
+        # 正文写了网盘就只认该网盘；正文 115/光鸭时 ED2K 同片
+        # 不顶替，避免频道 115 消息转成 ED2K 离线。
+        if text_pan and pan != text_pan:
+            continue
+        item = _quote_item(r, params,
+                           target_override=want if want in ED2K_TARGETS else None)
+        if not item:
+            continue
+        if want in ED2K_TARGETS and pan != "ed2k" and item["provider"] != want:
+            continue
+        score = 0
+        if info.get("tmdb_id") and str(r.get("tmdb_id") or "") == info["tmdb_id"]:
+            score += 4
+        rtitle = (r.get("media_title") or r.get("title") or "")
+        if info.get("title") and info["title"] in rtitle:
+            score += 2
+        if info.get("year") and info["year"] in str(r.get("title") or ""):
+            score += 1
+        a, b = _size_gb(info.get("size")), _size_gb(r.get("share_size"))
+        if a and b and abs(a - b) <= max(0.05, a * 0.02):
+            score += 3
+        if info.get("sharer") and \
+                ((r.get("user") or {}).get("nickname") or "") == info["sharer"]:
+            score += 2
+        if info.get("episodes") and r.get("episode_range") and \
+                str(r["episode_range"]) in info["episodes"]:
+            score += 1
+        scored.append((score, item, pan))
+    if not scored:
+        return {"claimed": True,
+                "summary": "已识别栖影频道消息《%s》，站内没找到对应的"
+                           " 115/光鸭/ED2K 资源，未解锁未扣分。" % name}
+    scored.sort(key=lambda x: -x[0])
+    best = scored[0]
+    tied = [x for x in scored if x[0] == best[0]
+            and x[1]["slug"] != best[1]["slug"]]
+    if tied:
+        return {"claimed": True,
+                "summary": "已识别栖影频道消息《%s》，站内有 %d 条同等匹配"
+                           "分不清是哪条，未解锁未扣分；请到影视探索搜片名"
+                           "手动选，或把资源链接原文发给机器人。"
+                           % (name, len(tied) + 1)}
+    return _claim_item(best[1], message, params, pan=best[2])
+
+
+def handle_message(message, context):
+    """机器人/频道转发栖影资源：只识别查价返回 item，不在消息内解锁。
+
+    本体按用户设置的单次/每日积分限额检查后，再调 resolve_resource。
+    链接形如 /resource/115/<32位hex>（频道直达链接）或带 UUID；
+    链接缺失/解析不出时按正文片名+TMDB 回站内检索认领。
+    """
+    context = context or {}
+    params = _ctx_params(None, context)
+    links = (message or {}).get("links") or []
+    slug = _slug_from_link(links[0]) if links else ""
+    info = _parse_channel_text((message or {}).get("text"))
+    if not slug and not info.get("feature"):
+        return None
+    token = _token(params, context)
+    if not token:
+        return {"claimed": True,
+                "summary": "已识别栖影资源，但栖影插件未授权，未解锁未扣分。"}
+    if slug:
+        try:
+            detail = _api("GET", "/resources/" + urllib.parse.quote(slug, safe=""),
+                          token, timeout=8) or {}
+            return _claim_item(_quote_item(detail, params), message, params,
+                               pan=(detail.get("pan_type") or "").strip())
+        except Exception as e:
+            fb = _fallback_by_text(message, params, token)
+            if fb:
+                return fb
+            return {"claimed": True,
+                    "summary": "已识别栖影资源链接，查价失败（%s），未解锁未扣分。" % e}
+    return _fallback_by_text(message, params, token)
 
 
 # ---------- 插件页运行 ----------
