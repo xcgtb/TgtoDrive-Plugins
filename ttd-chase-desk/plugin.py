@@ -784,7 +784,7 @@ def _history(params, context):
             body.append({
                 'started_at': h.get('started_at'), 'status': h.get('status'),
                 'title': h.get('subscription_title') or h.get('title'),
-                'message': str(h.get('message') or '')[:200],
+                'message': str(h.get('message') or '')[:2000],
                 'transferred_count': h.get('transferred_count'),
                 'selected_count': h.get('selected_count'),
                 'trigger_type': h.get('trigger_type')})

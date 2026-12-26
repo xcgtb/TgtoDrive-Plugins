@@ -102,37 +102,58 @@ async function toggle(btn, idArg) {
 
 function renderHistory(h) {
   const runs = (h.runs || []).slice(0, 20), ledger = (h.ledger || []).slice(0, 20), body = (h.body || []).slice(0, 20);
+  const chev = '<span class="cd-chev">›</span>';
+  const detail = (rows) => '<div class="cd-log-detail" hidden>' + rows.filter(Boolean).map((r) =>
+    '<div><span>' + esc(r[0]) + '</span><b>' + esc(r[1]) + '</b></div>').join('') + '</div>';
   let html = '<div class="cd-sec">追更运行记录</div>';
   html += runs.length ? '<div class="cd-logs">' + runs.map((r) =>
-    '<div class="cd-log"><div class="cd-log-head"><b>' +
+    '<div class="cd-log" data-expand><div class="cd-log-head"><b>' +
     (r.drill ? '演练' : '追更检查') + '</b><time>' + esc(fmtTime(r.at)) +
-    '</time></div><p>' + esc(r.message) + '</p></div>').join('') + '</div>'
+    '</time>' + chev + '</div><p>' + esc(r.message) + '</p>' +
+    detail([['时间', fmtTime(r.at)], ['类型', r.drill ? '演练' : '追更检查'],
+      ['完整结果', r.message || '']]) + '</div>').join('') + '</div>'
     : '<div class="cd-empty">还没有插件运行记录，定时心跳或手动运行后会出现在这里。</div>';
   if (ledger.length) {
     const titles = {};
     ((data && data.subs) || []).forEach((x) => { titles[x.id] = x.title; });
     html += '<div class="cd-sec">栖影解锁账本</div><div class="cd-logs">' +
-      ledger.map((e) => '<div class="cd-log"><div class="cd-log-head"><b>' +
+      ledger.map((e) => '<div class="cd-log" data-expand><div class="cd-log-head"><b>' +
         esc(titles[e.subscription_id] || '订阅') + '</b>' +
         '<span class="cd-badge' + (e.transferred ? ' on' : ' warn') + '"><i></i>' +
         (e.transferred ? '已转存' : '待转存') + '</span><time>' +
-        esc(fmtTime(e.at)) + '</time></div><p>' +
+        esc(fmtTime(e.at)) + '</time>' + chev + '</div><p>' +
         esc(DISKS[e.target] || e.target || '') + ' 第 ' + (e.episode || 0) +
-        ' 集 · ' + (e.points || 0) + ' 分</p></div>').join('') + '</div>';
+        ' 集 · ' + (e.points || 0) + ' 分</p>' +
+        detail([['时间', fmtTime(e.at)], ['网盘', DISKS[e.target] || e.target || ''],
+          ['集数', '第 ' + (e.episode || 0) + ' 集'],
+          ['积分', (e.points || 0) + ' 分'],
+          ['状态', e.transferred ? '已转存' : '待转存']]) + '</div>').join('') + '</div>';
   }
   if (body.length) {
     html += '<div class="cd-sec">本体订阅检查记录</div><div class="cd-logs">' +
-      body.map((b) => '<div class="cd-log"><div class="cd-log-head"><b>' +
+      body.map((b) => '<div class="cd-log" data-expand><div class="cd-log-head"><b>' +
         esc(b.title || '到期检查') + '</b><span class="cd-badge">' +
         esc(STATUS[b.status] || b.status || '') + '</span><time>' +
-        esc(fmtTime(b.started_at)) + '</time></div><p>' +
+        esc(fmtTime(b.started_at)) + '</time>' + chev + '</div><p>' +
         esc([b.trigger_type === 'scheduled' ? '定时' : '手动',
           '候选 ' + (b.selected_count == null ? 0 : b.selected_count),
           '转存 ' + (b.transferred_count == null ? 0 : b.transferred_count),
           b.message || ''].filter(Boolean).join(' · ')) +
-        '</p></div>').join('') + '</div>';
+        '</p>' + detail([['时间', fmtTime(b.started_at)],
+          ['状态', STATUS[b.status] || b.status || ''],
+          ['触发', b.trigger_type === 'scheduled' ? '定时' : '手动'],
+          ['候选', String(b.selected_count == null ? 0 : b.selected_count)],
+          ['转存', String(b.transferred_count == null ? 0 : b.transferred_count)],
+          ['完整结果', b.message || '']]) + '</div>').join('') + '</div>';
   }
   $('#cd-main').innerHTML = html;
+  document.querySelectorAll('#cd-main .cd-log[data-expand]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const d = el.querySelector('.cd-log-detail');
+      const open = el.classList.toggle('open');
+      if (d) d.hidden = !open;
+    });
+  });
 }
 
 // ---------- 设置 / 编辑 / 新增 / 删除 ----------
