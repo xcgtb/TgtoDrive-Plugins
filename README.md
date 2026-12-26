@@ -4,16 +4,17 @@ TgtoDrive（TTD）插件合集，作者 β（电视直播原仓库 xcgtb/tgto-ap
 
 | 插件 | 版本 | 干什么的 | 下载 |
 |---|---|---|---|
-| [栖影 HDHaven](ttd-hdhaven/) | v0.7.3 | 栖影资源站适配：影视探索搜 115/光鸭/ED2K/磁力并转存或离线，含每日签到。 | [ttd-hdhaven-v0.7.3.zip](releases/ttd-hdhaven-v0.7.3.zip) |
+| [栖影 HDHaven](ttd-hdhaven/) | v0.7.8 | 栖影资源站适配：影视探索搜 115/光鸭/ED2K/磁力并转存或离线，含每日签到。 | [ttd-hdhaven-v0.7.8.zip](releases/ttd-hdhaven-v0.7.8.zip) |
 | [追更订阅](ttd-chase-desk/) | v1.10.11 | 追剧自动搜新集转存，115/光鸭/123 可多选、集数最新优先不重复解锁，可联动栖影。 | [ttd-chase-desk-v1.10.11.zip](releases/ttd-chase-desk-v1.10.11.zip) |
-| [随机选片转盘](ttd-wheel/) | v0.7.2 | 最近入库 50 部抽 8 部上海报转盘，停哪部看哪部，只读不转存、无需令牌。 | [ttd-wheel-v0.7.2.zip](releases/ttd-wheel-v0.7.2.zip) |
-| [完整性守门分享](ttd-share-gate/) | v0.3.6 | 115 剧集按季/整部集齐才生成免转存分享 strm 并清理空壳，分享侧不碰。 | [ttd-share-gate-v0.3.6.zip](releases/ttd-share-gate-v0.3.6.zip) |
+| [聚影 Juying](ttd-juying/) | v1.0.4 | 聚影资源站适配（作者 G od、执风）：影视探索搜 115/光鸭/磁力/电驴，含每日签到与通知，填自己的聚影 API Key。 | [ttd-juying-v1.0.4.zip](releases/ttd-juying-v1.0.4.zip) |
+| [随机选片转盘](ttd-wheel/) | v0.7.3 | 最近入库 50 部抽 8 部上海报转盘，停哪部看哪部，只读不转存、无需令牌。 | [ttd-wheel-v0.7.3.zip](releases/ttd-wheel-v0.7.3.zip) |
+| [完整性守门分享](ttd-share-gate/) | v0.3.8 | 115 剧集按季/整部集齐才生成免转存分享 strm 并清理空壳，分享侧不碰。 | [ttd-share-gate-v0.3.8.zip](releases/ttd-share-gate-v0.3.8.zip) |
 | [STRM 增量同步触发](strm-incremental-sync/) | v1.2.4 | 一键/定时/mdc webhook 触发全部手动增量组，任务冲突自动等待重试。 | [strm-incremental-sync-v1.2.4.zip](releases/strm-incremental-sync-v1.2.4.zip) |
 | [APTV 电视直播](tgto-aptv/) | v1.2.4 | 电视直播虚拟库，32 分组 2041 频道，支持搜索与订阅更新。 | 虚拟库订阅，见下 |
 
 ## 安装
 
-**工具箱插件（栖影/追更/转盘/守门/增量）**：TTD v8.10.37+ 在「我的插件 → 插件市场」一键安装/更新；或下载上表 zip（不要解压），到「实用工具 → 我的插件 → 导入插件」导入并勾信任，再按各插件 README 配置。追更详情页按钮靠注入，刷新仍没有时重启容器一次。
+**工具箱插件（栖影/聚影/追更/转盘/守门/增量）**：TTD v8.10.37+ 在「我的插件 → 插件市场」一键安装/更新；或下载上表 zip（不要解压），到「实用工具 → 我的插件 → 导入插件」导入并勾信任，再按各插件 README 配置。追更详情页按钮靠注入，刷新仍没有时重启容器一次。
 
 **电视直播（插件虚拟库）**：影视发现 → 插件虚拟库，添加订阅地址，读取目录后选目标 Emby 反代、勾「APTV 电视直播」保存，细节见 [tgto-aptv/README.md](tgto-aptv/README.md)。
 
