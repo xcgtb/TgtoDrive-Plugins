@@ -1,21 +1,7 @@
-"""完整性守门分享 v0.3.5：115监控目录（填路径名或ID，可填影视媒体库主目录全库筛选）→按单个片目判完整→
-移入本体转存目录→触发本体自建分享扫描。
-片目收集：递归下钻，文件夹名带 {tmdb-} 的即片目单元；不带 tmdb 的继续下钻（深度上限4层），
-不带 tmdb 但直属有视频且子目录无 tmdb 片目的文件夹也作片目；监控目录直属视频文件作单元。
-分类/中间层文件夹永远不判定、不移动、不删除；移动/删除前硬护栏断言目标不是分类层。
-分批：账本缓存每片目判定（指纹未变留监控的24小时内跳过重判），每轮最多新判定60个、最多放行20个。
-检查完整性开（默认）：电影直接放行；剧集整部完结且集齐放行，整部未完结但已入库的每一季都季完结（该季集数齐且下一集不在本季）也放行（v0.3.4，国产剧/留第二季钩子的剧不用等整部完结）；季未完结/缺集/未识别留监控目录。
-v0.3.5 按季判定真正落地：本体详情接口不给季数据（只有总集数/总季数），改读本体 user.env 里已配的
-TMDB API Key 直连 TMDB 拿每季集数与下一集，只存一季的长剧（如11季只存第11季26集）该季集齐无缺号即放行；
-多季混合时已入库每一季都必须集齐，有一季缺集整部不放行（放行单位是整个片目目录，不拆季移动）。
-检查完整性关：有视频的片目直接放行，不查 TMDB 完结/缺集；清理逻辑照常。
-清理：片目单元无视频（空文件夹/纯附属），内容指纹连续10分钟无变化、无新入库才删除进115回收站（防误删）；
-已放行片目对应的网盘侧本地普通strm+字幕+附属文件（含mediainfo.json）联动删除并清空壳目录；每轮另扫网盘侧已放行片目只剩mediainfo.json的空壳一并清掉。分享侧（分享影视库）只读不碰，分享strm绝不删。
-不取消分享；放行删源由本体扫描完成。
-Emby增量刷新（v0.3.3）：每轮放行/清理的变化路径存账本累积，批次结束（中转清空且本轮无新放行）
-一次性通知Emby路径级刷新（/Library/Media/Updated），没变化零调用；通知失败保留重试，
-连续失败3轮降级一次全库刷新。Emby密钥留空=不通知；演练只记录不发。分享侧只通知刷新、文件永不删。"""
-__version__ = "0.3.5"
+"""完整性守门分享 v0.3.6：监控 115 真目录，电影直放、剧集按季集齐才移入本体中转空目录生成分享 strm。
+分类/中间层永不动；每轮判定 60、放行 20，首扫多轮。只清网盘侧，分享侧不碰、分享勿取消。
+Emby 地址/密钥留空读本体，批次结束只刷变化路径。"""
+__version__ = "0.3.6"
 LOGIC_VERSION = "0.3.5-season"  # 判定逻辑版本：变化时旧判定缓存失效重判
 import hashlib, json, os, re, time, urllib.request, urllib.parse
 from pathlib import Path
@@ -110,7 +96,7 @@ def resolve_staging(ctx, raw, led):
     接口临时失败时用缓存兜底。返回 (folder_id, 说明)。"""
     raw=(raw or "").strip().strip("/")
     if not raw:
-        raise RuntimeError("请填监控目录：路径名（如 影视媒体库/剧集/日韩剧集）或纯数字ID，并保存设置。")
+        raise RuntimeError("请填监控目录（路径如 影视媒体库/剧集/日韩剧集，或 ID）并保存。")
     if raw.isdigit():
         return raw, "监控目录ID尾号%s" % raw[-4:]
     parts=[x.strip() for x in re.split(r"[/\\]", raw) if x.strip()]
@@ -126,11 +112,11 @@ def resolve_staging(ctx, raw, led):
             hits=[it for it in items if (it.get("name") or "")==part]
             if not hits:
                 names="、".join(it.get("name") or "?" for it in items) or "（空）"
-                raise RuntimeError("监控目录路径找不到「%s」（在「%s」下），该层有：%s。请改路径名，不要填错层级。" % (
+                raise RuntimeError("监控目录找不到「%s」（在「%s」下，该层有：%s），请核对路径。" % (
                     part, "/".join(parts[:i]) or "根目录", names))
             if len(hits)>1:
                 cands="；".join("%s（ID尾号%s）" % (h.get("name"), str(h.get("id"))[-4:]) for h in hits)
-                raise RuntimeError("监控目录路径「%s」在「%s」下有%d个同名目录，不猜：%s。请改填纯数字ID。" % (
+                raise RuntimeError("监控目录「%s」在「%s」下有%d个同名（%s），请改填 ID。" % (
                     part, "/".join(parts[:i]) or "根目录", len(hits), cands))
             parent=str(hits[0].get("id") or "")
             if not parent:
@@ -139,7 +125,7 @@ def resolve_staging(ctx, raw, led):
         raise
     except Exception as e:
         if cache.get(path):
-            return cache[path], "监控目录「%s」解析接口失败，用缓存ID尾号%s（%s）" % (path, cache[path][-4:], e)
+            return cache[path], "监控目录「%s」解析失败，用缓存尾号%s（%s）" % (path, cache[path][-4:], e)
         raise RuntimeError("监控目录路径解析失败：%s，下一轮重试。" % e)
     cache[path]=parent
     return parent, "监控目录「%s」解析ID尾号%s" % (path, parent[-4:])
@@ -198,7 +184,7 @@ def judge(ctx, top_name, videos):
     if not rec.get("recognized"):
         if rec.get("upstream_failure"):
             return False, "识别上游失败，下一轮重试", {}
-        return False, "未识别，留监控目录（改成标准命名后自动再判）", {}
+        return False, "未识别，留监控（改标准命名后自动再判）", {}
     tmdb_id, mtype = str(rec.get("tmdb_id") or ""), (rec.get("media_type") or "").upper()
     title = rec.get("standard_title") or top_name
     if mtype == "MOVIE" or not eps:
@@ -280,7 +266,7 @@ def _judge_tv(title, tmdb_id, d, eps):
         if total and len(have) >= total and n_seasons and len(present) >= n_seasons and not gaps:
             return True, "《%s》整部未完结（%s）但集齐总集数（%d/%d集、%d季），季完结放行" % (
                 info["title"],status or "未知",len(have),total,n_seasons), info
-        return False, "《%s》TMDB未完结（%s），已有%d/%s集（季数据不可用，退总集数判定），留监控目录" % (
+        return False, "《%s》未完结（%s），已有%d/%s集（无季数据，退总集数判定），留监控" % (
             info["title"],status or "未知",len(have),total or "?"), info
     if gaps:
         return False, "《%s》有缺号：%s，留监控目录" % (info["title"],"；".join(gaps)), info
@@ -297,7 +283,7 @@ def _judge_tv(title, tmdb_id, d, eps):
     if nxt_season is not None and nxt_season in present:
         return False, "《%s》S%02d还在播（下一集E%s），季未完结留监控目录" % (
             info["title"],nxt_season,nxt.get("episode_number") or "?"), info
-    return True, "《%s》整部未完结（%s）但已入库季完结集齐（%s，共%d集），按季放行" % (
+    return True, "《%s》未完结（%s）但已入库季集齐（%s，共%d集），按季放行" % (
         info["title"],status or "未知",
         "、".join("S%02d %d/%d集" % (s,len(by_season[s]),seasons[s]) for s in present),len(have)), info
 
@@ -333,7 +319,7 @@ def local_strm_roots(ctx, params):
     v=(params.get("local_strm_root") or "").strip()
     if v:
         if _is_share_path(v):
-            return [], "设置填的本地普通strm库路径指向分享目录（%s），拒绝作为删除搜索根" % v
+            return [], "本地 strm 路径指向分享目录（%s），拒绝删除" % v
         return [Path(v)], "本地普通strm库=设置手动填 %s" % v
     roots, srcs = [], []
     def add(path, src):
@@ -366,7 +352,7 @@ def local_strm_roots(ctx, params):
     except Exception:
         pass
     if not roots:
-        return [], "找不到本地普通strm库映射（本体ENV_115_STRM_FOLDER_ID/manual组均无），跳过本地清理不删，可在设置手动填路径"
+        return [], "找不到本地普通 strm 库映射，跳过本地清理（可在设置手动填路径）"
     return roots, "本地普通strm库映射："+"；".join(srcs)
 
 def build_local_index(roots):
@@ -625,14 +611,14 @@ def collect_units(ctx, staging, staging_name):
 def guard_reason(unit, entries, videos):
     """移动/删除前硬护栏：返回拒绝原因，空串=通过。分类层永远过不了这关。"""
     if len(videos)>MAX_VIDEOS:
-        return "视频%d个超过单片目上限%d，疑似分类层/合集，护栏跳过不移动不删除" % (len(videos),MAX_VIDEOS)
+        return "视频%d个超单片目上限%d，疑似分类层，护栏跳过" % (len(videos),MAX_VIDEOS)
     if entries is not None:
         direct_subdirs=[e["name"] for e in entries if e.get("is_dir") and "/" not in (e.get("path") or "")]
     else:
         direct_subdirs=unit.get("direct_subdirs") or []
     tmdb_subs=[n for n in direct_subdirs if TMDB_RE.search(n or "")]
     if tmdb_subs:
-        return "直接子目录含{tmdb-}片目（%s），疑似分类层，护栏拒绝移动/删除" % "、".join(tmdb_subs[:5])
+        return "子目录含 {tmdb-} 片目（%s），疑似分类层，护栏跳过" % "、".join(tmdb_subs[:5])
     return ""
 
 
@@ -707,7 +693,7 @@ def emby_flush(led, params, dry, lines):
     if not pending:
         return ""
     if not emby_cfg(params)["key"]:
-        return "Emby未填API密钥且本体未配Emby刷新，%d个变化路径只累积不通知（填密钥后批次结束自动增量刷新）" % len(pending)
+        return "Emby 无密钥（插件与本体均未配），%d个变化路径只累积不通知" % len(pending)
     updates=[]; unresolved=[]
     for e in pending:
         path=e.get("path") or ""
@@ -732,10 +718,10 @@ def emby_flush(led, params, dry, lines):
         k=(u["Path"],u["UpdateType"])
         if k not in seen: seen.add(k); uniq.append(u)
     if dry:
-        return "[演练] 批次结束将通知Emby增量刷新%d个路径（未resolved %d个），不实际发送" % (len(uniq),len(unresolved))
+        return "[演练] 将通知 Emby 刷新%d个路径（未定位%d个），不发送" % (len(uniq),len(unresolved))
     if not uniq:
         led["emby_pending"]=unresolved
-        return "Emby变化路径%d个暂未定位到分享目录，保留下轮重试" % len(unresolved)
+        return "Emby %d个路径未定位，保留下轮重试" % len(unresolved)
     try:
         emby_post(params,"/Library/Media/Updated",{"Updates":uniq})
     except Exception as ex:
@@ -744,15 +730,15 @@ def emby_flush(led, params, dry, lines):
             try:
                 emby_post(params,"/Library/Refresh",None)
                 led["emby_pending"]=[]; led["emby_fail_count"]=0
-                return "Emby路径通知连续失败3轮，已降级触发一次全库刷新并清累积（%d个路径）" % len(uniq)
+                return "Emby 通知连败3轮，已全库刷新一次并清累积（%d个路径）" % len(uniq)
             except Exception as ex2:
                 led["emby_pending"]=pending
-                return "Emby路径通知与全库刷新均失败（%s），保留累积下轮重试" % ex2
+                return "Emby 刷新均失败（%s），保留下轮重试" % ex2
         led["emby_pending"]=pending
-        return "Emby路径通知失败（%s），保留%d个变化路径下轮重试（连续失败%d/3）" % (ex,len(pending),led["emby_fail_count"])
+        return "Emby 通知失败（%s），保留%d个路径下轮重试（%d/3）" % (ex,len(pending),led["emby_fail_count"])
     led["emby_pending"]=unresolved
     led["emby_fail_count"]=0
-    msg="已通知Emby增量刷新%d个变化路径（只扫变化处，不全库）" % len(uniq)
+    msg="已通知 Emby 刷新%d个变化路径" % len(uniq)
     if unresolved: msg+="；另%d个未定位保留下轮" % len(unresolved)
     return msg
 
@@ -767,16 +753,16 @@ def run(params, context):
     action = (params or {}).get("action") or "check"
     if action == "status":
         queued_ok = sum(1 for c in led["judge_cache"].values() if c.get("result")=="ok")
-        msg = "守门记录共%d条，已放行%d项，排队待放行%d项，判定缓存%d项，已清本地%d项，已清115无视频%d项，Emby待通知变化路径%d个。上次检查：%s" % (
+        msg = "记录%d条，已放行%d，排队放行%d，缓存%d，已清本地%d、115无视频%d，Emby待通知%d。上次：%s" % (
             len(led["records"]), len(led.get("released",{})), queued_ok, len(led["judge_cache"]),
             len(led.get("cleaned_local",{})), len(led.get("cleaned_115",{})), len(led.get("emby_pending") or []),
             datetime.fromtimestamp(led["last_check"],TZ).strftime("%Y-%m-%d %H:%M:%S") if led.get("last_check") else "从未")
         return {"message":msg,"ui":[{"type":"heading","text":"完整性守门分享"},
                 {"type":"alert","text":msg,"style":{"tone":"success"}},ui_table(led["records"])]}
     if not ctx.token:
-        raise RuntimeError("请填 OpenAPI 令牌（系统工具-实用工具-OpenAPI创建）并保存设置。")
+        raise RuntimeError("请填 OpenAPI 令牌并保存。")
     if params.get("enabled") is False:
-        return {"message":"插件已停用（启用开关关），本轮不检查。","ui":[{"type":"alert","text":"已停用，本轮不检查。","style":{"tone":"warning"}}]}
+        return {"message":"插件已停用，本轮不检查。","ui":[{"type":"alert","text":"已停用，本轮不检查。","style":{"tone":"warning"}}]}
     staging, staging_desc = resolve_staging(ctx, params.get("staging_folder_id"), led)
     # 监控目录名（片目路径与单片目监控判定用）：路径填法取最后一段，ID填法解析目录名
     raw_staging=(params.get("staging_folder_id") or "").strip().strip("/")
@@ -793,7 +779,7 @@ def run(params, context):
         return {"message":"距上次检查不足%d分钟，跳过。" % interval,"ui":[{"type":"text","text":"距上次检查不足%d分钟，跳过。" % interval}]}
     target, target_src = target_folder(params)
     if not target:
-        raise RuntimeError("找不到本体转存目录：请先在本体自建分享设置里选转存目录，或在插件设置填本体转存目录ID。")
+        raise RuntimeError("找不到本体中转目录：请先在本体自建分享里选空目录当中转。")
     if staging == target:
         raise RuntimeError("监控目录不能和本体中转目录相同。")
     dry = bool(params.get("dry_run"))
@@ -825,9 +811,9 @@ def run(params, context):
         if time.time() - led.get("last_trigger",0) > 900:
             r = ctx.api("POST","/api/115-self-share-strm/run",{})
             led["last_trigger"] = int(time.time())
-            lines.append("本体转存目录还有%d项未清理，已重新触发本体扫描：%s" % (len(target_items), r.get("message","")))
+            lines.append("中转目录还有%d项，已重新触发本体扫描：%s" % (len(target_items), r.get("message","")))
         else:
-            lines.append("本体转存目录还有%d项，扫描进行中，本轮不移动新项目。" % len(target_items))
+            lines.append("中转目录还有%d项，扫描中，本轮不移动。" % len(target_items))
         led["records"].append({"time":now_str(),"name":"本体转存目录","action":"等待","detail":lines[-1]})
         save_ledger(ctx,led)
         return {"message":"；".join(lines),"ui":[{"type":"alert","text":"；".join(lines),"style":{"tone":"warning"}},ui_table(led["records"])]}
@@ -923,23 +909,23 @@ def run(params, context):
             stats["novideo"]+=1
             unknown=[f for f in files if f["name"].rsplit(".",1)[-1].lower() not in AUX_EXTS]
             if unknown:
-                detail="没有视频文件，但含未知类型文件（%s），不动"%unknown[0]["name"]
+                detail="无视频但含未知文件（%s），不动"%unknown[0]["name"]
                 set_cache(u,"novideo",detail,video_count=0)
                 led["records"].append({"time":now_str(),"name":path,"action":"留监控目录","detail":detail}); continue
             fp=content_fingerprint(name,entries)
             can_del,waited,changed=no_video_decide(led,fid,name,fp,time.time(),delay_min)
             what="空文件夹" if not files else "只有字幕/附属文件%d个"%len(files)
             if not can_del:
-                detail="没有视频文件（%s），%s内容已稳定%.0f/%d分钟，满%d分钟无变化无新入库再清理"%(
+                detail="无视频（%s），%s已稳定%.0f/%d分钟，满%d分钟无变化再清理"%(
                     what,"刚有变化/新入库，重新计时；" if changed else "",waited,delay_min,delay_min)
                 set_cache(u,"novideo",detail,video_count=0)
                 led["records"].append({"time":now_str(),"name":path,"action":"留监控目录","detail":detail}); continue
             if u["is_root"]:
-                detail="没有视频文件（%s），但这是监控目录本身，不删除"%what
+                detail="无视频（%s），但这是监控目录本身，不删"%what
                 set_cache(u,"novideo",detail,video_count=0)
                 led["records"].append({"time":now_str(),"name":path,"action":"留监控目录","detail":detail}); continue
             if dry:
-                detail="[演练] 没有视频文件（%s），将删除进115回收站并联动清本地普通strm"%what
+                detail="[演练] 无视频（%s），将删进115回收站并清本地普通 strm"%what
                 set_cache(u,"novideo",detail,video_count=0)
                 lines.append("《%s》%s"%(path,detail))
                 led["records"].append({"time":now_str(),"name":path,"action":"演练清理115","detail":detail})
@@ -954,7 +940,7 @@ def run(params, context):
                 set_cache(u,"transient",detail,video_count=0)
                 lines.append(detail)
                 led["records"].append({"time":now_str(),"name":path,"action":"清理失败","detail":detail}); continue
-            detail="没有视频文件（%s），已删除进115回收站"%what
+            detail="无视频（%s），已删进115回收站"%what
             lines.append("《%s》%s"%(path,detail))
             led["records"].append({"time":now_str(),"name":path,"action":"清理115","detail":detail})
             led.setdefault("cleaned_115",{})[fid]={"name":name,"path":path,"time":now_str(),"detail":detail}
@@ -999,13 +985,13 @@ def run(params, context):
             led["records"].append({"time":now_str(),"name":path,"action":"护栏跳过","detail":guard})
             continue
         if name in target_names:
-            detail2="《%s》本体转存目录已有同名项目，留监控目录防冲突" % path
+            detail2="《%s》中转目录已有同名，留监控防冲突" % path
             lines.append(detail2)
             led["records"].append({"time":now_str(),"name":path,"action":"留监控目录","detail":detail2})
             release_queued.append(u); continue
         if dry:
             moved+=1; stats["dry_released"]+=1
-            lines.append("[演练] %s（%s），将移入本体转存目录"%(detail,path))
+            lines.append("[演练] %s（%s），将移入中转目录"%(detail,path))
             led["records"].append({"time":now_str(),"name":path,"action":"演练放行","detail":detail})
             continue
         r=ctx.api115("POST","https://webapi.115.com/files/move",{"fid[]":fid,"pid":target})
@@ -1021,26 +1007,26 @@ def run(params, context):
         if not any(e.get("share_name")==name for e in pend):
             pend.append({"share_name":name,"type":"Created","time":now_str()})
         cache.pop(fid,None)
-        lines.append("%s（%s），已移入本体转存目录"%(detail,path))
+        lines.append("%s（%s），已移入中转目录"%(detail,path))
         led["records"].append({"time":now_str(),"name":path,"action":"放行","detail":detail})
     if moved and not dry:
         r=ctx.api("POST","/api/115-self-share-strm/run",{})
         led["last_trigger"]=int(time.time())
-        lines.append("已触发本体自建分享扫描（%s）：%s" % (target_src, r.get("message","")))
+        lines.append("已触发本体分享扫描（%s）：%s" % (target_src, r.get("message","")))
     note_changed()
     # 批次结束=中转已空（本轮能走到这里）且本轮无新放行 → 一次性通知Emby增量刷新
     if moved==0:
         try:
             emby_msg=emby_flush(led, params, dry, lines)
         except Exception as e:
-            emby_msg="Emby增量刷新异常：%s，累积保留下轮重试" % e
+            emby_msg="Emby 刷新异常：%s，保留下轮重试" % e
         if emby_msg:
             lines.append(emby_msg)
             led["records"].append({"time":now_str(),"name":"Emby刷新","action":"演练通知" if dry else "增量刷新","detail":emby_msg})
     elif led.get("emby_pending"):
-        lines.append("Emby变化路径已累积%d个，批次结束（中转清空且无新放行）时一次性增量刷新" % len(led["emby_pending"]))
-    summary=("本轮收集片目%d个（中间层%d个未判定），判定%d个，缓存跳过%d个，排队待判定%d个，"
-             "留监控%d个，无视频%d个，护栏跳过%d个，%s%d个，排队待放行%d个" % (
+        lines.append("Emby 已累积%d个变化路径，批次结束时刷新" % len(led["emby_pending"]))
+    summary=("本轮片目%d（中间层%d未判定），判定%d，缓存跳过%d，排队判定%d，"
+             "留监控%d，无视频%d，护栏跳过%d，%s%d，排队放行%d" % (
              len(units),collect_stats.get("intermediate",0),stats["judged"],cache_skipped,
              judge_queued,stats["stay"],stats["novideo"],stats["guard"],
              "演练放行" if dry else "放行",moved,len(release_queued)))

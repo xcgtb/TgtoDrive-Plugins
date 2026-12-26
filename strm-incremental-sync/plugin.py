@@ -1,24 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-TTD「手动增量同步」触发插件（自动版）
-====================================
-
-作用：一键触发 TTD 的「手动增量同步」，自动发现你已保存的组并逐个触发，
-增量生成 / 更新 STRM 文件。
-
-你只需要做：
-  1) 选网盘类型（默认 115）
-  2) （可选）填令牌；或提前在容器环境变量里配好 TGTO_OPENAPI_TOKEN
-  3) （可选）填目录名关键词，只同步某个目录；留空 = 同步全部
-  然后点「运行」即可，不用再手动找组 id / 目录 id。
-
-配合 mdcng 联动：mdc 刮削完毕(batch_finished) 后回调本插件即可自动同步。
-
-v1.2.0 改进：
-  - 同一网盘已有同步任务时（HTTP 409），轮询任务状态等它结束后再触发下一个组，
-    多目录 / 连续 webhook 触发不再直接报错；等待上限可用「等待上限」参数控制。
-  - 「只同步这个目录」过滤同时匹配目录名、源目录 ID、STRM 存放目录。
-  - 单个组失败不影响其他组，结果逐条列出。
+TTD「手动增量同步」触发插件：自动发现已保存组逐个触发，冲突（409）等待重试。
+用法见 README.md。
 """
 
 import os
@@ -30,8 +13,8 @@ PLUGIN_MANIFEST = {
     "schema_version": 1,
     "id": "strm-incremental-sync",
     "name": "STRM 增量同步触发",
-    "version": "1.2.0",
-    "description": "一键触发 TTD「手动增量同步」，自动发现并同步已保存的组；同网盘已有任务时自动等待后重试；可配合 mdcng batch_finished webhook 自动同步。",
+    "version": "1.2.1",
+    "description": "触发全部已保存的手动增量组，冲突自动等待；可配 mdc webhook。",
     "author": "β",
     "timeout": 600,
     "inputs": [
@@ -51,21 +34,21 @@ PLUGIN_MANIFEST = {
             "label": "只同步这个目录（可留空）",
             "type": "text",
             "default": "",
-            "help": "留空 = 同步该网盘下所有已保存的手动增量组；填目录名 / 源目录 ID / STRM 路径关键词（如 porn）则只同步匹配的组。",
+            "help": "空=全部组；填目录名/ID/STRM路径关键词只同步匹配组。",
         },
         {
             "name": "token",
             "label": "OpenAPI 令牌（可留空）",
             "type": "password",
             "default": "",
-            "help": "「实用工具 → OpenAPI」创建的令牌。留空则读环境变量 TGTO_OPENAPI_TOKEN。",
+            "help": "OpenAPI 页创建；空则读环境变量 TGTO_OPENAPI_TOKEN。",
         },
         {
             "name": "wait_seconds",
             "label": "等待同网盘任务结束上限（秒）",
             "type": "number",
             "default": 300,
-            "help": "同网盘已有同步任务时（HTTP 409）最多等待多少秒再触发下一个组；0 = 不等待，直接报错。不要超过插件超时（600 秒）。",
+            "help": "同网盘已有任务时最多等几秒；0=不等待，勿超600。",
         },
     ],
 }

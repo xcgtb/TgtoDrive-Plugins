@@ -1,20 +1,7 @@
-"""TTD 追更订阅。订阅管理是声明式侧栏页；详情页「追更订阅」按钮靠
-注入脚本（ttd-chase-desk.js）挂到作品详情，注入只管理首页的一对
-标记和专有静态文件。插件协议没有详情页按钮钩子、导入/启用也不执行
-代码，所以每次运行（定时心跳）和打开追更页时都幂等检查注入，
-本体升级冲掉模板/static 后自动恢复。
-
-v1.6.0 起联动栖影 HDHaven：追更定时按订阅 TMDB 查栖影资源，
-与 TG/Re0 候选跨来源集数去重，积分三级上限内自动解锁转存。
-栖影授权复用栖影插件已保存的 Token（同机兄弟插件 data 目录），
-应用凭证由分发包内置（栖影应用审核要求）；GitHub 源码为占位符，
-源码包栖影联动自动停用、追更本体功能不受影响。
-
-v1.10.3 适配 TgtoDrive v8.10.38 剧集识别：候选/资源优先读本体
-结构化集数（嵌套 episode 对象优先，其次顶层 season / episode_start /
-episode_end / is_complete），缺失或为空时本地解析标题/备注/正文兜底；
-栖影联动行带集数字段（latest_episode 等）时按字段判新集。
-"""
+"""TTD 追更订阅：侧栏页管理订阅，详情页按钮靠注入脚本挂载，
+每次运行/打开追更页幂等恢复注入。栖影联动按 TMDB 查资源、
+跨来源去重、积分三级上限内解锁；凭证由完整包内置，
+源码包跳过联动。"""
 import contextlib
 import fcntl
 import hashlib
@@ -464,7 +451,7 @@ def chase_fix(params, context=None):
     context = context or {}
     token = (params.get('token') or '').strip()
     if not token:
-        raise RuntimeError('请先在系统工具-实用工具-OpenAPI创建令牌，并填到插件的令牌输入框。')
+        raise RuntimeError('请先创建 OpenAPI 令牌并填到插件设置。')
     base = (params.get('base') or 'http://127.0.0.1:12366').rstrip('/')
     max_pts = 10
     def req(path, method='GET', data=None):
@@ -628,14 +615,12 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
     if params.get('hdhaven_enabled', True) is False:
         return ['栖影联动已关闭，跳过']
     if HDHAVEN_APP_KEY.startswith('__'):
-        return ['栖影联动跳过：此包未内置应用凭证（GitHub 源码包），'
-                '请用群内完整包；追更本体功能不受影响']
+        return ['栖影联动跳过：源码包无凭证，请用完整包']
     if _sibling_quota_exceeded(context):
-        return ['栖影联动跳过：今日调用额度已用完（零点重置），未打接口']
+        return ['栖影联动跳过：今日额度已用完（零点重置）']
     token = _hdhaven_token(params, context)
     if not token:
-        return ['栖影联动跳过：未找到栖影授权，请先安装栖影插件完成授权，'
-                '或在本插件设置填栖影 Token']
+        return ['栖影联动跳过：未找到栖影授权，请先在栖影插件授权']
     global_cap = _global_cap(params)
     try:
         budget = int(params.get('hdhaven_daily_budget') or 100)
@@ -878,7 +863,7 @@ def _page_req(params, path, method='GET', data=None, timeout=10):
     import json, urllib.request
     token = (params.get('token') or '').strip()
     if not token:
-        raise RuntimeError('请先在「追更订阅 → 设置」填 OpenAPI 令牌并保存。')
+        raise RuntimeError('请先在「设置」填 OpenAPI 令牌并保存。')
     base = (params.get('base') or 'http://127.0.0.1:12366').rstrip('/')
     r = urllib.request.Request(
         base + path, method=method,

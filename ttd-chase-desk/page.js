@@ -89,8 +89,8 @@ function renderSubs() {
   updateSummary();
   if (!subs.length) {
     $('#cd-main').innerHTML = '<div class="cd-empty"><strong>还没有订阅</strong>' +
-      '在影视发现点开作品详情，点「追更订阅」加入；也可以点「添加订阅」搜索添加。' +
-      '<span class="cd-empty-hint">若本体订阅页里有订阅、这里却为空，点右上「刷新」；仍为空请到「设置」确认令牌已保存。</span></div>';
+      '详情页点「追更订阅」，或点「添加订阅」搜索添加。' +
+      '<span class="cd-empty-hint">本体里有、这里为空：先刷新，再确认令牌已保存。</span></div>';
     return;
   }
   $('#cd-main').innerHTML = '<div class="cd-grid">' +
@@ -303,7 +303,7 @@ $('#cd-modal').addEventListener('click', (e) => {
 
 function renderSettings() {
   const s = (data && data.settings) || {};
-  $('#cd-summary').textContent = '插件设置 · 保存后定时心跳自动用新设置';
+  $('#cd-summary').textContent = '插件设置';
   $('#cd-main').innerHTML =
     '<form class="cd-form" id="cd-settings-form">' +
     '<label>OpenAPI 令牌（追更必填）<input type="password" id="set-token" ' +
@@ -313,12 +313,12 @@ function renderSettings() {
     (s.hdhaven_enabled ? ' checked' : '') + '> 栖影联动</label></div>' +
     '<label>栖影全局积分上限<input type="number" id="set-hd-points" min="0" step="1" value="' +
     (s.hdhaven_global_max_points ?? 10) + '">' +
-    '<span class="cd-hint">默认 10，改 0 只转免费/已解锁。实际上限 = min(全局, 订阅, 网盘规则)，三级都允许才扣分。</span></label>' +
+    '<span class="cd-hint">默认 10，改 0 只转免费。实际上限=min(全局,订阅,规则)。</span></label>' +
     '<label>栖影 Token（一般不用填）<input type="password" id="set-hd-token" ' +
     'placeholder="' + (s.hdhaven_token_saved ? '已保存，留空不改' : '留空自动复用栖影插件授权') +
     '" autocomplete="off"></label>' +
     '<div class="cd-checks"><label><input type="checkbox" id="set-hd-clear"> 清除手填栖影 Token</label></div>' +
-    '<p class="cd-hint">真实运行，无演练模式。定时：我的插件 → 定时执行，每 5 分钟心跳、复用已保存设置，每部剧按自己间隔查。</p>' +
+    '<p class="cd-hint">定时：我的插件 → 定时执行，cron */5 * * * *，复用已保存设置。</p>' +
     '<div><button type="submit" class="cd-btn primary">保存设置</button></div></form>';
   $('#cd-settings-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -387,7 +387,7 @@ function editForm(x, item) {
     esc(x ? (x.must_contain || []).join(',') : '') + '"></label>' +
     '<label>每次自动解锁积分上限（每个网盘单独算）<input type="number" id="ed-points" min="0" step="1" value="' +
     points + '"></label>' +
-    '<p class="cd-hint">保存后下次检查生效。栖影扣分还受设置页全局上限控制。</p></form>';
+    '<p class="cd-hint">保存后下次检查生效。</p></form>';
 }
 
 function collectEdit() {
@@ -468,7 +468,7 @@ function confirmCheck(id) {
   const x = (data.subs || []).find((v) => v.id === id);
   if (!x) return;
   modal('立即检查', '<p>检查《' + esc(x.title) +
-    '》。TTD 会按现有规则自动转存，可能消耗积分。</p>',
+    '》。本体检查可能转存、可能扣分。</p>',
     '<button type="button" class="cd-btn" id="chk-cancel">取消</button>' +
     '<button type="button" class="cd-btn primary" id="chk-ok">确认立即检查</button>');
   $('#chk-cancel').addEventListener('click', closeModal);
@@ -501,7 +501,7 @@ async function openAdd(prefill) {
     esc(prefill ? prefill.title || '' : '') + '"></label>' +
     (prefill && prefill.year
       ? '<p class="cd-hint">来自详情页：' + esc(prefill.title) + '（' +
-        esc(prefill.year) + '），请核对年份选对作品。</p>' : '') +
+        esc(prefill.year) + '），请核对年份。</p>' : '') +
     '<div><button type="submit" class="cd-btn primary">搜索</button></div></form>' +
     '<div id="add-results" class="cd-results"></div>', '');
   const doSearch = async () => {

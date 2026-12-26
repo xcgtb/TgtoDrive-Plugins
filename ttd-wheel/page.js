@@ -1,4 +1,4 @@
-/* ttd-wheel v0.7.1 自定义页面：沙箱 iframe，无网络请求/宿主 DOM，数据走 TTD.call('pool') */
+/* ttd-wheel v0.7.2：数据走 TTD.call('pool') */
 'use strict';
 const stage=TTD.root.querySelector('#tw-stage');
 const esc=x=>String(x??'').replace(/[&<>"]/g,k=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[k]));
@@ -106,13 +106,13 @@ function renderHist(){
 async function load(){
  const seq=++loadSeq;
  picks=[];spun=false;rotation=0;
- render('🎡 正在抽片…',true);
+ render('🎡 抽片中…',true);
  try{
   const data=await TTD.call('pool',{exclude:excludeSeen?history.map(x=>x.title):[]});
   if(seq!==loadSeq)return;
   picks=(data&&data.picks)||[];
-  if(!picks.length)throw Error('最近入库没有带海报的片，先入库几部再来转');
-  render('点中间「开转」，指针停在哪部看哪部');
+  if(!picks.length)throw Error('暂无带海报的新片，先入库几部');
+  render('点「开转」，停在哪部看哪部');
  }catch(e){
   if(seq===loadSeq)stage.innerHTML='<div class="tw-empty">加载失败：'+esc(e.message)+'<br><br><button class="tw-btn" data-tw="reload">重试</button></div>';
  }
@@ -133,7 +133,7 @@ function render(msg,skeleton){
    +'<div class="tw-pic"><span>'+esc(w.title||'影视')+'</span>'+img+'</div>'
    +'<div class="tw-name">'+esc(w.title||'未命名')+'</div></article>';
  }).join('');
- stage.innerHTML='<div class="tw-head"><h2>🎡 随机选片转盘</h2><p>最近入库 50 部抽 8 部 · 不知道看啥就转</p></div>'
+ stage.innerHTML='<div class="tw-head"><h2>🎡 随机选片转盘</h2><p>最近入库 50 部抽 8 部</p></div>'
   +'<div class="tw-msg" id="tw-msg">'+esc(msg)+'</div>'
   +'<div class="tw-wrap"><div class="tw-pointer"></div><div class="tw-ring"></div>'+bulbs
   +'<div class="tw-wheel" id="tw-wheel" style="transform:rotate('+rotation+'deg)">'+cards+'</div>'
@@ -175,7 +175,7 @@ function spin(){
  const wheel=stage.querySelector('#tw-wheel'),hub=stage.querySelector('.tw-hub'),msg=stage.querySelector('#tw-msg');
  stage.querySelectorAll('.tw-card').forEach(c=>{c.classList.remove('win','dim');if(c.dataset.base)c.style.transform=c.dataset.base});
  hub.disabled=true;hub.textContent='转动中';
- msg.textContent='🎡 转盘转动中…今晚看啥呢？';
+ msg.textContent='🎡 转动中…';
  const tickStart=Date.now();
  const tickLoop=()=>{
   if(!spinning)return;
@@ -196,7 +196,7 @@ function spin(){
    if(i===win){c.classList.add('win');c.style.transform=c.style.transform+' scale(1.14)'}
    else c.classList.add('dim');
   });
-  msg.textContent='🎉 指针停在《'+(picks[win].title||'')+'》！今晚就看它';
+  msg.textContent='🎉 《'+(picks[win].title||'')+'》今晚就看它';
   winSound();celebrate();showDetail(picks[win]);
   history.unshift({title:picks[win].title||'',date:new Date().toLocaleDateString('zh-CN')});
   history=history.slice(0,30);saveState();renderHist();

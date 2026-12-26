@@ -1,11 +1,4 @@
-"""随机选片转盘 v0.7.1：最近入库 50 部抽 8 部上转盘。只读，不转存，无需令牌。
-
-v8.10.37 自定义侧边栏页面：page.html/css/js 在沙箱 iframe 里渲染，
-通过 handle_page_action 的 pool 动作拿数据。海报优先由插件端下载
-TMDB w185 小图压缩成 data URL 返回（8 张合计控制在 900KB 内），
-下载失败时回退 TMDB HTTPS URL（清单已声明 image_origins）。
-简介/评分来自本体 media_discovery.db 的 TMDB 缓存，查不到就留空。
-"""
+"""随机选片转盘 v0.7.2：最近入库 50 部抽 8 部上转盘。只读、无需令牌。"""
 import base64
 import io
 import json
@@ -76,7 +69,7 @@ def _tmdb_meta(items):
 def _pool():
     path = _first_existing(DB_CANDIDATES)
     if not path:
-        raise RuntimeError("找不到媒体库数据库 media_inventory.db，请确认插件在 TgtoDrive 容器内运行。")
+        raise RuntimeError("找不到媒体库数据库，请确认在 TgtoDrive 内运行。")
     conn = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
     try:
         rows = conn.execute(
@@ -113,12 +106,12 @@ def _pool():
 
 
 def _poster_data(url):
-    """下载 TMDB w185 海报压成 data URL；失败回退原 URL（已声明 image_origins）。"""
+    """下载 TMDB 小图压成 data URL，失败回退原 URL。"""
     if not url:
         return ""
     small = url.replace("/t/p/w500/", "/t/p/w185/").replace("/t/p/original/", "/t/p/w185/")
     try:
-        req = urllib.request.Request(small, headers={"User-Agent": "ttd-wheel/0.7.1"})
+        req = urllib.request.Request(small, headers={"User-Agent": "ttd-wheel/0.7.2"})
         with urllib.request.urlopen(req, timeout=4) as resp:
             raw = resp.read(400_000)
         try:
@@ -169,7 +162,7 @@ def handle_page_action(action, payload, context):
 def run(params, context):
     pool = _pool()
     if not pool:
-        msg = "片池是空的：媒体库还没有入库作品，先入库几部再来转。"
+        msg = "片池为空，先入库几部再来转。"
         return {"message": msg, "ui": [{"type": "alert", "text": msg, "style": {"tone": "warning"}}]}
     picks = random.sample(pool, min(8, len(pool)))
     winner = random.choice(picks)
@@ -181,7 +174,7 @@ def run(params, context):
                                         "⭐%.1f" % p["score"] if p["score"] else "",
                                         "入库 " + p["created_at"] if p["created_at"] else ""] if x)
         lines.append("%s %d. %s（%s）" % (mark, i, p["title"], extra))
-    msg = "🎡 转盘停在《%s》！今晚就看它。\n%s" % (winner["title"], "\n".join(lines))
+    msg = "🎡 停在《%s》！\n%s" % (winner["title"], "\n".join(lines))
     ui = [
         {"type": "heading", "text": "🎡 随机选片转盘"},
         *([{"type": "image",
@@ -192,7 +185,7 @@ def run(params, context):
             " · " + winner["year"] if winner["year"] else "",
             " · " + "/".join(winner["genres"][:3]) if winner["genres"] else ""),
          "style": {"tone": "success"}},
-        {"type": "text", "text": "本轮转盘 8 部（最近入库 50 部里抽，👉 为选中）：\n" + "\n".join(lines)},
-        {"type": "text", "text": "想要海报转盘动画，点侧边栏「随机选片」。不满意？再运行一次重新转。"},
+        {"type": "text", "text": "本轮 8 部（👉选中）：\n" + "\n".join(lines)},
+        {"type": "text", "text": "海报转盘在侧边栏「随机选片」；再运行可重抽。"},
     ]
     return {"message": msg, "ui": ui}

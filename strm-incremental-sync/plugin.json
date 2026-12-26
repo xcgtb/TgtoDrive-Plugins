@@ -1,1 +1,53 @@
-{"schema_version": 1, "id": "strm-incremental-sync", "name": "STRM 增量同步触发", "version": "1.2.0", "description": "一键触发 TTD「手动增量同步」，自动发现并同步已保存的组；同网盘已有任务时自动等待后重试；可配合 mdcng batch_finished webhook 自动同步。", "author": "β", "timeout": 600, "inputs": [{"name": "provider", "label": "网盘类型", "type": "select", "default": "115", "options": [{"label": "115 网盘", "value": "115"}, {"label": "123 云盘", "value": "123"}, {"label": "光鸭云盘", "value": "guangya"}]}, {"name": "only", "label": "只同步这个目录（可留空）", "type": "text", "default": "", "help": "留空 = 同步该网盘下所有已保存的手动增量组；填目录名 / 源目录 ID / STRM 路径关键词（如 porn）则只同步匹配的组。"}, {"name": "token", "label": "OpenAPI 令牌（可留空）", "type": "password", "default": "", "help": "「实用工具 → OpenAPI」创建的令牌。留空则读环境变量 TGTO_OPENAPI_TOKEN。"}, {"name": "wait_seconds", "label": "等待同网盘任务结束上限（秒）", "type": "number", "default": 300, "help": "同网盘已有同步任务时（HTTP 409）最多等待多少秒再触发下一个组；0 = 不等待，直接报错。不要超过插件超时（600 秒）。"}], "entry": "plugin.py"}
+{
+  "schema_version": 1,
+  "id": "strm-incremental-sync",
+  "name": "STRM 增量同步触发",
+  "version": "1.2.1",
+  "description": "触发全部已保存的手动增量组，冲突自动等待；可配 mdc webhook。",
+  "author": "β",
+  "timeout": 600,
+  "inputs": [
+    {
+      "name": "provider",
+      "label": "网盘类型",
+      "type": "select",
+      "default": "115",
+      "options": [
+        {
+          "label": "115 网盘",
+          "value": "115"
+        },
+        {
+          "label": "123 云盘",
+          "value": "123"
+        },
+        {
+          "label": "光鸭云盘",
+          "value": "guangya"
+        }
+      ]
+    },
+    {
+      "name": "only",
+      "label": "只同步这个目录（可留空）",
+      "type": "text",
+      "default": "",
+      "help": "空=全部组；填目录名/ID/STRM路径关键词只同步匹配组。"
+    },
+    {
+      "name": "token",
+      "label": "OpenAPI 令牌（可留空）",
+      "type": "password",
+      "default": "",
+      "help": "OpenAPI 页创建；空则读环境变量 TGTO_OPENAPI_TOKEN。"
+    },
+    {
+      "name": "wait_seconds",
+      "label": "等待同网盘任务结束上限（秒）",
+      "type": "number",
+      "default": 300,
+      "help": "同网盘已有任务时最多等几秒；0=不等待，勿超600。"
+    }
+  ],
+  "entry": "plugin.py"
+}

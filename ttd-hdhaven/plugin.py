@@ -173,8 +173,7 @@ def _require_token(params, context):
     t = _token(_ctx_params(params, context), context)
     if not t:
         raise RuntimeError(
-            "栖影未授权：在影视探索基础配置里点栖影「登录/授权」，"
-            "跳转栖影确认授权（四项权限全勾）后自动跳回完成。")
+            "栖影未授权：去基础配置点栖影「登录/授权」（四项全勾）。")
     return t
 
 
@@ -378,7 +377,7 @@ def _retry_pending(params, context):
         return ""
     ttd = ((params or {}).get("ttd_token") or "").strip()
     if not ttd:
-        return "栖影旧版排队消息 %d 条待重试，但未填 TTD OpenAPI 令牌。" % len(queue)
+        return "旧版排队 %d 条待重试，未填 TTD 令牌。" % len(queue)
     try:
         _save_json(guard, {"at": int(time.time())})
     except OSError:
@@ -421,7 +420,7 @@ def _retry_pending(params, context):
     except OSError:
         pass
     if done or expired:
-        return "栖影额度恢复，旧版排队消息已重试 %d 条%s%s。" % (
+        return "旧版排队已重试 %d 条%s%s。" % (
             done, ("，仍有 %d 条待重试" % len(remain)) if remain else "",
             ("，过期清理 %d 条" % len(expired)) if expired else "")
     return ""
@@ -436,8 +435,7 @@ def _authorize_link(context, redirect_uri=None, state=None):
     state = state or secrets.token_hex(8)
     if not redirect_uri:
         raise RuntimeError(
-            "本体未提供 OAuth 回调地址（redirect_uri），无法生成授权链接；"
-            "请改用插件设置页「手动授权（内网兜底）」，或升级 TgtoDrive 后重试。")
+            "无 OAuth 回调地址：改用设置页手动授权，或升级本体。")
     _save_json(_data_dir(context) / "oauth_pending.json",
                {"code_verifier": verifier, "state": state,
                 "redirect_uri": redirect_uri, "at": int(time.time())})
@@ -456,8 +454,7 @@ def _exchange_code(code, context, redirect_uri=None):
     redirect_uri = pending.get("redirect_uri") or redirect_uri
     if not redirect_uri:
         raise RuntimeError(
-            "缺少 OAuth 回调地址（redirect_uri），无法换 Token；"
-            "请重新生成授权链接后再授权。")
+            "无 OAuth 回调地址：重新生成授权链接再授权。")
     body = {"grant_type": "authorization_code", "code": code,
             "client_id": CLIENT_ID, "redirect_uri": redirect_uri}
     if pending.get("code_verifier"):
@@ -492,8 +489,7 @@ def _exchange_manual(params, context):
     m = re.search(r"hdc_[a-f0-9]{64}", raw)
     if not m:
         raise RuntimeError(
-            "授权码框里没找到 hdc_ 开头的授权码，请粘贴授权跳转后的完整链接；"
-            "若刚粘贴，先点保存设置再点「② 完成授权」。")
+            "没找到授权码：粘贴跳转后的完整链接，先保存再点「② 完成授权」。")
     return _exchange_code(m.group(0), context,
                           redirect_uri=MANUAL_REDIRECT_URI)
 
@@ -606,8 +602,7 @@ def build_oauth_url(context):
     context = context or {}
     if not context.get("redirect_uri"):
         raise RuntimeError(
-            "本体未提供 OAuth 回调地址（redirect_uri），基础配置登录无法继续；"
-            "内网 http 访问请改用插件设置页「手动授权（内网兜底）」。")
+            "无 OAuth 回调地址：内网 http 改用设置页手动授权。")
     return _authorize_link(context,
                            redirect_uri=context.get("redirect_uri"),
                            state=context.get("state"))
@@ -727,7 +722,7 @@ def _send_notify(params, text, force=False):
         return "机器人通知已关闭。"
     ttd = ((params or {}).get("ttd_token") or "").strip()
     if not ttd:
-        return "未填 TTD OpenAPI 令牌，未发机器人通知（结果已记运行记录）。"
+        return "未填 TTD 令牌，未发通知（已记运行记录）。"
     try:
         req = urllib.request.Request(
             "http://127.0.0.1:12366/api/notify-bots",
@@ -1258,7 +1253,7 @@ def resolve_resource(item, action, context):
     token = _require_token(params, context)
     slug = str((item or {}).get("slug") or "").strip()
     if not slug:
-        raise RuntimeError("栖影资源标识缺失，请重新检索后再点转存/复制。")
+        raise RuntimeError("资源标识缺失，重新检索再转存。")
     try:
         max_points = int(context.get("max_points",
                                      (item or {}).get("max_points", 0)) or 0)
@@ -1326,7 +1321,7 @@ def resolve_resource(item, action, context):
     url = (data.get("url") or "").strip().splitlines()[0].strip() \
         if data.get("url") else ""
     if not url:
-        raise RuntimeError("栖影解锁未返回分享链接，未转存；请查栖影积分流水确认是否扣分。")
+        raise RuntimeError("解锁未返回链接，未转存；查积分流水确认扣分。")
     balance = data.get("points_left")
     if data.get("already_owned") or owned or price == 0:
         spent = 0
@@ -1438,13 +1433,13 @@ def _claim_item(item, message, params, pan=""):
     """
     if not item:
         return {"claimed": True,
-                "summary": "已识别栖影资源，但不是 115/光鸭/ED2K/磁力 资源，未解锁未扣分。"}
+                "summary": "栖影资源类型不支持，未解锁未扣分。"}
     want = ((message or {}).get("provider") or "").strip()
     if pan in OFFLINE_PANS:
         label = OFFLINE_LABEL[pan]
         if not _offline_enabled(params, pan):
             return {"claimed": True,
-                    "summary": "已识别栖影 %s 资源，但插件设置已关闭 %s，未解锁未扣分。"
+                    "summary": "栖影 %s 已在设置关闭，未解锁未扣分。"
                                % (label, label)}
         if want in ED2K_TARGETS:
             item = dict(item, provider=want,
@@ -1456,14 +1451,14 @@ def _claim_item(item, message, params, pan=""):
         return {"claimed": True, "item": item}
     if item["provider"] == "115" and not params.get("enable_115", True):
         return {"claimed": True,
-                "summary": "已识别栖影 115 资源，但插件设置已关闭 115，未解锁未扣分。"}
+                "summary": "栖影 115 已在设置关闭，未解锁未扣分。"}
     if item["provider"] == "guangya" \
             and not params.get("enable_guangya", True):
         return {"claimed": True,
-                "summary": "已识别栖影光鸭资源，但插件设置已关闭光鸭，未解锁未扣分。"}
+                "summary": "栖影光鸭已在设置关闭，未解锁未扣分。"}
     if want and want != item["provider"]:
         return {"claimed": True,
-                "summary": "已识别栖影资源，但网盘与频道目标不一致，未解锁未扣分。"}
+                "summary": "栖影资源与频道目标网盘不一致，未解锁未扣分。"}
     return {"claimed": True, "item": item}
 
 
@@ -1486,7 +1481,7 @@ def _fallback_by_text(message, params, token, context=None):
     if info.get("provider") in OFFLINE_PANS \
             and not _offline_enabled(params, info["provider"]):
         return {"claimed": True,
-                "summary": "已识别栖影频道消息《%s》，但插件设置已关闭 %s，"
+                "summary": "栖影《%s》%s 已在设置关闭，"
                            "未解锁未扣分。"
                            % (name, OFFLINE_LABEL[info["provider"]])}
     # want=频道目标网盘（115/光鸭）或正文网盘；离线类正文时只找该类型，
@@ -1521,7 +1516,7 @@ def _fallback_by_text(message, params, token, context=None):
                 _mark_quota(context)
                 return _quota_message_result()
             return {"claimed": True,
-                    "summary": "已识别栖影频道消息《%s》，站内检索失败（%s），"
+                    "summary": "栖影《%s》站内检索失败（%s），"
                                "未解锁未扣分。" % (name, e)}
         rows0 = data if isinstance(data, list) else (data.get("items") or [])
         def _put_fb(cache):
@@ -1575,17 +1570,14 @@ def _fallback_by_text(message, params, token, context=None):
         scored.append((score, item, pan))
     if not scored:
         return {"claimed": True,
-                "summary": "已识别栖影频道消息《%s》，站内没找到对应的"
-                           " 115/光鸭/ED2K/磁力 资源，未解锁未扣分。" % name}
+                "summary": "栖影《%s》站内没找到对应资源，未解锁未扣分。" % name}
     scored.sort(key=lambda x: -x[0])
     best = scored[0]
     tied = [x for x in scored if x[0] == best[0]
             and x[1]["slug"] != best[1]["slug"]]
     if tied:
         return {"claimed": True,
-                "summary": "已识别栖影频道消息《%s》，站内有 %d 条同等匹配"
-                           "分不清是哪条，未解锁未扣分；请到影视探索搜片名"
-                           "手动选，或把资源链接原文发给机器人。"
+                "summary": "栖影《%s》有 %d 条同等匹配，未解锁未扣分；去影视探索手动选。"
                            % (name, len(tied) + 1)}
     return _claim_item(best[1], message, params, pan=best[2])
 
@@ -1607,7 +1599,7 @@ def handle_message(message, context):
     token = _token(params, context)
     if not token:
         return {"claimed": True,
-                "summary": "已识别栖影资源，但栖影插件未授权，未解锁未扣分。"}
+                "summary": "栖影未授权，未解锁未扣分。"}
     if slug:
         try:
             detail = _detail_cached(slug, token, context)
@@ -1620,7 +1612,7 @@ def handle_message(message, context):
             if fb:
                 return fb
             return {"claimed": True,
-                    "summary": "已识别栖影资源链接，查价失败（%s），未解锁未扣分。" % e}
+                    "summary": "栖影查价失败（%s），未解锁未扣分。" % e}
     return _fallback_by_text(message, params, token, context)
 
 
@@ -1631,11 +1623,9 @@ def run(params, context):
     action = params.get("action") or "test"
     if action == "authorize":
         link = _authorize_link(context, redirect_uri=MANUAL_REDIRECT_URI)
-        msg = ("手动授权（内网兜底）：点下面链接，登录栖影并确认授权（四项权限全勾，"
-               "授权码 10 分钟有效）。授权后页面会跳转到 example.com，"
-               "把地址栏的完整链接复制，粘贴到本插件「授权码」框，"
-               "再点「② 完成授权」。若提示没找到授权码，先点保存设置再点「② 完成授权」。"
-               "用 https 域名访问 TgtoDrive 的用户优先用基础配置登录，不用手动。")
+        msg = ("点下面链接登录授权（四项全勾，10 分钟有效）→ 跳 example.com 后"
+               "复制完整链接粘到「授权码」框 → 点「② 完成授权」。"
+               "没找到授权码先保存再点②。https 用户用基础配置登录。")
         return {"message": msg, "ui": [
             {"type": "alert", "text": msg, "style": {"tone": "warning"}},
             {"type": "link", "href": link, "label": "打开栖影授权页",
@@ -1644,8 +1634,7 @@ def run(params, context):
     elif action == "exchange":
         _exchange_manual(params, context)
         me = _api("GET", "/me", _require_token(params, context), timeout=15)
-        msg = ("手动授权成功：栖影账号 %s，积分 %s，今日%s签到。"
-               "现在去影视探索搜片，栖影会和 Re0 并排出现；"
+        msg = ("授权成功：%s，积分 %s，今日%s签到。"
                "记得把「运行动作」改回「定时签到」并保存。" % (
                    me.get("nickname"), me.get("points"),
                    "已" if me.get("checkin_today") else "未"))
