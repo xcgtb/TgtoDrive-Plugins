@@ -58,25 +58,25 @@ function updateSummary() {
     : '还没有订阅';
 }
 function cardHtml(x) {
-  const have = (x.targets || []).map((t) =>
-    esc(DISKS[t.provider] || t.provider) + ' ' +
-    (t.have_ep >= 999 ? '全集' : '第' + (t.have_ep || 0) + '集')).join(' · ');
-  const state = !x.enabled ? '已暂停'
-    : x.status === 'failed' ? '检查失败'
-    : x.status === 'running' ? '检查中' : '追更中';
-  const meta = [state, have,
-    x.enabled && x.next_check_at ? '下次 ' + fmtTime(x.next_check_at) : '']
-    .filter(Boolean).join(' · ');
+  const state = !x.enabled ? ['已暂停', '']
+    : x.status === 'failed' ? ['检查失败', ' warn']
+    : x.status === 'running' ? ['检查中', ' busy'] : ['追更中', ' on'];
+  const badges = '<span class="cd-badge' + state[1] + '"><i></i>' + state[0] + '</span>' +
+    (x.targets || []).map((t) =>
+      '<span class="cd-badge">' + esc(DISKS[t.provider] || t.provider) + ' · ' +
+      (t.have_ep >= 999 ? '全集' : '已到第 ' + (t.have_ep || 0) + ' 集') + '</span>').join('');
+  const meta = x.enabled && x.next_check_at
+    ? '<div class="cd-meta">下次检查 ' + esc(fmtTime(x.next_check_at)) + '</div>' : '';
   return '<article class="cd-card' + (x.enabled ? '' : ' off') +
     '" data-sub-id="' + x.id + '">' +
     '<div class="cd-poster">' + esc(x.title) +
     (x.poster_url ? '<img loading="lazy" decoding="async" fetchpriority="low" referrerpolicy="no-referrer" src="' +
       esc(posterSrc(x.poster_url)) + '" alt="">' : '') + '</div>' +
     '<div class="cd-info"><div class="cd-title">' + esc(x.title) +
-    (x.year ? ' <span class="cd-year">' + esc(x.year) + '</span>' : '') + '</div>' +
-    '<div class="cd-meta">' + meta + '</div>' +
+    (x.year ? '<span class="cd-year">' + esc(x.year) + '</span>' : '') + '</div>' +
+    '<div class="cd-badges">' + badges + '</div>' + meta +
     '<div class="cd-card-actions">' +
-    '<button type="button" class="cd-btn small" data-act="check" data-id="' + x.id + '">立即检查</button>' +
+    '<button type="button" class="cd-btn small soft" data-act="check" data-id="' + x.id + '">立即检查</button>' +
     '<button type="button" class="cd-btn small" data-act="edit" data-id="' + x.id + '">编辑</button>' +
     '<span class="cd-more-wrap"><button type="button" class="cd-btn small" data-act="more" data-id="' + x.id + '" aria-label="更多操作">···</button>' +
     '<span class="cd-menu" hidden>' +
