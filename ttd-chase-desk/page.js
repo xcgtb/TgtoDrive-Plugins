@@ -9,17 +9,32 @@ const STATUS = { running: '检查中', success: '已完成', pending: '待检查
   no_update: '暂无更新', transferred: '已转存' };
 
 const READ_ACTIONS = new Set(['list_subs', 'history', 'search_media', 'providers', 'pending_add']);
-async function call(action, payload) {
-  try { return await TTD.call(action, payload); }
-  catch (e) {
-    const msg = String((e && e.message) || e || '');
-    if (READ_ACTIONS.has(action) && /跨站|revision|版本|过期/.test(msg)) {
-      await new Promise((r) => setTimeout(r, 600));
-      return TTD.call(action, payload);
+// 本体同一插件同时只处理一个操作：页面请求串行排队，撞上心跳/检查
+// 正在跑时自动等它结束再发，不弹红叉报错。
+let callChain = Promise.resolve();
+function call(action, payload) {
+  const run = async () => {
+    for (let i = 0; ; i++) {
+      try { return await TTD.call(action, payload); }
+      catch (e) {
+        const msg = String((e && e.message) || e || '');
+        if (/正在处理其他操作|稍后重试|busy/i.test(msg) && i < 20) {
+          await new Promise((r) => setTimeout(r, 1500));
+          continue;
+        }
+        if (READ_ACTIONS.has(action) && /跨站|revision|版本|过期/.test(msg) && i < 1) {
+          await new Promise((r) => setTimeout(r, 600));
+          continue;
+        }
+        if (/正在处理其他操作/.test(msg)) throw new Error('上一项还在处理中，请稍等几秒再试');
+        if (/跨站/.test(msg)) throw new Error('页面已过期，请下拉刷新或重新打开追更订阅再操作');
+        throw e;
+      }
     }
-    if (/跨站/.test(msg)) throw new Error('页面已过期，请下拉刷新或重新打开追更订阅再操作');
-    throw e;
-  }
+  };
+  const p = callChain.then(run, run);
+  callChain = p.catch(() => {});
+  return p;
 }
 
 let tab = 'subs';
@@ -64,7 +79,7 @@ function cardHtml(x) {
   const badges = '<span class="cd-badge' + state[1] + '"><i></i>' + state[0] + '</span>' +
     (x.targets || []).map((t) =>
       '<span class="cd-badge">' + esc(DISKS[t.provider] || t.provider) + ' · ' +
-      (t.have_ep >= 999 ? '全集' : '已到第 ' + (t.have_ep || 0) + ' 集') + '</span>').join('');
+      (t.have_ep >= 999 ? '全集' : t.have_ep > 0 ? '已到第 ' + t.have_ep + ' 集' : '暂无转存') + '</span>').join('');
   const meta = x.enabled && x.next_check_at
     ? '<div class="cd-meta">下次检查 ' + esc(fmtTime(x.next_check_at)) + '</div>' : '';
   return '<article class="cd-card' + (x.enabled ? '' : ' off') +
@@ -230,10 +245,10 @@ function renderHistory(h) {
         '<span class="cd-badge' + (e.transferred ? ' on' : ' warn') + '"><i></i>' +
         (e.transferred ? '已转存' : '待转存') + '</span><time>' +
         esc(fmtTime(e.at)) + '</time>' + chev + '</div><p>' +
-        esc(DISKS[e.target] || e.target || '') + ' 第 ' + (e.episode || 0) +
+        esc(DISKS[e.target] || e.target || '') + ' ' + (e.episode > 0 ? '第 ' + e.episode + ' 集' : '集数未知') +
         ' 集 · ' + (e.points || 0) + ' 分</p>' +
         detail([['时间', fmtTime(e.at)], ['网盘', DISKS[e.target] || e.target || ''],
-          ['集数', '第 ' + (e.episode || 0) + ' 集'],
+          ['集数', e.episode > 0 ? '第 ' + e.episode + ' 集' : '未知'],
           ['积分', (e.points || 0) + ' 分'],
           ['状态', e.transferred ? '已转存' : '待转存']]) + '</div>').join('') + '</div>';
   }
