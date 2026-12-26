@@ -1,41 +1,43 @@
 {
- "schema_version": 1,
- "id": "ttd-wheel",
- "name": "随机选片转盘",
- "version": "0.5.2",
- "author": "β",
- "entry": "plugin.py",
- "timeout": 60,
- "description": "不知道看啥？影视发现侧边栏「随机选片」海报转盘：最近入库50部抽8部，开转停在哪部看哪部。选中显示简介/评分/题材，点海报看详情跳Emby，音效可关，历史选中记录，排除选过的。先运行安装侧边栏入口，重启容器一次。只读，不转存，无需令牌。",
- "inputs": [
-  {
-   "name": "action",
-   "label": "运行动作",
-   "type": "select",
-   "required": false,
-   "options": [
+  "schema_version": 1,
+  "id": "ttd-wheel",
+  "name": "随机选片转盘",
+  "version": "0.6.0",
+  "author": "β",
+  "entry": "plugin.py",
+  "timeout": 60,
+  "description": "不知道看啥？v0.6.0适配TTD v8.10.37声明式侧边栏，安装后侧边栏自动出现「随机选片」，升级本体不掉入口、无需安装/重启。最近入库50部抽8部转盘选一部。只读不转存，无需令牌。",
+  "inputs": [
     {
-     "label": "安装侧边栏入口",
-     "value": "install"
-    },
-    {
-     "label": "直接抽一部",
-     "value": "spin"
+      "name": "action",
+      "label": "运行动作",
+      "type": "select",
+      "required": false,
+      "options": [
+        {
+          "label": "直接抽一部",
+          "value": "spin"
+        }
+      ],
+      "default": "spin"
     }
-   ],
-   "default": "install"
+  ],
+  "ui": {
+    "layout": "stack",
+    "components": [
+      {
+        "type": "alert",
+        "text": "声明式侧边栏已自动挂载，点运行直接抽一部。最近入库50部抽8部。",
+        "style": {
+          "tone": "warning"
+        }
+      }
+    ]
+  },
+  "sidebar": {
+    "label": "随机选片",
+    "icon": "🎬",
+    "group": "影视发现",
+    "order": 11
   }
- ],
- "ui": {
-  "layout": "stack",
-  "components": [
-   {
-    "type": "alert",
-    "text": "先选「安装侧边栏入口」运行一次，重启 TgtoDrive 容器，刷新后影视发现侧边栏出现「随机选片」海报转盘。",
-    "style": {
-     "tone": "warning"
-    }
-   }
-  ]
- }
 }

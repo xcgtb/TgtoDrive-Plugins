@@ -50,31 +50,8 @@ def _pool():
     return pool
 
 
-def _install(context):
-    import hashlib, re
-    from pathlib import Path
-    NAME="ttd-wheel.js"; SIGN=b"/* ttd-wheel v1 */"
-    BEGIN=b"<!-- ttd-wheel:start -->"; END=b"<!-- ttd-wheel:end -->"
-    app=Path("/app"); index=app/"templates/index.html"; client=app/"static"/NAME
-    asset=(Path(context["plugin_dir"])/NAME).read_bytes()
-    if not asset.startswith(SIGN): raise RuntimeError("安装包资源不完整")
-    before=index.read_bytes()
-    block=re.compile(re.escape(BEGIN)+rb".*?"+re.escape(END)+rb"\r?\n?",re.S)
-    clean=block.sub(b"",before)
-    anchor=re.findall(rb'(?m)^[ \t]*<script src="[^"\n]*media_discovery\.js[^"\n]*"></script>[ \t]*\r?\n',clean)
-    if len(anchor)!=1: raise RuntimeError("页面结构不匹配，未安装")
-    # inject after chase desk block if present, else after media_discovery
-    tag=b'    <script src="/static/'+NAME.encode()+b'?v='+hashlib.sha256(asset).hexdigest()[:12].encode()+b'"></script>'
-    after=clean.replace(anchor[0],anchor[0]+BEGIN+b"\n"+tag+b"\n"+END+b"\n")
-    client.write_bytes(asset)
-    if before!=after: index.write_bytes(after)
-    return "侧边栏入口安装完成。重启 TgtoDrive 容器后刷新，影视发现侧边栏出现「随机选片」。"
-
 
 def run(params, context):
-    if (params or {}).get("action")=="install":
-        msg=_install(context)
-        return {"message":msg,"ui":[{"type":"alert","text":msg,"style":{"tone":"success"}}]}
     pool = _pool()
     if not pool:
         msg = "片池是空的：媒体库还没有入库作品，先入库几部再来转。"
@@ -98,6 +75,6 @@ def run(params, context):
             " · " + "/".join(winner["genres"][:3]) if winner["genres"] else ""),
          "style": {"tone": "success"}},
         {"type": "text", "text": "本轮转盘 8 部（最近入库 50 部里抽，👉 为选中）：\n" + "\n".join(lines)},
-        {"type": "text", "text": "不满意？再运行一次重新转。侧边栏版有海报转盘动画。"},
+        {"type": "text", "text": "不满意？再运行一次重新转。"},
     ]
     return {"message": msg, "ui": ui}

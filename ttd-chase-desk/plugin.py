@@ -46,71 +46,12 @@ def atomic(path, body, mode=0o644):
             tmp.unlink()
 
 
-def install(app, package, data, remove):
-    index = app / 'templates/index.html'
-    client = app / 'static' / NAME
-    media = app / 'static/media_discovery.js'
-    if not index.is_file() or index.is_symlink() or client.is_symlink():
-        raise RuntimeError("未找到兼容的 TTD 首页，或安装目标为符号链接。未修改。")
-    before = index.read_bytes()
-    if before.count(BEGIN) != before.count(END) or before.count(BEGIN) > 1:
-        raise RuntimeError("首页插件标记异常，请核对备份。")
-    match = BLOCK.search(before)
-    if BEGIN in before and (not match or NAME.encode() not in match.group() or len(match.group()) > 330):
-        raise RuntimeError("检测到其他模板改动，已停止。")
-    clean = BLOCK.sub(b'', before)
-    if NAME.encode() in clean:
-        raise RuntimeError("首页已有未受本插件管理的同名引用。")
-    prev = client.read_bytes() if client.exists() else None
-    if prev is not None and not prev.startswith(SIGN):
-        raise RuntimeError("同名静态文件不属于本插件，停止操作。")
-    after = clean
-    if not remove:
-        markers = [b'window.MediaDiscovery', b'function mount(', b'function activate(', b'navBody', b'envSections']
-        js = media.read_bytes()
-        anchor = re.findall(rb'(?m)^[ \t]*<script src="[^"\n]*media_discovery\.js[^"\n]*"></script>[ \t]*\r?\n', clean)
-        if len(anchor) != 1 or not all(k in js for k in markers) or b'id="env-sections"' not in clean:
-            raise RuntimeError("当前 TTD 的页面结构不匹配，未安装。适配基线为 v8.10.25。")
-        asset = (package / NAME).read_bytes()
-        if not asset.startswith(SIGN):
-            raise RuntimeError("安装包资源不完整。")
-        tag = b'    <script src="/static/' + NAME.encode() + b'?v=' + hashlib.sha256(asset).hexdigest()[:12].encode() + b'"></script>'
-        after = clean.replace(anchor[0], anchor[0] + BEGIN + b'\n' + tag + b'\n' + END + b'\n')
-    if before != after:
-        data.mkdir(parents=True, exist_ok=True)
-        backup = data / ('index-' + hashlib.sha256(before).hexdigest()[:16] + '.html.bak')
-        if not backup.exists():
-            atomic(backup, before, 0o600)
-        if backup.read_bytes() != before or index.read_bytes() != before:
-            raise RuntimeError("模板已变化或备份校验失败，停止操作。")
-    if remove:
-        if after != before:
-            atomic(index, after)
-        if prev is not None:
-            client.unlink()
-        return "已移除侧栏入口和本插件脚本。已建订阅和定时任务仍需单独管理。"
-    if prev != asset:
-        atomic(client, asset)
-    try:
-        if before != after:
-            atomic(index, after)
-    except Exception:
-        if prev is not None:
-            atomic(client, prev)
-        elif client.exists():
-            client.unlink()
-        raise
-    return "安装完成。请强制刷新 TTD，在影视发现中打开追更订阅。若模板仍缓存，请重启现有容器后刷新。"
-
 
 def run(params, context):
     if (params or {}).get('action') in ('fix', 'hdhaven_drill'):
         msg = chase_fix(params or {}, context or {})
         return {"message": msg, "ui": [{"type": "alert", "text": msg, "style": {"tone": "success"}}]}
-    try:
-        msg = install(Path('/app'), Path(context['plugin_dir']), Path(context['data_dir']), REMOVE)
-    except OSError as exc:
-        raise RuntimeError("容器目录需要可读写，请检查模板和静态目录权限。%s" % exc) from None
+    msg = chase_fix(params or {}, context or {})
     return {"message": msg, "ui": [{"type": "alert", "text": msg, "style": {"tone": "success"}}]}
 
 def chase_fix(params, context=None):
