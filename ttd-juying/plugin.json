@@ -3,7 +3,7 @@
   "id": "ttd-juying",
   "name": "聚影 Juying",
   "version": "1.0.4",
-  "description": "把聚影（jying.top）接入 TgtoDrive 影视探索：用每位用户自己的 X-API-Key 只读检索公开影片与 115/光鸭/磁力/电驴资源，提取分辨率/视频效果/发布组规格（含 10bit、HDR Vivid、DDP 5.1、SDR、WEB-DL/WEBRip、季集标注），支持转发站内影片链接识别、每日自动签到与机器人通知。内置冷静期短路与降频保护，避免触发聚影调用处罚。Key 只保存在本机插件设置，不经过任何中转服务器。",
+  "description": "作者：G od（原版）、执风（侧边栏改版）。把聚影（jying.top）接入 TgtoDrive 影视探索：用每位用户自己的 X-API-Key 只读检索公开影片与 115/光鸭/磁力/电驴资源，提取分辨率/视频效果/发布组规格（含 10bit、HDR Vivid、DDP 5.1、SDR、WEB-DL/WEBRip、季集标注），支持转发站内影片链接识别、每日自动签到与机器人通知。内置冷静期短路与降频保护，避免触发聚影调用处罚。Key 只保存在本机插件设置，不经过任何中转服务器。",
   "author": "G od、执风",
   "entry": "plugin.py",
   "timeout": 120,
