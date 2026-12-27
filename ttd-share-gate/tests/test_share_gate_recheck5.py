@@ -158,6 +158,8 @@ class Review5(RecheckABCBase):
             "Show.E01-E02.E03.strm": {(None, 1), (None, 2), (None, 3)},
             "Show.第1-2集第3集.strm": {(None, 1), (None, 2), (None, 3)},
             "Show.S01E01-10bit.strm": {(1, 1)},
+            "Show.S01E01.第1集.strm": {(1, 1)},
+            "Show.S01E01E02.第1集第2集.strm": {(1, 1), (1, 2)},
         }
         for name, want in cases.items():
             with self.subTest(name=name):

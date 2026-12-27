@@ -276,7 +276,14 @@ def eps_set_of(name):
     if not eps:
         return None
     if len(kinds) > 1:
-        return "invalid"  # 带季号与无季号混排，无法完整归属
+        # S01E01.第1集 同集双标记是常见命名：无季号集号与带季号集号
+        # 完全重合时合并；无季号集号不在带季号集合内（如 S01E01.第2集）
+        # 季号归属不明，待复核不丢弃。
+        known_nums = {e for s, e in eps if s is not None}
+        unknown_nums = {e for s, e in eps if s is None}
+        if not unknown_nums <= known_nums:
+            return "invalid"
+        eps = {(s, e) for s, e in eps if s is not None}
     if len({s for s, _ in eps if s is not None}) > 1:
         return "invalid"  # 跨季多标记无法完整归属，待复核
     # 通用残留检查：挖掉已消费标记段后，剩余文本不得再含任何季集标记
