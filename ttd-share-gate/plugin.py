@@ -186,39 +186,109 @@ def season_of_path(path):
         if re.match(r"(?i)specials?$", p): return 0
     return None
 
-def _parse_main_strm(name, rel_path, kind="main"):
-    """本地普通 STRM 与分享 STRM 共用的主文件解析（复查 A/C 同一口径）。
-    返回 (类别, 值, 原因)：类别 ep（值=(季,集)）/ ep_unknown（值=集号，
-    无季号）/ movie（无集号主文件）/ extra（预告花絮）/ invalid（值=None，
-    原因写明）。规则：文件名季号与所在季目录冲突=invalid；明确季目录内
-    纯数字文件名认集号（Season 2/01.strm=S02E01，1–3 位，年份 2024
-    这类 4 位不认）；季目录内认不出集号的主文件=invalid，不退回电影
-    计数（特别篇标记文件豁免，按无集号主文件计数，与 R4 归属口径一致）；
-    无季目录的普通电影名（含年份）不误判集号。"""
-    if kind == "extra":
-        return "extra", None, ""
+def eps_set_of(name):
+    """多集标记完整集合（第三轮复查）：S01E01E02 / S01E01-E02 /
+    S01E01-02 / E01E02 / 第1-2集 / 第1集第2集 解析为 {(季或None,集)}。
+    单集返回单元素集合，无集号返回 None，范围异常（倒置/跨度>60）
+    返回 "invalid" 待复核，不缩成第一集。"""
+    name = name or ""
+    m = re.search(r"[Ss](\d{1,2})[Ee](\d{1,3})((?:[Ee]\d{1,3})+)", name)
+    if m:
+        season = int(m.group(1))
+        nums = [int(m.group(2))] + [int(x) for x in re.findall(r"[Ee](\d{1,3})", m.group(3))]
+        return {(season, n) for n in nums}
+    m = re.search(r"[Ss](\d{1,2})[Ee](\d{1,3})\s*[-~～]\s*[Ee]?(\d{1,3})", name)
+    if m:
+        season, a, b = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if b < a or b - a > 60:
+            return "invalid"
+        return {(season, n) for n in range(a, b + 1)}
+    m = re.search(r"第\s*(\d{1,3})\s*[-~～]\s*(\d{1,3})\s*集", name)
+    if m:
+        a, b = int(m.group(1)), int(m.group(2))
+        if b < a or b - a > 60:
+            return "invalid"
+        return {(None, n) for n in range(a, b + 1)}
+    nums = [int(x) for x in re.findall(r"第\s*(\d{1,3})\s*集", name)]
+    if len(nums) > 1:
+        return {(None, n) for n in nums}
+    m = re.search(r"\b[Ee][Pp]?(\d{1,3})((?:[Ee][Pp]?\d{1,3})+)\b", name)
+    if m:
+        nums = [int(m.group(1))] + [int(x) for x in re.findall(r"[Ee][Pp]?(\d{1,3})", m.group(2))]
+        return {(None, n) for n in nums}
+    m = re.search(r"\b[Ee][Pp]?(\d{1,3})\s*[-~～]\s*[Ee][Pp]?(\d{1,3})\b", name)
+    if m:
+        a, b = int(m.group(1)), int(m.group(2))
+        if b < a or b - a > 60:
+            return "invalid"
+        return {(None, n) for n in range(a, b + 1)}
     ep = ep_of(name)
+    return {ep} if ep else None
+
+def _parse_main_file(name, rel_path, kind="main"):
+    """主文件完整解析（第三轮复查）：保留相对路径、规范化片名、
+    完整季集集合，供清理前逐个对应确认。返回 dict：
+    cat=ep/ep_unknown/movie/extra/invalid，eps={(季,集)}，
+    unknown={集号}（无季号），prefix=规范化作品名（通用名为空），
+    rel=相对路径，reason=invalid 原因。"""
+    out = {"cat": "movie", "eps": set(), "unknown": set(),
+           "prefix": _prefix_of(name), "rel": rel_path or name or "",
+           "name": name or "", "reason": ""}
+    if kind == "extra":
+        out["cat"] = "extra"
+        return out
+    eps = eps_set_of(name)
     dir_season = season_of_path(rel_path)
-    if ep:
-        season, num = ep
+    if eps == "invalid":
+        out["cat"] = "invalid"
+        out["reason"] = "主文件「%s」多集范围异常，待复核不自动清理" % name
+        return out
+    if eps:
+        seasons = {s for s, _ in eps if s is not None}
+        if len(seasons) > 1:
+            out["cat"] = "invalid"
+            out["reason"] = "主文件「%s」含多个季号，无法归属" % name
+            return out
+        season = seasons.pop() if seasons else None
         if season is not None and dir_season is not None and season != dir_season:
-            return ("invalid", None,
-                    "主文件「%s」文件名季号S%02d与所在季目录S%02d冲突，无法归属"
-                    % (name, season, dir_season))
+            out["cat"] = "invalid"
+            out["reason"] = ("主文件「%s」文件名季号S%02d与所在季目录S%02d冲突，无法归属"
+                             % (name, season, dir_season))
+            return out
         if season is None:
             season = dir_season
         if season is None:
-            return "ep_unknown", num, ""
-        return "ep", (season, num), ""
+            out["cat"] = "ep_unknown"
+            out["unknown"] = {n for _, n in eps}
+            return out
+        out["cat"] = "ep"
+        out["eps"] = {(season, n) for _, n in eps}
+        return out
     if dir_season is not None:
         stem = re.sub(r"\.[^.]+$", "", name or "").strip()
         if re.fullmatch(r"\d{1,3}", stem) and int(stem) >= 1:
-            return "ep", (dir_season, int(stem)), ""
+            out["cat"] = "ep"
+            out["eps"] = {(dir_season, int(stem))}
+            out["prefix"] = ""
+            return out
         if kind != "special":
-            return ("invalid", None,
-                    "季目录S%02d内主文件「%s」无法识别集号，不按电影计数"
-                    % (dir_season, name))
-    return "movie", None, ""
+            out["cat"] = "invalid"
+            out["reason"] = ("季目录S%02d内主文件「%s」无法识别集号，不按电影计数"
+                             % (dir_season, name))
+            return out
+    return out
+
+def _parse_main_strm(name, rel_path, kind="main"):
+    """兼容旧调用：返回 (类别, 值, 原因)，值取完整集合首集。
+    清理确认走 _parse_main_file 逐个对应，不只看首集。"""
+    f = _parse_main_file(name, rel_path, kind)
+    if f["cat"] == "ep":
+        return "ep", sorted(f["eps"])[0], ""
+    if f["cat"] == "ep_unknown":
+        return "ep_unknown", sorted(f["unknown"])[0], ""
+    if f["cat"] == "invalid":
+        return "invalid", None, f["reason"]
+    return f["cat"], None, ""
 
 def video_eps(videos):
     """视频清单 -> [(季号或None, 集号)]，文件名无季号时用所在季目录补。"""
@@ -1185,7 +1255,7 @@ def _stripped_name(name):
 def _share_entry_new(tag, name):
     return {"eps": set(), "eps_unknown_season": set(), "strm": 0,
             "movie_strm": 0, "extra_strm": 0, "invalid": 0, "unreadable": 0,
-            "conflict": 0, "unrecognized": 0,
+            "conflict": 0, "unrecognized": 0, "files": [],
             "tag": tag or "", "name": name or ""}
 
 def share_library_state():
@@ -1251,8 +1321,8 @@ def share_library_state():
                     continue
                 file_tags = set(TMDB_ID_RE.findall(f))
                 # 与本地侧共用同一解析（A 纯数字集号/C 季号冲突/季内无法识别）
-                pkind, pval, preason = _parse_main_strm(
-                    f, os.path.join(rel, f), kind)
+                pf = _parse_main_file(f, os.path.join(rel, f), kind)
+                pkind, preason = pf["cat"], pf["reason"]
                 if "play115share" not in txt or pkind == "invalid" \
                         or (file_tags and file_tags != {tag}):
                     if kind != "extra":
@@ -1263,12 +1333,13 @@ def share_library_state():
                             entry["unrecognized"] += 1
                     continue
                 entry["strm"] += 1
+                entry["files"].append(pf)
                 if pkind == "extra":
                     entry["extra_strm"] += 1
                 elif pkind == "ep":
-                    entry["eps"].add(pval)
+                    entry["eps"] |= pf["eps"]
                 elif pkind == "ep_unknown":
-                    entry["eps_unknown_season"].add(pval)
+                    entry["eps_unknown_season"] |= pf["unknown"]
                 else:
                     entry["movie_strm"] += 1
     return {"roots": roots, "by_tag": by_tag, "by_name": by_name,
@@ -1298,7 +1369,8 @@ def local_strm_info(roots, name, index=None):
     """本地普通 strm 目录现状（R1 目标集号来源之一，旧账本无季集信息时
     以将被清理的本地集号为目标核对分享覆盖）。只读不删。"""
     out = {"exists": False, "eps": set(), "eps_unknown_season": set(),
-           "movie_strm": 0, "extra_strm": 0, "strm": 0, "invalid": ""}
+           "movie_strm": 0, "extra_strm": 0, "strm": 0, "invalid": "",
+           "files": []}
     if not roots:
         out["invalid"] = "无本地普通strm库映射，无法核对本地集号"
         return out
@@ -1330,18 +1402,20 @@ def local_strm_info(roots, name, index=None):
             kind = _video_kind({"name": f, "path": rel})
             # 与分享侧共用同一解析（A 纯数字集号/C 季号冲突/季内无法识别）：
             # 冲突或季内认不出集号的主文件整目录停清理，不退回电影计数。
-            pkind, pval, preason = _parse_main_strm(f, rel, kind)
+            pf = _parse_main_file(f, rel, kind)
+            pkind, preason = pf["cat"], pf["reason"]
             if pkind == "invalid":
                 out["invalid"] = ("本地普通strm%s，整目录跳过不删：%s"
                                   % (preason, rel))
                 return out
             out["strm"] += 1
+            out["files"].append(pf)
             if pkind == "extra":
                 out["extra_strm"] += 1
             elif pkind == "ep":
-                out["eps"].add(pval)
+                out["eps"] |= pf["eps"]
             elif pkind == "ep_unknown":
-                out["eps_unknown_season"].add(pval)
+                out["eps_unknown_season"] |= pf["unknown"]
             else:
                 out["movie_strm"] += 1
     if out["strm"] == 0:
@@ -1350,6 +1424,72 @@ def local_strm_info(roots, name, index=None):
 
 def _fmt_eps(eps):
     return "、".join("S%02dE%02d" % (s, e) for s, e in sorted(eps)[:20])
+
+def _prefix_compat(a, b):
+    """作品名兼容：任一为空（通用名靠位置归属）或规范化后相等。
+    甲电影与乙电影、长夜与远山不兼容，不能互相抵数（第三轮复查）。"""
+    return not a or not b or a == b
+
+def _per_file_uncovered(local, entry):
+    """逐个本地主文件找可信对应分享产物，返回未覆盖说明或空串。
+    集号文件：片名兼容的分享集号并集须覆盖其完整季集集合（合集
+    逐集确认）；无季号集：片名兼容且唯一对应季或分享侧同为无季号；
+    无集号主片：片名逐个对应（通用名按数量分配），不同片名不抵数。
+    任一歧义返回具体路径和原因，调用方保留整目录。"""
+    local_files = [f for f in (local or {}).get("files") or []
+                   if f.get("cat") != "extra"]
+    if not local_files:
+        return ""
+    share_files = [f for f in entry.get("files") or []
+                   if f.get("cat") != "extra"]
+    share_movie_used = set()
+    # 片名明确的电影先分配，通用名后分配防抢占
+    ordered = sorted(local_files,
+                     key=lambda f: 0 if f["cat"] == "movie" and f["prefix"] else 1)
+    for lf in ordered:
+        if lf["cat"] == "ep":
+            covered = set()
+            for sf in share_files:
+                if sf["cat"] == "ep" and _prefix_compat(lf["prefix"], sf["prefix"]):
+                    covered |= sf["eps"]
+            missing = lf["eps"] - covered
+            if missing:
+                return ("本地主文件「%s」季集%s无片名兼容的分享STRM覆盖"
+                        "（缺%s），整目录保留不清理"
+                        % (lf["rel"], _fmt_eps(lf["eps"]), _fmt_eps(missing)))
+        elif lf["cat"] == "ep_unknown":
+            for num in sorted(lf["unknown"]):
+                seasons = {s for sf in share_files
+                           if sf["cat"] == "ep"
+                           and _prefix_compat(lf["prefix"], sf["prefix"])
+                           for s, e in sf["eps"] if e == num}
+                share_unknown = any(
+                    sf["cat"] == "ep_unknown" and num in sf["unknown"]
+                    and _prefix_compat(lf["prefix"], sf["prefix"])
+                    for sf in share_files)
+                if len(seasons) != 1 and not share_unknown:
+                    return ("本地主文件「%s」集号E%02d无季号，分享侧无片名"
+                            "兼容的唯一对应，整目录保留不清理"
+                            % (lf["rel"], num))
+        elif lf["cat"] == "movie":
+            hit = None
+            for i, sf in enumerate(share_files):
+                if i in share_movie_used or sf["cat"] != "movie":
+                    continue
+                if lf["prefix"] and sf["prefix"] != lf["prefix"]:
+                    continue
+                if not lf["prefix"] and sf["prefix"]:
+                    # 通用名只对应通用名/同位置产物，明确片名的分享
+                    # 电影不能替通用名本地文件抵数（防甲乙混放误清）
+                    continue
+                hit = i
+                break
+            if hit is None:
+                return ("本地无集号主文件「%s」在分享侧无同片名对应产物"
+                        "（不同片名不抵数），整目录保留不清理" % lf["rel"])
+            share_movie_used.add(hit)
+    return ""
+
 
 def share_confirm_detail(name, info, state, local=None):
     """R1 分享确认：验媒体类型、归属、实际分享 STRM、本次目标集号覆盖。
@@ -1411,6 +1551,9 @@ def share_confirm_detail(name, info, state, local=None):
                               _fmt_eps(entry["eps"]) or "无集号STRM",
                               "，另有%d个不可读" % entry["unreadable"]
                               if entry.get("unreadable") else ""))
+    uncovered = _per_file_uncovered(local, entry)
+    if uncovered:
+        return False, uncovered
     if local_movie > entry["movie_strm"]:
         return False, ("本地还有%d个无集号主STRM，分享侧只有%d个，"
                        "无法确认归属覆盖，整目录保留不清理"

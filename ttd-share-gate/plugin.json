@@ -22,7 +22,8 @@
           "value": "status"
         }
       ],
-      "type": "select"
+      "type": "select",
+      "help": "定时计划复用已保存设置时保持「定时守门检查」。"
     },
     {
       "help": "实用工具 → OpenAPI 创建。",
@@ -136,7 +137,7 @@
     ],
     "layout": "stack"
   },
-  "version": "0.3.14",
+  "version": "0.3.15",
   "sidebar": {
     "label": "守门分享",
     "icon": "🛡️",

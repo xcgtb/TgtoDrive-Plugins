@@ -83,6 +83,26 @@ def local_refs(manifest):
     return sorted(r for r in refs if r and not r.startswith(("http://", "https://")))
 
 
+def check_page_help_consistency(root, pid, manifest):
+    """page.js CONFIG 字段说明与 plugin.json inputs 说明必须一致，
+    防页面显示旧文案（第三轮复查 P1）。无 CONFIG 的页面跳过。"""
+    pj = root / pid / "page.js"
+    if not pj.exists():
+        return
+    m = re.search(r"const CONFIG = (\{.*?\});\n", pj.read_text(errors="ignore"), re.S)
+    if not m:
+        return
+    try:
+        cfg = json.loads(m.group(1))
+    except Exception:
+        report("FAIL", pid, "page.js CONFIG 不是合法 JSON")
+        return
+    inputs = {x.get("name"): x.get("help") for x in manifest.get("inputs") or []}
+    for f in cfg.get("fields") or []:
+        if f.get("name") in inputs and (f.get("help") or None) != (inputs[f["name"]] or None):
+            report("FAIL", pid, "page.js 与 plugin.json 字段说明不一致：%s" % f["name"])
+
+
 def check_toolbox(root, pid, root_readme):
     d = root / pid
     name = pid
@@ -100,6 +120,7 @@ def check_toolbox(root, pid, root_readme):
         report("FAIL", name, "manifest id 与目录名不一致")
     if not VERSION.match(version):
         report("FAIL", name, "manifest version 格式异常")
+    check_page_help_consistency(root, pid, manifest)
     refs = local_refs(manifest)
     for ref in refs:
         if not (d / ref).exists():
@@ -146,6 +167,12 @@ def check_toolbox(root, pid, root_readme):
                     inner = json.loads(z.read("plugin.json"))
                     if str(inner.get("version")) != version or inner.get("id") != pid:
                         report("FAIL", name, "zip 内 manifest 与源码版本不一致")
+                # 手动完整包 plugin.json 注入应用凭证，与源码占位版不同，只查 page.js
+                for n in (("page.js",) if pid in MANUAL_PLUGINS
+                          else ("page.js", "plugin.json")):
+                    if n in names and (d / n).exists() \
+                            and z.read(n) != (d / n).read_bytes():
+                        report("FAIL", name, "zip 内 %s 与源码不一致" % n)
                 for n in names:
                     if n.endswith((".py", ".js", ".json", ".md", ".html")):
                         if PLACEHOLDER.search(z.read(n).decode("utf-8", "ignore")):
