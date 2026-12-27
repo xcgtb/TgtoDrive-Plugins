@@ -476,5 +476,93 @@ class TestR11SharedBudget(IncrementalTest):
                             out)
 
 
+class TestRecheckDUnknownOnMerge(IncrementalTest):
+    """第二轮复查 D：首轮回执未知时，合并补跑不得重发该组，
+    未知记录保留不被覆盖，整体不报成功。"""
+
+    PARAMS = {"provider": "115", "only": "", "token": "t",
+              "wait_seconds": 60}
+
+    def test_unknown_on_merge_not_resent(self):
+        # 附录 D 原样场景：首轮 POST 未返回时同条件再次 run 合并，
+        # 首轮返回 HTTP 200 只有 message（回执不明确）。
+        posts = []
+
+        def h(method, path, body):
+            if method == "GET":
+                return groups_resp(("US",))
+            posts.append(body["id"])
+            if len(posts) == 1:
+                merged = plugin.run(dict(self.PARAMS), {})
+                self.assertIn("合并", merged.get("message", ""))
+                return FakeResp(200, {"message": "回执不明确"})
+            return FakeResp(200, {"success": True, "task_id": "second"})
+
+        out, fake = self.run_plugin(h)
+        self.assertEqual(posts, ["g0"], out)  # 补跑不再次 POST 该组
+        self.assertEqual(out["未知组数"], 1)
+        self.assertFalse(out["success"])
+        # 未知记录保留不被覆盖，汇总提示可能重复
+        self.assertEqual(out["结果"][0]["状态"], "未知")
+        self.assertIn("回执不明确", out["结果"][0]["结果"])
+        self.assertIn("未知", out.get("message", ""))
+        self.assertIn("可能重复", out.get("message", ""))
+        # 同一次外层 run 保留每轮结果
+        self.assertEqual(len(out["各轮结果"]), 2)
+        self.assertEqual(out["各轮结果"][0]["结果"][0]["状态"], "未知")
+        self.assertIn("回执不明确",
+                      out["各轮结果"][0]["结果"][0]["结果"])
+
+    def test_unknown_group_skipped_other_groups_rerun(self):
+        # US 首轮未知、CN 首轮已确认：补跑只重发 CN，US 跳过。
+        posts = []
+
+        def h(method, path, body):
+            if method == "GET":
+                return groups_resp(("US", "CN"))
+            posts.append(body["id"])
+            if len(posts) == 1:
+                plugin.run(dict(self.PARAMS), {})  # 合并补跑请求
+                return FakeResp(200, {"message": "回执不明确"})
+            return FakeResp(200, {"success": True,
+                                  "task_id": "t-" + body["id"]})
+
+        out, fake = self.run_plugin(h)
+        self.assertEqual(posts, ["g0", "g1", "g1"], out)
+        self.assertEqual(out["未知组数"], 1)
+        self.assertEqual(out["已触发组数"], 1)
+        self.assertEqual(out["总组数"], 2)
+        self.assertFalse(out["success"])
+        by_id = {r["组ID"]: r for r in out["结果"]}
+        self.assertEqual(by_id["g0"]["状态"], "未知")
+        self.assertIn("回执不明确", by_id["g0"]["结果"])
+        self.assertEqual(by_id["g1"]["状态"], "已触发")
+        self.assertEqual(len(out["各轮结果"]), 2)
+        self.assertIn("可能重复", out.get("message", ""))
+
+    def test_unknown_in_rerun_skipped_in_next_merge(self):
+        # 首轮已确认、补跑轮变未知、再合并一轮：未知组不再重发。
+        posts = []
+
+        def h(method, path, body):
+            if method == "GET":
+                return groups_resp(("US",))
+            posts.append(body["id"])
+            if len(posts) == 1:
+                plugin.run(dict(self.PARAMS), {})
+                return FakeResp(200, {"success": True, "task_id": "t1"})
+            if len(posts) == 2:
+                plugin.run(dict(self.PARAMS), {})
+                return FakeResp(200, {"message": "回执不明确"})
+            return FakeResp(200, {"success": True, "task_id": "third"})
+
+        out, fake = self.run_plugin(h)
+        self.assertEqual(posts, ["g0", "g0"], out)
+        self.assertEqual(out["未知组数"], 1)
+        self.assertFalse(out["success"])
+        self.assertEqual(len(out["各轮结果"]), 3)
+        self.assertIn("可能重复", out.get("message", ""))
+
+
 if __name__ == "__main__":
     unittest.main()

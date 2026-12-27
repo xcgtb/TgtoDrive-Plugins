@@ -64,7 +64,7 @@
     },
     {
       "default": true,
-      "help": "只清网盘侧，分享侧不碰。",
+      "help": "含本地普通STRM/字幕/附属，分享侧不碰；关则不清理。",
       "label": "启用清理",
       "name": "cleanup_enabled",
       "type": "boolean"
@@ -136,7 +136,7 @@
     ],
     "layout": "stack"
   },
-  "version": "0.3.13",
+  "version": "0.3.14",
   "sidebar": {
     "label": "守门分享",
     "icon": "🛡️",

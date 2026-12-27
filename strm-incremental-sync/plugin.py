@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """触发已保存的手动增量组同步 STRM。"""
 
+import copy
 import os
 import json
 import threading
@@ -12,7 +13,7 @@ PLUGIN_MANIFEST = {
     "schema_version": 1,
     "id": "strm-incremental-sync",
     "name": "STRM 增量同步触发",
-    "version": "1.2.6",
+    "version": "1.2.7",
     "description": "触发已保存的手动增量组同步 STRM。",
     "author": "β",
     "timeout": 600,
@@ -298,6 +299,84 @@ def _save_pending(context, key, group_ids):
             pass  # 持久化失败不影响本轮结果，下轮仍按全部组触发
 
 
+def _collect_unknown(out, unknown_records):
+    """把一轮结果里的未知组记入 unknown_records（组ID -> 原始记录，
+    只记第一次，后续轮次不覆盖）。"""
+    for rec in (out or {}).get("结果") or []:
+        gid = rec.get("组ID")
+        if gid and rec.get("状态") == "未知" \
+                and str(gid) not in unknown_records:
+            unknown_records[str(gid)] = copy.deepcopy(rec)
+
+
+def _combine_rounds(rounds, reruns, extra_note=""):
+    """汇总同一次外层 run 的各轮结果（复查 D）。
+
+    顶层「结果」按组取最新一轮记录，但未知组粘性保留首次未知记录、
+    不被后续轮次覆盖；多轮时另附「各轮结果」保留每轮原始汇总。
+    未知组在汇总里提示可能已提交、手动重跑可能重复触发。"""
+    if len(rounds) == 1 and "结果" not in rounds[0]:
+        out = copy.deepcopy(rounds[0])
+        if extra_note:
+            out["message"] = (out.get("message") or "") + extra_note
+        return out
+    union = {}
+    for round_out in rounds:
+        occurrence = {}
+        for rec in round_out.get("结果") or []:
+            gid = rec.get("组ID")
+            base = ("id", str(gid)) if gid else ("name", rec.get("目录") or "")
+            nth = occurrence.get(base, 0)
+            occurrence[base] = nth + 1
+            key = (base, nth)
+            existing = union.get(key)
+            if existing is not None and existing.get("状态") == "未知":
+                # 未知记录不被覆盖；只补上补跑跳过说明
+                if rec.get("合并补跑") and not existing.get("合并补跑"):
+                    existing = dict(existing)
+                    existing["合并补跑"] = rec["合并补跑"]
+                    union[key] = existing
+                continue
+            union[key] = copy.deepcopy(rec)
+    results = list(union.values())
+    ok_count = sum(1 for r in results if r.get("状态") == "已触发")
+    unknown_count = sum(1 for r in results if r.get("状态") == "未知")
+    pending_count = sum(1 for r in results if r.get("状态") == "待续")
+    # 补跑轮在列组前就失败（无逐组结果）时，整体不能报成功
+    rerun_failed = [r for r in rounds[1:]
+                    if not r.get("success") and not r.get("结果")]
+    success = bool(results) and ok_count == len(results) \
+        and not rerun_failed
+    out = {
+        "success": success,
+        "已触发组数": ok_count,
+        "未知组数": unknown_count,
+        "待续组数": pending_count,
+        "总组数": len(results),
+        "结果": results,
+    }
+    if len(rounds) > 1:
+        out["各轮结果"] = [copy.deepcopy(r) for r in rounds]
+    parts = []
+    if reruns and not rerun_failed:
+        parts.append("合并补跑第%d轮完成。" % reruns)
+    for failed in rerun_failed:
+        if failed.get("message"):
+            parts.append(failed["message"])
+    if not success and results:
+        parts.append("有 %s 个组未确认触发（成功 %s/%s，未知 %s，待续 %s），详见「结果」。" % (
+            len(results) - ok_count, ok_count, len(results),
+            unknown_count, pending_count))
+    if unknown_count:
+        parts.append("未知组回执不明确，可能已提交；已跳过自动重发，"
+                     "手动重跑可能重复触发，请先核对本体任务。")
+    if extra_note:
+        parts.append(extra_note)
+    if parts:
+        out["message"] = "".join(parts)
+    return out
+
+
 def run(params, context):
     provider = ((params or {}).get("provider") or "115").strip()
     only = ((params or {}).get("only") or "").strip()
@@ -315,27 +394,45 @@ def run(params, context):
     budget_deadline = started + RUN_BUDGET_SECONDS
     wait_deadline = started + _wait_seconds(params)
     try:
-        out = _run_once(params, context, budget_deadline, wait_deadline)
+        # 复查 D：同一次外层 run 保留每轮结果；任一轮回执未知的组
+        # 在后续合并补跑中跳过重发（可能已提交，重发可能重复触发），
+        # 其他已确认组按原合并规则补跑。
+        rounds = []
+        unknown_records = {}
+        out = _run_once(params, context, budget_deadline, wait_deadline,
+                        skip_unknown=unknown_records)
+        rounds.append(copy.deepcopy(out))
+        _collect_unknown(out, unknown_records)
         reruns = 0
+        extra_note = ""
         while reruns < 2:
             with _run_registry_lock:
                 if not entry["pending"]:
                     break
                 entry["pending"] = False
             if budget_deadline - _monotonic() < BUDGET_RESERVE_SECONDS:
-                out["message"] = (out.get("message") or "") + \
-                    "合并补跑因整轮预算已用完未执行，未完成组已记录，下一轮优先续跑。"
+                extra_note = "合并补跑因整轮预算已用完未执行，未完成组已记录，下一轮优先续跑。"
                 break
             reruns += 1
-            out = _run_once(params, context, budget_deadline, wait_deadline)
-            out["message"] = "合并补跑第%d轮完成。" % reruns + (out.get("message") or "")
-        return out
+            try:
+                out = _run_once(params, context, budget_deadline,
+                                wait_deadline,
+                                skip_unknown=unknown_records)
+            except Exception as e:
+                # 补跑轮失败不丢首轮结果（含未知记录），汇总里说明
+                out = {"success": False,
+                       "message": "合并补跑第%d轮失败：%s" % (reruns, e),
+                       "结果": []}
+            rounds.append(copy.deepcopy(out))
+            _collect_unknown(out, unknown_records)
+        return _combine_rounds(rounds, reruns, extra_note)
     finally:
         with _run_registry_lock:
             _run_registry.pop(key, None)
 
 
-def _run_once(params, context, budget_deadline=None, wait_deadline=None):
+def _run_once(params, context, budget_deadline=None, wait_deadline=None,
+              skip_unknown=None):
     token = (params.get("token") or "").strip()
     if not token:
         raise ValueError("OpenAPI 令牌必填：请在插件设置里填写并保存。")
@@ -395,6 +492,14 @@ def _run_once(params, context, budget_deadline=None, wait_deadline=None):
         if not gid:
             results.append({"目录": name, "组ID": gid, "状态": "失败",
                             "结果": "组缺少 ID，未触发", "task_id": ""})
+            continue
+        if skip_unknown and str(gid) in skip_unknown:
+            # 复查 D：本外层 run 前轮回执未知，可能已提交，
+            # 合并补跑跳过重发，保留首次未知记录原样。
+            unknown_count += 1
+            rec = copy.deepcopy(skip_unknown[str(gid)])
+            rec["合并补跑"] = "已跳过重发：前轮回执未知，可能已提交，重发可能重复触发"
+            results.append(rec)
             continue
         if budget_deadline - _monotonic() < BUDGET_RESERVE_SECONDS:
             pending_ids.append(str(gid))
