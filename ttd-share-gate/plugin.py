@@ -1,6 +1,6 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.16"
-LOGIC_VERSION = "0.3.16-recheck4"  # 判定逻辑版本：变化时旧判定缓存失效重判
+__version__ = "0.3.17"
+LOGIC_VERSION = "0.3.17-recheck5"  # 判定逻辑版本：变化时旧判定缓存失效重判
 import copy, fcntl, hashlib, json, os, re, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -187,71 +187,110 @@ def season_of_path(path):
     return None
 
 def eps_set_of(name):
-    """多集标记完整集合（第三/四轮复查）：S01E01E02 / S01E01-E02 /
-    S01E01-02 / S01E01-S01E02 / E01E02 / 第1-2集 / 第1集第2集 解析为
-    {(季或None,集)}。单集返回单元素集合，无集号返回 None，范围异常
-    （倒置/跨度>60/跨季重复标记/标记残留无法完整解析）返回 "invalid"
-    待复核，不缩成第一集。区间终点数字须有边界：-10bit/-4K/-1080p
-    等画质后缀不是范围终点，不扩展集号集合。"""
+    """多集标记完整集合（第三/四/五轮复查）：逐段消费文件名里全部季集
+    标记并合并，如 S01E01E02 / S01E01-E02 / S01E01-02 / S01E01-S01E02 /
+    S01E01-E02.S01E03 / E01-E02.E03 / 第1-2集第3集。单集返回单元素
+    集合，无集号返回 None；范围异常（倒置/跨度>60/跨季区间）、带季号
+    与无季号标记混排、或消费后仍残留任何季集标记（不只一种格式）一律
+    返回 "invalid" 待复核，不丢弃尾部标记、不缩成第一集。区间终点
+    数字须有边界：-10bit/-4K/-1080p 等画质后缀不是范围终点。"""
     name = name or ""
-    # 重复季号区间 S01E01-S01E02：同季展开，跨季/倒序待复核
-    m = re.search(r"[Ss](\d{1,2})[Ee](\d{1,3})\s*[-~～]\s*"
-                  r"[Ss](\d{1,2})[Ee](\d{1,3})(?![0-9A-Za-z])", name)
-    if m:
-        s1, a, s2, b = (int(m.group(i)) for i in range(1, 5))
-        if s1 != s2 or b < a or b - a > 60:
-            return "invalid"
-        return {(s1, n) for n in range(a, b + 1)}
-    m = re.search(r"[Ss](\d{1,2})[Ee](\d{1,3})((?:[Ee]\d{1,3})+)"
-                  r"(?![0-9A-Za-z])", name)
-    if m:
-        season = int(m.group(1))
-        nums = [int(m.group(2))] + [int(x) for x in re.findall(r"[Ee](\d{1,3})", m.group(3))]
-        # 标记残留（如再跟一个季集标记）无法完整解析，不静默丢弃
+    eps = set()
+    kinds = set()  # "season" 带季号 / "unknown" 无季号，混排待复核
+    spans = []
+
+    def add_range(season, a, b):
+        if b < a or b - a > 60:
+            return False
+        eps.update((season, n) for n in range(a, b + 1))
+        return True
+
+    # 带季号标记段：S01E01 后可跟区间（-S01E02/-E02/-02）或连写集号
+    for m in re.finditer(r"[Ss](\d{1,2})[Ee](\d{1,3})", name):
+        if any(a <= m.start() < b for a, b in spans):
+            continue  # 已被前一段区间消费（如 S01E01-S01E02 的终点）
+        season, first = int(m.group(1)), int(m.group(2))
         rest = name[m.end():]
-        if re.search(r"[Ss]\d{1,2}[Ee]\d{1,3}", rest):
+        tail = re.match(r"\s*[-~～]\s*[Ss](\d{1,2})[Ee](\d{1,3})"
+                        r"(?![0-9A-Za-z])", rest)
+        if tail:
+            if int(tail.group(1)) != season or \
+                    not add_range(season, first, int(tail.group(2))):
+                return "invalid"
+            spans.append((m.start(), m.end() + tail.end()))
+        else:
+            tail = re.match(r"\s*[-~～]\s*[Ee](\d{1,3})(?![0-9A-Za-z])",
+                            rest) or re.match(
+                                r"\s*[-~～]\s*(\d{1,3})(?![0-9A-Za-z])", rest)
+            if tail:
+                if not add_range(season, first, int(tail.group(1))):
+                    return "invalid"
+                spans.append((m.start(), m.end() + tail.end()))
+            else:
+                tail = re.match(r"((?:[Ee]\d{1,3})+)(?![0-9A-Za-z])", rest)
+                eps.add((season, first))
+                if tail:
+                    eps.update((season, int(x)) for x in
+                               re.findall(r"[Ee](\d{1,3})", tail.group(1)))
+                    spans.append((m.start(), m.end() + tail.end()))
+                else:
+                    spans.append((m.start(), m.end()))
+        kinds.add("season")
+    # 无季号标记段：第a-b集/第a集、E/EP 连写与区间（跳过已消费区间）
+    def _free(pos):
+        return not any(a <= pos < b for a, b in spans)
+
+    for m in re.finditer(r"第\s*(\d{1,3})\s*[-~～]\s*(\d{1,3})\s*集", name):
+        if not _free(m.start()):
+            continue
+        if not add_range(None, int(m.group(1)), int(m.group(2))):
             return "invalid"
-        return {(season, n) for n in nums}
-    m = re.search(r"[Ss](\d{1,2})[Ee](\d{1,3})\s*[-~～]\s*[Ee](\d{1,3})"
-                  r"(?![0-9A-Za-z])", name)
-    if not m:
-        # 省略 E 的区间终点：数字后不能跟字母/数字，画质后缀不算终点
-        m = re.search(r"[Ss](\d{1,2})[Ee](\d{1,3})\s*[-~～]\s*(\d{1,3})"
-                      r"(?![0-9A-Za-z])", name)
-    if m:
-        season, a, b = int(m.group(1)), int(m.group(2)), int(m.group(3))
-        if b < a or b - a > 60:
-            return "invalid"
-        return {(season, n) for n in range(a, b + 1)}
-    # 多个季集标记未被上面完整格式消费（如 S01E01.S01E02 分隔混排）：
-    # 同季取全部标记集合，跨季待复核，不退回只取首集
-    markers = [(int(s), int(e)) for s, e in
-               re.findall(r"[Ss](\d{1,2})[Ee](\d{1,3})(?![0-9])", name)]
-    if len(markers) > 1:
-        if len({s for s, _ in markers}) > 1:
-            return "invalid"
-        return set(markers)
-    m = re.search(r"第\s*(\d{1,3})\s*[-~～]\s*(\d{1,3})\s*集", name)
-    if m:
-        a, b = int(m.group(1)), int(m.group(2))
-        if b < a or b - a > 60:
-            return "invalid"
-        return {(None, n) for n in range(a, b + 1)}
-    nums = [int(x) for x in re.findall(r"第\s*(\d{1,3})\s*集", name)]
-    if len(nums) > 1:
-        return {(None, n) for n in nums}
-    m = re.search(r"\b[Ee][Pp]?(\d{1,3})((?:[Ee][Pp]?\d{1,3})+)\b", name)
-    if m:
-        nums = [int(m.group(1))] + [int(x) for x in re.findall(r"[Ee][Pp]?(\d{1,3})", m.group(2))]
-        return {(None, n) for n in nums}
-    m = re.search(r"\b[Ee][Pp]?(\d{1,3})\s*[-~～]\s*[Ee][Pp]?(\d{1,3})\b", name)
-    if m:
-        a, b = int(m.group(1)), int(m.group(2))
-        if b < a or b - a > 60:
-            return "invalid"
-        return {(None, n) for n in range(a, b + 1)}
-    ep = ep_of(name)
-    return {ep} if ep else None
+        spans.append((m.start(), m.end()))
+        kinds.add("unknown")
+    for m in re.finditer(r"第\s*(\d{1,3})\s*集", name):
+        if not _free(m.start()):
+            continue
+        eps.add((None, int(m.group(1))))
+        spans.append((m.start(), m.end()))
+        kinds.add("unknown")
+    for m in re.finditer(r"\b[Ee][Pp]?(\d{1,3})", name):
+        if not _free(m.start()):
+            continue
+        first = int(m.group(1))
+        rest = name[m.end():]
+        tail = re.match(r"\s*[-~～]\s*[Ee][Pp]?(\d{1,3})\b", rest)
+        if tail:
+            if not add_range(None, first, int(tail.group(1))):
+                return "invalid"
+            spans.append((m.start(), m.end() + tail.end()))
+        else:
+            tail = re.match(r"((?:[Ee][Pp]?\d{1,3})+)\b", rest)
+            eps.add((None, first))
+            if tail:
+                eps.update((None, int(x)) for x in
+                           re.findall(r"[Ee][Pp]?(\d{1,3})", tail.group(1)))
+                spans.append((m.start(), m.end() + tail.end()))
+            else:
+                spans.append((m.start(), m.end()))
+        kinds.add("unknown")
+    if not eps:
+        return None
+    if len(kinds) > 1:
+        return "invalid"  # 带季号与无季号混排，无法完整归属
+    if len({s for s, _ in eps if s is not None}) > 1:
+        return "invalid"  # 跨季多标记无法完整归属，待复核
+    # 通用残留检查：挖掉已消费标记段后，剩余文本不得再含任何季集标记
+    residual = []
+    pos = 0
+    for a, b in sorted(spans):
+        residual.append(name[pos:a])
+        pos = max(pos, b)
+    residual.append(name[pos:])
+    residual = " ".join(residual)
+    if re.search(r"[Ss]\d{1,2}[Ee]\d{1,3}|第\s*\d{1,3}\s*集|"
+                 r"\b[Ee][Pp]?\d{1,3}\b", residual):
+        return "invalid"
+    return eps
 
 def _parse_main_file(name, rel_path, kind="main"):
     """主文件完整解析（第三轮复查）：保留相对路径、规范化片名、
@@ -419,16 +458,30 @@ def _attribution(videos, top_name):
     main = [v for v in videos if _video_kind(v) == "main"]
     specials = [v for v in videos if _video_kind(v) == "special"]
     extras = [v for v in videos if _video_kind(v) == "extra"]
+    # 第五轮复查 D：解析失败（跨季区间/标记残留等）传到目录级判定，
+    # 整目录拦截零移动零触发，完整性检查开/关都走本归属护栏；
+    # 不再跳过异常文件只看其余集齐部分。
+    for v in videos:
+        if eps_set_of(v.get("name") or "") == "invalid":
+            return ("目录内视频「%s」季集标记异常（跨季区间或标记残留"
+                    "无法完整解析），整目录留监控待复核，不移动不触发"
+                    % (v.get("name") or "?"),
+                    main, specials, extras, video_tags)
     if not main:
         what = "特别篇" if specials and not extras else "预告/花絮/特别篇"
         return ("只有%s、没有主视频，不放行留监控待复核" % what,
                 main, specials, extras, video_tags)
     for v in main + specials:
-        ep = ep_of(v.get("name") or "")
         dir_season = season_of_path(v.get("path") or "")
-        if ep and ep[0] is not None and dir_season is not None and ep[0] != dir_season:
+        if dir_season is None:
+            continue
+        file_eps = eps_set_of(v.get("name") or "")
+        file_seasons = {s for s, _ in file_eps or ()
+                        if s is not None} if file_eps != "invalid" else set()
+        bad = sorted(s for s in file_seasons if s != dir_season)
+        if bad:
             return ("视频「%s」文件名季号S%02d与所在季目录S%02d冲突，无法归属留监控待复核"
-                    % (v.get("name"), ep[0], dir_season),
+                    % (v.get("name"), bad[0], dir_season),
                     main, specials, extras, video_tags)
     ep_main = [v for v in main if ep_of(v.get("name") or "")]
     noep_main = [v for v in main if not ep_of(v.get("name") or "")]
@@ -830,11 +883,81 @@ def _within_library(d, roots):
             return True
     return False
 
+def _file_identity(path, rel):
+    """文件身份+内容依据：相对路径、大小、修改时间、inode 与内容哈希。
+    同名替换（inode/内容变）、改内容、新增字幕都会让清单核对失败。"""
+    st = os.lstat(path)
+    item = {"rel": rel, "size": st.st_size, "mtime_ns": st.st_mtime_ns,
+            "ino": st.st_ino, "dev": st.st_dev, "sha256": "",
+            "link": os.readlink(path) if os.path.islink(path) else ""}
+    if not item["link"]:
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                h.update(chunk)
+        item["sha256"] = h.hexdigest()
+    return item
+
+def _snapshot_dir(d, only_ext=None):
+    """目录清单快照：全部文件（或指定扩展名）的相对路径+身份/内容依据
+    与子目录相对路径。读取异常抛错，调用方保留目录重试。"""
+    d = Path(d)
+    files, dirs = [], []
+    def _onerror(e):
+        raise e
+    for dp, dn, fn in os.walk(d, onerror=_onerror):
+        for sub in dn:
+            dirs.append(os.path.relpath(Path(dp) / sub, d))
+        for fn_ in fn:
+            f = Path(dp) / fn_
+            if only_ext and f.suffix.lower().lstrip(".") != only_ext:
+                continue
+            files.append(_file_identity(f, os.path.relpath(f, d)))
+    files.sort(key=lambda x: x["rel"])
+    return {"dir": str(d), "files": files, "dirs": sorted(dirs)}
+
+def _manifest_diff(old, new):
+    """清单核对：返回变化说明（新增/消失/替换）或空串（完全一致）。"""
+    old_map = {f["rel"]: f for f in (old or {}).get("files") or []}
+    new_map = {f["rel"]: f for f in (new or {}).get("files") or []}
+    added = sorted(set(new_map) - set(old_map))
+    gone = sorted(set(old_map) - set(new_map))
+    changed = sorted(r for r in set(old_map) & set(new_map)
+                     if old_map[r] != new_map[r])
+    parts = []
+    if added:
+        parts.append("清单外新增%s" % "、".join(added[:5]))
+    if gone:
+        parts.append("清单文件消失%s" % "、".join(gone[:5]))
+    if changed:
+        parts.append("清单文件被替换/改动%s" % "、".join(changed[:5]))
+    old_dirs = set((old or {}).get("dirs") or [])
+    new_dirs = set((new or {}).get("dirs") or [])
+    if old_dirs != new_dirs:
+        parts.append("子目录变化（新增%s/消失%s）" % (
+            "、".join(sorted(new_dirs - old_dirs)[:3]) or "无",
+            "、".join(sorted(old_dirs - new_dirs)[:3]) or "无"))
+    return "；".join(parts)
+
+def _verify_manifest(manifest, only_ext=None):
+    """删除前核对整个确认清单：目录现状与清单完全一致才返回空串。"""
+    try:
+        current = _snapshot_dir(manifest["dir"], only_ext=only_ext)
+    except Exception as e:
+        return "清单目录读取失败（%s）" % e
+    return _manifest_diff(manifest, current)
+
 def clean_local(roots, name, dry, index=None, changed=None,
-                protected_names=None, protected_tags=None):
+                protected_names=None, protected_tags=None,
+                manifest=None, share_manifest=None):
     """删已放行/已清理项目对应的本地普通strm+字幕+附属。返回说明或None(无本地目录)。
     白名单制：至少一个已确认属于该片目的普通115 STRM；真实视频/未知/不可读/
-    分享STRM/链接/多目录歧义/库外路径/库根一律整目录跳过。演练与正式同一判定。"""
+    分享STRM/链接/多目录歧义/库外路径/库根一律整目录跳过。演练与正式同一判定。
+    第五轮复查 A 清单制：确认阶段返回的 manifest（相对路径+身份/内容依据）
+    是唯一删除范围，删除前核对整个清单与分享产物清单，清单外新增、同名
+    替换、新增字幕或分享产物变化一律保留整目录下轮重试，禁止重扫扩大
+    删除范围。无确认清单的内部清理（无视频/已清115重试）先冻结清单、
+    删除前复核，只删清单内文件。"""
     if not roots:
         return "无本地普通strm库映射，跳过不删"
     m = TMDB_ID_RE.search(name or "")
@@ -852,6 +975,13 @@ def clean_local(roots, name, dry, index=None, changed=None,
         return "本地目录是链接，整目录跳过不删：%s"%d
     if not _within_library(d, roots):
         return "本地目录不在普通库内或就是库根，跳过不删：%s"%d
+    if manifest is not None:
+        try:
+            same_dir = Path(manifest.get("dir") or "").resolve() == d.resolve()
+        except Exception:
+            same_dir = False
+        if not same_dir:
+            return "确认清单目录与本地目录不一致，整目录保留不清理，下轮重试：%s"%d
     files=[]; subdirs=[]
     for dp,dn,fn in os.walk(d):
         for sub in dn:
@@ -892,6 +1022,22 @@ def clean_local(roots, name, dry, index=None, changed=None,
             return "本地目录含真实视频/未知文件（%s），整目录跳过不删"%f.name
     if ordinary==0:
         return "本地目录无已确认的普通115 STRM，整目录跳过不删：%s"%d
+    # 清单核对（删除范围只认确认清单，不认重扫结果）
+    if manifest is None:
+        try:
+            manifest = _snapshot_dir(d)
+        except Exception as e:
+            return "本地目录清单冻结失败（%s），整目录保留不清理，下轮重试：%s"%(e,d)
+    diff = _verify_manifest(manifest)
+    if diff:
+        return ("确认后本地目录有变化（%s），整目录保留不清理，"
+                "下轮重新确认重试：%s" % (diff, d))
+    if share_manifest:
+        for sm in share_manifest:
+            sdiff = _verify_manifest(sm, only_ext="strm")
+            if sdiff:
+                return ("确认后分享产物有变化（%s），本地整目录保留"
+                        "不清理，下轮重新确认重试：%s" % (sdiff, d))
     counts={}
     for f in files:
         k="mediainfo.json" if _is_mediainfo(f.name) else (f.suffix.lower().lstrip(".") or "无扩展")
@@ -899,10 +1045,18 @@ def clean_local(roots, name, dry, index=None, changed=None,
     desc="、".join("%s %d个"%(k,v) for k,v in sorted(counts.items()))
     if dry:
         return "[演练] 将删本地普通strm目录 %s（%s）"%(d,desc)
-    for f in files: f.unlink()
-    for dp,dn,fn in os.walk(d,topdown=False):
-        try: os.rmdir(dp)
+    # 只删清单内文件、只收清单内子目录；期间新写入的文件不碰，
+    # 目录未空则保留复核且不写 cleaned_local（说明不以「已删」开头）。
+    for item in manifest["files"]:
+        target = d / item["rel"]
+        if d.resolve() not in target.resolve().parents:
+            return "清单路径越界（%s），整目录保留不清理：%s"%(item["rel"],d)
+        target.unlink()
+    for rel in sorted(manifest["dirs"], key=lambda r: -r.count(os.sep)):
+        try: os.rmdir(d / rel)
         except OSError: pass
+    try: os.rmdir(d)
+    except OSError: pass
     if d.exists():
         return "本地普通strm文件已清理但目录未空，保留复核：%s"%d
     if changed is not None: changed.append((str(d),"Deleted"))
@@ -1286,6 +1440,7 @@ def _share_entry_new(tag, name):
     return {"eps": set(), "eps_unknown_season": set(), "strm": 0,
             "movie_strm": 0, "extra_strm": 0, "invalid": 0, "unreadable": 0,
             "conflict": 0, "unrecognized": 0, "files": [],
+            "manifests": {},
             "tag": tag or "", "name": name or ""}
 
 def share_library_state():
@@ -1338,6 +1493,17 @@ def share_library_state():
             m = TMDB_ID_RE.search(item_name)
             tag = m.group(1) if m else ""
             entry = entry_for(tag, item_name)
+            # A：扫描时冻结分享产物清单（相对路径+身份/内容依据），
+            # 确认后分享产物新增/替换在删除前核对时拦截保留。
+            item_dir = Path(root).joinpath(*parts[:idx + 1])
+            if str(item_dir) not in entry["manifests"]:
+                try:
+                    entry["manifests"][str(item_dir)] = _snapshot_dir(
+                        item_dir, only_ext="strm")
+                except Exception as e:
+                    entry["manifests"][str(item_dir)] = {
+                        "dir": str(item_dir), "files": [], "dirs": [],
+                        "error": str(e)}
             for f in strms:
                 kind = _video_kind({"name": f, "path": os.path.join(rel, f)})
                 # 实际分享 STRM 才算产物；单个主文件读不到只记该片目不可读，
@@ -1412,11 +1578,21 @@ def local_strm_info(roots, name, index=None):
         out["invalid"] = "本地普通strm匹配到%d个目录不确定，跳过不删" % len(hits)
         return out
     d = hits[0]
-    for dp, dn, fn in os.walk(d):
-        for f in fn:
-            if not f.lower().endswith(".strm"):
-                continue
-            p = Path(dp) / f
+    # A：先冻结本地全文件清单（strm+字幕+附属，相对路径+身份/内容
+    # 依据），只解析清单内 strm；确认成功后删除只认这份清单。
+    try:
+        out["manifest"] = _snapshot_dir(d)
+    except Exception as e:
+        out["invalid"] = "本地目录清单冻结失败（%s），整目录跳过不删：%s" % (e, d)
+        return out
+    out["dir"] = str(d)
+    for item in out["manifest"]["files"]:
+        rel = item["rel"]
+        f = os.path.basename(rel)
+        if not f.lower().endswith(".strm"):
+            continue
+        if True:
+            p = d / rel
             if p.is_symlink():
                 out["invalid"] = "本地目录含链接strm，整目录跳过不删：%s" % p
                 return out
@@ -1428,7 +1604,6 @@ def local_strm_info(roots, name, index=None):
             if "play115share" in txt or "play115" not in txt:
                 out["invalid"] = "本地strm无法确认是普通play115，整目录跳过不删：%s" % p
                 return out
-            rel = os.path.relpath(p, d)
             kind = _video_kind({"name": f, "path": rel})
             # 与分享侧共用同一解析（A 纯数字集号/C 季号冲突/季内无法识别）：
             # 冲突或季内认不出集号的主文件整目录停清理，不退回电影计数。
@@ -1450,6 +1625,11 @@ def local_strm_info(roots, name, index=None):
                 out["movie_strm"] += 1
     if out["strm"] == 0:
         out["invalid"] = "本地目录无已确认的普通115 STRM，整目录跳过不删：%s" % d
+        return out
+    diff = _verify_manifest(out["manifest"])
+    if diff:
+        out["invalid"] = ("本地目录确认期间有变化（%s），整目录保留"
+                          "不清理，下轮重试：%s" % (diff, d))
     return out
 
 def _fmt_eps(eps):
@@ -1495,6 +1675,51 @@ def _per_file_uncovered(local, entry):
                     "整目录保留不清理"
                     % (_fmt_eps({ep}), len(titles),
                        "、".join(sorted(titles)), generic))
+    # B（第五轮复查）：无季号集先归季再统一分配。同一集号多部不同
+    # 作品时，每部须有独立分享产物（同名或一份通用），一份通用产物
+    # （Season 1/01 或无季号 E01）不能替两部无季号作品同时抵数；
+    # 单作品通用名、同一作品合集多集的正向路径不受影响。
+    _unknown_titles = {}
+    for lf in local_files:
+        if lf["cat"] != "ep_unknown":
+            continue
+        for num in lf["unknown"]:
+            seasons = {s for sf in share_files if sf["cat"] == "ep"
+                       and _prefix_compat(lf["prefix"], sf["prefix"])
+                       for s, e in sf["eps"] if e == num}
+            share_unknown = any(
+                sf["cat"] == "ep_unknown" and num in sf["unknown"]
+                and _prefix_compat(lf["prefix"], sf["prefix"])
+                for sf in share_files)
+            if len(seasons) == 1:
+                key = (next(iter(seasons)), num)
+            elif share_unknown and not seasons:
+                key = (None, num)
+            else:
+                continue  # 归季不唯一，逐文件检查会给出保留原因
+            _unknown_titles.setdefault(key, set()).add(lf["prefix"])
+    for (season, num), titles in sorted(
+            _unknown_titles.items(), key=lambda kv: (kv[0][0] is None,
+                                                     kv[0][0] or 0, kv[0][1])):
+        named_titles = {t for t in titles if t}
+        if len(named_titles) < 2:
+            continue
+        # 通用/同名产物池：归季后的季集产物与无季号产物都可分配
+        generic = sum(1 for sf in share_files if not sf["prefix"] and (
+            (season is not None and sf["cat"] == "ep"
+             and (season, num) in sf["eps"])
+            or (sf["cat"] == "ep_unknown" and num in sf["unknown"])))
+        named = {sf["prefix"] for sf in share_files if sf["prefix"] and (
+            (season is not None and sf["cat"] == "ep"
+             and (season, num) in sf["eps"])
+            or (sf["cat"] == "ep_unknown" and num in sf["unknown"]))}
+        need_generic = len([t for t in named_titles if t not in named])
+        if need_generic > generic:
+            return ("本地无季号集号E%02d有%d部不同作品（%s），分享侧"
+                    "通用产物只有%d份，同一通用产物不能替多部作品抵数，"
+                    "整目录保留不清理"
+                    % (num, len(named_titles),
+                       "、".join(sorted(named_titles)), generic))
     share_movie_used = set()
     # 片名明确的电影先分配，通用名后分配防抢占
     ordered = sorted(local_files,
@@ -1605,6 +1830,13 @@ def share_confirm_detail(name, info, state, local=None):
                               "，另有%d个不可读" % entry["unreadable"]
                               if entry.get("unreadable") else ""))
     uncovered = _per_file_uncovered(local, entry)
+    def _ok(desc):
+        # A：确认清单随 local 返回，删除阶段只用清单并复核分享产物
+        if local is not None:
+            local["confirmed_manifest"] = local.get("manifest")
+            local["confirmed_share_manifest"] = list(
+                (entry.get("manifests") or {}).values())
+        return True, desc
     if uncovered:
         return False, uncovered
     if local_movie > entry["movie_strm"]:
@@ -1612,10 +1844,10 @@ def share_confirm_detail(name, info, state, local=None):
                        "无法确认归属覆盖，整目录保留不清理"
                        % (local_movie, entry["movie_strm"]))
     if target_eps:
-        return True, "分享STRM已覆盖本次目标集号（%s）" % _fmt_eps(target_eps)
+        return _ok("分享STRM已覆盖本次目标集号（%s）" % _fmt_eps(target_eps))
     if unknown_eps:
-        return True, "分享STRM已覆盖本地无季号集号（%s）" % (
-            "、".join("E%02d" % n for n in sorted(unknown_eps)))
+        return _ok("分享STRM已覆盖本地无季号集号（%s）" % (
+            "、".join("E%02d" % n for n in sorted(unknown_eps))))
     if media_type == "剧集":
         if not entry["eps"]:
             return False, "账本记为剧集但分享侧无集号STRM，类型不符产物未确认"
@@ -1623,14 +1855,14 @@ def share_confirm_detail(name, info, state, local=None):
         if entry["strm"] < local_count:
             return False, ("分享STRM个数%d少于本地普通STRM个数%d，"
                            "覆盖不足不清理" % (entry["strm"], local_count))
-        return True, "分享侧已有剧集STRM（%s）" % _fmt_eps(entry["eps"])
+        return _ok("分享侧已有剧集STRM（%s）" % _fmt_eps(entry["eps"]))
     # 电影，或旧账本无类型/季集信息且本地也无集号：须有无集号分享STRM，
     # 分享侧只有旧季集号STRM不算电影/本次产物。
     if entry["movie_strm"] == 0:
         return False, ("分享侧只有集号STRM（%s）、无电影STRM，"
                        "与本次无集号目标类型不符，产物未确认"
                        % (_fmt_eps(entry["eps"]) or "无"))
-    return True, "分享侧已有实际分享STRM（无集号%d个）" % entry["movie_strm"]
+    return _ok("分享侧已有实际分享STRM（无集号%d个）" % entry["movie_strm"])
 
 def complete_skip_reason(name, info, state, led, fid):
     """已完结/库里已集齐判定：候选季集已被分享库现有实际分享 strm
@@ -2047,8 +2279,16 @@ def _run_check(params, context, ctx):
             if info.get("stage") in (None,"moved","submitted"):
                 info["stage"]="confirmed"; info["confirmed_at"]=now_str()
             try:
-                desc = clean_local(roots, info.get("name",""), dry, local_index(), changed,
-                                   protected_names, protected_tags)
+                if local is not None and not local.get("confirmed_manifest"):
+                    desc = ("确认清单缺失，本地整目录保留不清理，"
+                            "下轮重新确认重试")
+                else:
+                    desc = clean_local(
+                        roots, info.get("name",""), dry, local_index(),
+                        changed, protected_names, protected_tags,
+                        manifest=(local or {}).get("confirmed_manifest"),
+                        share_manifest=(local or {}).get(
+                            "confirmed_share_manifest"))
             except Exception as e:
                 desc = "本地清理失败：%s，下一轮重试"%e
             if desc is None:
@@ -2500,12 +2740,24 @@ def _page_settings_path(context):
     return Path((context or {}).get("data_dir") or ".").parent / "settings.json"
 
 
-def _page_load_doc(context):
+def _page_load_doc(context, strict=False):
+    """读 settings.json：utf-8-sig 兼容 BOM；损坏时 strict 抛错禁止
+    写回覆盖原文件，非 strict 返回空供只读展示。"""
     try:
-        doc = json.loads(_page_settings_path(context).read_text(encoding="utf-8"))
-    except Exception:
-        doc = {}
-    return doc if isinstance(doc, dict) else {}
+        doc = json.loads(_page_settings_path(context)
+                         .read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    except Exception as e:
+        if strict:
+            raise ValueError("设置文件读取失败或已损坏（%s），已保留"
+                             "原文件不覆盖。" % e)
+        return {}
+    if not isinstance(doc, dict):
+        if strict:
+            raise ValueError("设置文件格式损坏，已保留原文件不覆盖。")
+        return {}
+    return doc
 
 
 def _page_params(context):
@@ -2545,7 +2797,7 @@ def _page_get(context):
 
 def _page_save(payload, context):
     payload = payload or {}
-    doc = _page_load_doc(context)
+    doc = _page_load_doc(context, strict=True)
     new = dict(doc.get("params") or {})
     for k, v in ((context or {}).get("params") or {}).items():
         new.setdefault(k, v)

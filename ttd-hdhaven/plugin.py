@@ -121,7 +121,7 @@ def _data_dir(context):
 
 def _load_json(path, default):
     try:
-        return json.loads(Path(path).read_text(encoding="utf-8"))
+        return json.loads(Path(path).read_text(encoding="utf-8-sig"))
     except Exception:
         return default
 
@@ -1908,7 +1908,7 @@ def _reset_saved_action(context):
     返回是否已确认纠正（写后读回核对）；失败返回 False，调用方
     必须如实提示，不能假装已纠正。"""
     try:
-        doc = _page_load_doc(context)
+        doc = _page_load_doc(context, strict=True)
         params = dict(doc.get("params") or {})
         if params.get("action") == "scheduled":
             return True
@@ -1919,7 +1919,8 @@ def _reset_saved_action(context):
         tmp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
         os.chmod(tmp, 0o600)
         os.replace(tmp, path)
-        saved = (_page_load_doc(context).get("params") or {}).get("action")
+        saved = (_page_load_doc(context, strict=True)
+                 .get("params") or {}).get("action")
         return saved == "scheduled"
     except Exception:
         return False
@@ -1985,7 +1986,7 @@ def _page_status(params, context):
     lines.append("定时自检 ①运行动作：" + ("定时签到 ✓" if act_ok
                  else "✗ 当前为「%s」，未能自动纠正，请手动改回定时签到保存"
                       % params.get("action")))
-    lines.append("定时自检 ②自动签到：" + ("开 ✓" if params.get("auto_checkin", True) else "关 ✗ 去「我的插件→栖影」设置打开保存"))
+    lines.append("定时自检 ②自动签到：" + ("开 ✓" if params.get("auto_checkin", True) else "关 ✗ 侧栏无开关，去「实用工具→我的插件→栖影」设置打开保存（基础配置只有登录）"))
     hb = _load_json(_data_dir(context) / "heartbeat.json", {})
     at = hb.get("at") if isinstance(hb, dict) else None
     if at and time.time() - at < 660:
@@ -2040,12 +2041,37 @@ def _page_settings_path(context):
     return Path((context or {}).get("data_dir") or ".").parent / "settings.json"
 
 
-def _page_load_doc(context):
+def _page_load_doc(context, strict=False):
+    """读 settings.json：utf-8-sig 兼容带/不带 BOM（第五轮复查 E）。
+    文件不存在返回空；读取/格式错误 strict 时抛错禁止写回覆盖原文件，
+    非 strict 返回空供只读状态页展示（原文件不动）。"""
+    path = _page_settings_path(context)
     try:
-        doc = json.loads(_page_settings_path(context).read_text(encoding="utf-8"))
-    except Exception:
-        doc = {}
-    return doc if isinstance(doc, dict) else {}
+        doc = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    except Exception as e:
+        if strict:
+            raise ValueError(
+                "设置文件读取失败或已损坏（%s），已保留原文件不覆盖；"
+                "请修复或删除 settings.json 后再保存。" % e)
+        return {}
+    if not isinstance(doc, dict):
+        if strict:
+            raise ValueError(
+                "设置文件格式损坏（不是对象），已保留原文件不覆盖；"
+                "请修复或删除 settings.json 后再保存。")
+        return {}
+    return doc
+
+
+def _page_settings_error(context):
+    """只读探测设置文件是否损坏，返回提示或空串（不写回）。"""
+    try:
+        _page_load_doc(context, strict=True)
+        return ""
+    except Exception as e:
+        return str(e)
 
 
 def _page_params(context):
@@ -2077,16 +2103,20 @@ def _page_status_lines(params, context):
 
 
 def _page_get(context):
-    _reset_saved_action(context)
+    # 第五轮复查 E：状态查询只读，不纠正动作、不写回 settings.json
     params = _page_params(context)
     values, saved = _page_public(params)
-    return {"values": values, "secret_saved": saved,
-            "status": _page_status_lines(params, context)}
+    status = _page_status_lines(params, context)
+    err = _page_settings_error(context)
+    if err:
+        status = ["设置文件读取失败/损坏：原文件已保留未覆盖，请修复后"
+                  "再保存。"] + status
+    return {"values": values, "secret_saved": saved, "status": status}
 
 
 def _page_save(payload, context):
     payload = payload or {}
-    doc = _page_load_doc(context)
+    doc = _page_load_doc(context, strict=True)  # 损坏时拒绝覆盖原文件
     new = dict(doc.get("params") or {})
     for k, v in ((context or {}).get("params") or {}).items():
         new.setdefault(k, v)
