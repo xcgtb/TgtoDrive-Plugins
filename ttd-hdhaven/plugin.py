@@ -21,9 +21,6 @@ APP_KEY = "__HDHAVEN_APP_KEY__"
 API = "https://hdhaven.com/api/openapi/v1"
 TOKEN_URL = "https://hdhaven.com/api/openapi/oauth/token"
 AUTHORIZE_URL = "https://hdhaven.com/oauth/authorize"
-# 手动兜底专用：授权后跳到此地址，用户复制地址栏完整链接粘贴回来。
-# 基础配置 OAuth 主路不用它，回调地址由本体写入 context。
-MANUAL_REDIRECT_URI = "https://example.com/hdhaven-callback"
 SCOPES = "account:read checkin:write resources:read resources:unlock"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0 Safari/537.36")
@@ -473,7 +470,7 @@ def _authorize_link(context, redirect_uri=None, state=None):
     state = state or secrets.token_hex(8)
     if not redirect_uri:
         raise RuntimeError(
-            "无 OAuth 回调地址：改用设置页手动授权，或升级本体。")
+            "无 OAuth 回调地址：请升级本体后在基础配置登录授权。")
     _save_json(_data_dir(context) / "oauth_pending.json",
                {"code_verifier": verifier, "state": state,
                 "redirect_uri": redirect_uri, "at": int(time.time())})
@@ -521,15 +518,6 @@ def _exchange_code(code, context, redirect_uri=None):
     return payload
 
 
-
-def _exchange_manual(params, context):
-    raw = ((params or {}).get("auth_code") or "").strip()
-    m = re.search(r"hdc_[a-f0-9]{64}", raw)
-    if not m:
-        raise RuntimeError(
-            "没找到授权码：粘贴跳转后的完整链接，先保存再点「② 完成授权」。")
-    return _exchange_code(m.group(0), context,
-                          redirect_uri=MANUAL_REDIRECT_URI)
 
 
 def _status_payload(me, context=None, token=None):
@@ -643,7 +631,7 @@ def build_oauth_url(context):
     context = context or {}
     if not context.get("redirect_uri"):
         raise RuntimeError(
-            "无 OAuth 回调地址：内网 http 改用设置页手动授权。")
+            "无 OAuth 回调地址：请升级本体后在基础配置登录授权。")
     return _authorize_link(context,
                            redirect_uri=context.get("redirect_uri"),
                            state=context.get("state"))
@@ -1955,24 +1943,7 @@ def run(params, context):
 
 
 def _run_inner(params, context, action):
-    if action == "authorize":
-        link = _authorize_link(context, redirect_uri=MANUAL_REDIRECT_URI)
-        msg = ("点下面链接登录授权（四项全勾，10 分钟有效）→ 跳 example.com 后"
-               "复制完整链接粘到「授权码」框 → 点「② 完成授权」。"
-               "没找到授权码先保存再点②。https 用户用基础配置登录。")
-        return {"message": msg, "ui": [
-            {"type": "alert", "text": msg, "style": {"tone": "warning"}},
-            {"type": "link", "href": link, "label": "打开栖影授权页",
-             "style": {"tone": "primary", "size": "large"}},
-            {"type": "text", "text": "授权链接（点不开时复制到浏览器打开）：\n" + link}]}
-    elif action == "exchange":
-        _exchange_manual(params, context)
-        me = _api("GET", "/me", _require_token(params, context), timeout=15)
-        msg = ("授权成功：%s，积分 %s，今日%s签到。"
-               "记得把「运行动作」改回「定时签到」并保存。" % (
-                   me.get("nickname"), me.get("points"),
-                   "已" if me.get("checkin_today") else "未"))
-    elif action == "checkin":
+    if action == "checkin":
         msg = _checkin(params, context, scheduled=False)
     elif action == "scheduled":
         _heartbeat(context)
@@ -2028,24 +1999,6 @@ def _page_status(params, context):
 
 def _page_extra_inner(action, payload, context):
     params = _page_params(context)
-    if action == "authorize":
-        link = _authorize_link(context, redirect_uri=MANUAL_REDIRECT_URI)
-        return {"message": "点链接登录授权（四项全勾，10 分钟有效），跳 example.com 后"
-                           "复制完整链接粘到「授权码」框，再点「② 完成授权」。",
-                "link": link}
-    if action == "exchange":
-        code = str(payload.get("auth_code") or "").strip()
-        if code:
-            params = {**params, "auth_code": code}
-        _exchange_manual(params, context)
-        _page_save({**{k: params.get(k) for k, _t, _d, _e in _PAGE_FIELDS
-                       if _t != "secret"},
-                    "action": "scheduled", "clear_auth_code": True}, context)
-        me = _api("GET", "/me", _require_token(params, context), timeout=15)
-        return {"message": "授权成功：%s，积分 %s，今日%s签到。运行动作已改回定时签到。"
-                % (me.get("nickname"), me.get("points"),
-                   "已" if me.get("checkin_today") else "未"),
-                "status": _page_status_lines(_page_params(context), context)}
     if action == "test":
         me = _api("GET", "/me", _require_token(params, context), timeout=12)
         _remember_quota_limit(context, me.get("api_daily_limit"),
@@ -2080,7 +2033,7 @@ def _page_extra(action, payload, context):
 
 
 # ---------- 侧边栏设置页（与插件表单同一份 settings.json） ----------
-_PAGE_FIELDS = [('action', 'select', 'scheduled', ['authorize', 'exchange', 'test', 'checkin', 'scheduled', 'notify_test']), ('auth_code', 'secret', '', None), ('enable_115', 'boolean', True, None), ('enable_guangya', 'boolean', True, None), ('enable_ed2k', 'boolean', True, None), ('enable_magnet', 'boolean', True, None), ('ed2k_target', 'select', '115', ['115', 'guangya']), ('auto_checkin', 'boolean', True, None), ('checkin_mode', 'select', 'normal', ['normal', 'gamble']), ('checkin_time', 'text', '00:05', None), ('notify_checkin', 'boolean', True, None), ('ttd_token', 'secret', '', None)]
+_PAGE_FIELDS = [('action', 'select', 'scheduled', ['test', 'checkin', 'scheduled', 'notify_test']), ('enable_115', 'boolean', True, None), ('enable_guangya', 'boolean', True, None), ('enable_ed2k', 'boolean', True, None), ('enable_magnet', 'boolean', True, None), ('ed2k_target', 'select', '115', ['115', 'guangya']), ('auto_checkin', 'boolean', True, None), ('checkin_mode', 'select', 'normal', ['normal', 'gamble']), ('checkin_time', 'text', '00:05', None), ('notify_checkin', 'boolean', True, None), ('ttd_token', 'secret', '', None)]
 
 
 def _page_settings_path(context):

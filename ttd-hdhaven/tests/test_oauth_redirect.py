@@ -1,0 +1,40 @@
+import importlib.util
+import pathlib
+import tempfile
+import unittest
+import urllib.parse
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("hdhaven_plugin", ROOT / "plugin.py")
+plugin = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(plugin)
+
+
+class OAuthRedirectTest(unittest.TestCase):
+    def test_lan_http_callback_url_generated(self):
+        with tempfile.TemporaryDirectory() as d:
+            ctx = {"data_dir": d,
+                   "redirect_uri": "http://192.168.3.55:8892/api/media/plugins/ttd-hdhaven/hdhaven/oauth/callback",
+                   "state": "s1"}
+            url = plugin.build_oauth_url(ctx)
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+            self.assertEqual(qs["redirect_uri"][0], ctx["redirect_uri"])
+            self.assertNotIn("example.com", url)
+
+    def test_no_manual_fallback(self):
+        self.assertFalse(hasattr(plugin, "MANUAL_REDIRECT_URI"))
+        self.assertFalse(hasattr(plugin, "_exchange_manual"))
+        src = (ROOT / "plugin.py").read_text(encoding="utf-8")
+        self.assertNotIn("example.com", src)
+        self.assertNotIn("手动授权", src)
+        self.assertNotIn("auth_code", src)
+
+    def test_missing_redirect_uri_error_no_manual(self):
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(RuntimeError) as cm:
+                plugin.build_oauth_url({"data_dir": d})
+            self.assertNotIn("手动", str(cm.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

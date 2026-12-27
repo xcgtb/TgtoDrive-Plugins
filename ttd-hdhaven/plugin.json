@@ -11,14 +11,6 @@
       "name": "action",
       "options": [
         {
-          "label": "手动授权① 生成授权链接（内网兜底）",
-          "value": "authorize"
-        },
-        {
-          "label": "手动授权② 用授权码完成授权",
-          "value": "exchange"
-        },
-        {
           "label": "测试连接",
           "value": "test"
         },
@@ -36,12 +28,6 @@
         }
       ],
       "type": "select"
-    },
-    {
-      "help": "内网兜底：生成链接授权后粘完整跳转链接，再点完成授权。",
-      "label": "授权码（手动兜底：粘贴授权跳转后的完整链接）",
-      "name": "auth_code",
-      "type": "text"
     },
     {
       "default": true,
@@ -167,43 +153,11 @@
         "style": {
           "tone": "warning"
         },
-        "text": "基础配置登录授权，内网用手动兜底。",
+        "text": "基础配置登录授权，内网/域名都自动跳回。",
         "type": "alert"
       },
       {
         "type": "divider"
-      },
-      {
-        "text": "手动授权：生成链接→授权→粘完整链接→完成授权。",
-        "type": "text"
-      },
-      {
-        "action": "run",
-        "label": "① 生成授权链接（手动兜底）",
-        "params": {
-          "action": "authorize"
-        },
-        "style": {
-          "size": "large",
-          "tone": "primary"
-        },
-        "type": "button"
-      },
-      {
-        "name": "auth_code",
-        "type": "field"
-      },
-      {
-        "action": "run",
-        "label": "② 完成授权（手动兜底）",
-        "params": {
-          "action": "exchange"
-        },
-        "style": {
-          "size": "large",
-          "tone": "primary"
-        },
-        "type": "button"
       },
       {
         "style": {
@@ -296,7 +250,7 @@
     ],
     "layout": "stack"
   },
-  "version": "0.7.12",
+  "version": "0.7.13",
   "sidebar": {
     "label": "栖影资源",
     "icon": "🔍",
@@ -308,8 +262,6 @@
     "actions": [
       "get_settings",
       "save_settings",
-      "authorize",
-      "exchange",
       "test",
       "checkin",
       "notify_test"
