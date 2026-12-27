@@ -1,0 +1,19 @@
+name: Validate plugins
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    # 全部插件 + APTV + 手动上传的正式包都只校验不打包；
+    # 自动打包见 publish-plugins.yml（仅脚本清单内插件触发）
+    paths: ["ttd-hdhaven/**", "ttd-chase-desk/**", "ttd-juying/**", "ttd-wheel/**", "ttd-share-gate/**", "strm-incremental-sync/**", "tgto-aptv/**", "releases/**", "README.md", "scripts/validate_plugins.py", "scripts/publish_plugins.py", ".github/workflows/validate-plugins.yml", ".github/workflows/publish-plugins.yml"]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: python3 scripts/validate_plugins.py

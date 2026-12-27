@@ -3,7 +3,8 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["ttd-chase-desk/**","ttd-wheel/**","ttd-share-gate/**","strm-incremental-sync/**","scripts/publish_plugins.py",".github/workflows/publish-plugins.yml"]
+    # 只自动打包脚本清单内的插件；栖影/追更完整包手动上传，只走 validate-plugins 校验，不触发打包
+    paths: ["ttd-juying/**","ttd-wheel/**","ttd-share-gate/**","strm-incremental-sync/**","scripts/publish_plugins.py","scripts/validate_plugins.py",".github/workflows/publish-plugins.yml"]
 permissions:
   contents: write
 jobs:
@@ -11,6 +12,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
       - run: python3 scripts/publish_plugins.py
         env:
           GH_TOKEN: ${{ github.token }}
