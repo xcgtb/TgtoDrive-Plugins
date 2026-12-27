@@ -250,7 +250,7 @@
     ],
     "layout": "stack"
   },
-  "version": "0.7.13",
+  "version": "0.7.14",
   "sidebar": {
     "label": "栖影资源",
     "icon": "🔍",
@@ -260,11 +260,7 @@
     "page_html": "page.html",
     "page_css": "page.css",
     "actions": [
-      "get_settings",
-      "save_settings",
-      "test",
-      "checkin",
-      "notify_test"
+      "get_settings"
     ]
   }
 }

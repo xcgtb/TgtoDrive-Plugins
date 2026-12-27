@@ -1,3 +1,4 @@
+import json
 import importlib.util
 import pathlib
 import tempfile
@@ -38,3 +39,25 @@ class OAuthRedirectTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSidebarNoDuplicateSettings(unittest.TestCase):
+    def test_checkin_in_basic_and_sidebar_no_form(self):
+        manifest = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
+        names = {i["name"] for i in manifest["inputs"]}
+        self.assertTrue({"auto_checkin", "checkin_mode", "checkin_time",
+                         "enable_115", "enable_guangya", "enable_ed2k",
+                         "enable_magnet", "ed2k_target", "notify_checkin",
+                         "ttd_token"} <= names)
+        mode = [i for i in manifest["inputs"] if i["name"] == "checkin_mode"][0]
+        self.assertEqual({o["value"] for o in mode["options"]},
+                         {"normal", "gamble"})
+        buttons = json.dumps(manifest["ui"], ensure_ascii=False)
+        self.assertIn("立即签到", buttons)
+        self.assertEqual(manifest["sidebar"]["actions"], ["get_settings"])
+        page = (ROOT / "page.js").read_text(encoding="utf-8")
+        self.assertIn('"fields": []', page)
+        self.assertNotIn("save_settings", page)
+        html = (ROOT / "page.html").read_text(encoding="utf-8")
+        self.assertNotIn("sp-save", html)
+        self.assertNotIn("sp-form", html)
