@@ -5,7 +5,7 @@
   "id": "ttd-share-gate",
   "inputs": [
     {
-      "default": "check",
+      "default": "scheduled",
       "label": "运行动作",
       "name": "action",
       "options": [
@@ -23,7 +23,7 @@
         }
       ],
       "type": "select",
-      "help": "定时计划复用已保存设置时保持「定时守门检查」。"
+      "help": "保存保持「定时守门检查」，心跳每 5 分钟按间隔跑；立即检查点侧栏按钮。"
     },
     {
       "help": "实用工具 → OpenAPI 创建。",
@@ -45,7 +45,7 @@
     },
     {
       "default": 30,
-      "help": "定时检查最小间隔，手动不受限。",
+      "help": "心跳/定时检查最小间隔，手动立即检查不受限。",
       "label": "检查间隔（分钟）",
       "name": "interval_minutes",
       "type": "number"
@@ -137,7 +137,7 @@
     ],
     "layout": "stack"
   },
-  "version": "0.3.17",
+  "version": "0.3.18",
   "sidebar": {
     "label": "守门分享",
     "icon": "🛡️",
@@ -152,5 +152,8 @@
       "run_now",
       "records"
     ]
+  },
+  "heartbeat": {
+    "cron": "*/5 * * * *"
   }
 }

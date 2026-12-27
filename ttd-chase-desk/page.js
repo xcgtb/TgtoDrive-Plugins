@@ -328,15 +328,14 @@ function timerCard(s) {
     '②令牌：' + (s.token_saved ? '已保存 ✓' : '未填 ✗ 先填上方令牌保存'),
     '③心跳计划：' + (s.enabled === false
       ? '总开关已关闭，心跳只确认定时在跑、不查不转'
-      : hb === null ? '还没建 ✗ 按下面三步建'
+      : hb === null ? '还没跑过，启用后每 5 分钟自动跑'
       : hb < 660 ? '正常 ✓（' + Math.max(0, Math.floor(hb / 60)) + ' 分钟前跑过）'
-      : Math.floor(hb / 60) + ' 分钟没跑 ✗ 检查本体「定时执行」计划是否启用')];
-  return '<div class="cd-timer"><b>定时追更 · 三步搞定</b>' +
+      : Math.floor(hb / 60) + ' 分钟没跑 ✗ 检查插件是否启用、定时计划是否暂停')];
+  return '<div class="cd-timer"><b>定时追更 · 自动心跳</b>' +
     check.map((x) => '<div class="cd-check-line">' + esc(x) + '</div>').join('') +
-    '<ol><li>运行动作不用管，保存自动设为「追更检查」</li>' +
-    '<li>复制心跳：<code>*/5 * * * *</code> ' +
-    '<button type="button" id="cd-copy-cron" class="cd-btn small">复制</button></li>' +
-    '<li>本体「我的插件 → 定时执行」新建：选追更订阅、粘贴上面、勾「复用已保存设置」、保存启用</li></ol>' +
+    '<ol><li>填令牌保存，启用插件后心跳每 5 分钟自动追更，不用再建定时计划</li>' +
+    '<li>已有同周期（<code>*/5 * * * *</code>）手动计划会自动沿用，不会重复跑</li>' +
+    '<li>总开关/栖影联动也可在影视探索「基础配置」追更设置卡改</li></ol>' +
     '<p class="cd-hint">5 分钟只是心跳，每部剧按自己的检查间隔到期才查。</p></div>';
 }
 function renderSettings() {
@@ -361,17 +360,6 @@ function renderSettings() {
     '<div class="cd-checks"><label><input type="checkbox" id="set-hd-clear"> 清除手填栖影 Token</label></div>' +
     timerCard(s) +
     '<div><button type="submit" class="cd-btn primary">保存设置</button></div></form>';
-  const copyBtn = $('#cd-copy-cron');
-  if (copyBtn) copyBtn.addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText('*/5 * * * *'); }
-    catch (e) {
-      const t = document.createElement('textarea');
-      t.value = '*/5 * * * *'; document.body.appendChild(t);
-      t.select(); document.execCommand('copy'); t.remove();
-    }
-    copyBtn.textContent = '已复制 ✓';
-    setTimeout(() => { copyBtn.textContent = '复制'; }, 2000);
-  });
   $('#cd-settings-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     if ($('#set-enabled').checked && !$('#set-token').value.trim() &&

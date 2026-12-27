@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "ttd-chase-desk",
   "name": "追更订阅",
-  "version": "1.10.14",
+  "version": "1.10.15",
   "entry": "plugin.py",
   "timeout": 300,
   "description": "有新集自动转存到所选网盘。",
@@ -76,7 +76,7 @@
     "components": [
       {
         "type": "alert",
-        "text": "填令牌保存，定时每 5 分钟心跳。",
+        "text": "填令牌保存，启用后心跳每 5 分钟自动追更。",
         "style": {
           "tone": "warning"
         }
@@ -113,5 +113,40 @@
         "https://image.tmdb.org"
       ]
     }
-  ]
+  ],
+  "settings_section": {
+    "title": "追更订阅",
+    "description": "总开关与栖影联动；令牌在追更页「设置」填。",
+    "fields": [
+      "enabled",
+      "hdhaven_enabled",
+      "hdhaven_global_max_points",
+      "hdhaven_daily_budget"
+    ],
+    "ui": {
+      "layout": "grid",
+      "columns": 2,
+      "components": [
+        {
+          "type": "field",
+          "name": "enabled"
+        },
+        {
+          "type": "field",
+          "name": "hdhaven_enabled"
+        },
+        {
+          "type": "field",
+          "name": "hdhaven_global_max_points"
+        },
+        {
+          "type": "field",
+          "name": "hdhaven_daily_budget"
+        }
+      ]
+    }
+  },
+  "heartbeat": {
+    "cron": "*/5 * * * *"
+  }
 }

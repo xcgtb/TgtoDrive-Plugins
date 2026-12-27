@@ -6,7 +6,7 @@
   "inputs": [
     {
       "default": true,
-      "help": "到签到时间自动签，没建心跳时用插件顺带补签。",
+      "help": "到签到时间自动签，心跳每 5 分钟自动跑。",
       "label": "每日自动签到",
       "name": "auto_checkin",
       "type": "boolean"
@@ -30,7 +30,7 @@
     },
     {
       "default": "00:05",
-      "help": "HH:MM，心跳计划 */5 * * * *。",
+      "help": "HH:MM，心跳每 5 分钟检查、到点签。",
       "label": "签到时间（北京时间）",
       "name": "checkin_time",
       "type": "text"
@@ -106,7 +106,7 @@
           "value": "checkin"
         },
         {
-          "label": "定时签到（给定时执行用）",
+          "label": "定时签到（心跳自动跑）",
           "value": "scheduled"
         },
         {
@@ -141,7 +141,13 @@
         "www.hdhaven.com/resources/*",
         "www.hdhaven.com/media/*"
       ],
-      "resolve": true
+      "resolve": true,
+      "commands": [
+        {
+          "command": "hdhaven",
+          "label": "栖影搜索"
+        }
+      ]
     }
   ],
   "name": "栖影 HDHaven",
@@ -153,7 +159,7 @@
         "style": {
           "tone": "warning"
         },
-        "text": "签到设置在这里（实用工具→我的插件→栖影），打开即见签到区；影视探索「基础配置」只有栖影登录/账号卡，没有签到设置。",
+        "text": "签到设置在影视探索「基础配置」栖影设置卡，也可在这里改（签到区置顶）。",
         "type": "alert"
       },
       {
@@ -241,13 +247,13 @@
         "type": "field"
       },
       {
-        "text": "定时签到建 */5 * * * * 心跳计划，没建时用插件补签。",
+        "text": "启用后心跳每 5 分钟自动跑定时签到；已有同周期手动计划自动沿用，不用重复建。机器人搜片：/hdhaven 片名（只查价不扣分，点选才解锁）。",
         "type": "text"
       }
     ],
     "layout": "stack"
   },
-  "version": "0.7.16",
+  "version": "0.7.17",
   "sidebar": {
     "actions": [
       "get_settings"
@@ -259,5 +265,65 @@
     "page_css": "page.css",
     "page_html": "page.html",
     "page_js": "page.js"
+  },
+  "settings_section": {
+    "title": "栖影签到与资源",
+    "description": "每日自动签到（北京时间）与资源开关；令牌在「我的插件 → 栖影」填。",
+    "fields": [
+      "auto_checkin",
+      "checkin_mode",
+      "checkin_time",
+      "notify_checkin",
+      "enable_115",
+      "enable_guangya",
+      "enable_ed2k",
+      "enable_magnet",
+      "ed2k_target"
+    ],
+    "ui": {
+      "layout": "grid",
+      "columns": 2,
+      "components": [
+        {
+          "type": "field",
+          "name": "auto_checkin"
+        },
+        {
+          "type": "field",
+          "name": "checkin_mode"
+        },
+        {
+          "type": "field",
+          "name": "checkin_time"
+        },
+        {
+          "type": "field",
+          "name": "notify_checkin"
+        },
+        {
+          "type": "field",
+          "name": "enable_115"
+        },
+        {
+          "type": "field",
+          "name": "enable_guangya"
+        },
+        {
+          "type": "field",
+          "name": "enable_ed2k"
+        },
+        {
+          "type": "field",
+          "name": "enable_magnet"
+        },
+        {
+          "type": "field",
+          "name": "ed2k_target"
+        }
+      ]
+    }
+  },
+  "heartbeat": {
+    "cron": "*/5 * * * *"
   }
 }

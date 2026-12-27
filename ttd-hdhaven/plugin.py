@@ -637,10 +637,42 @@ def build_oauth_url(context):
                            state=context.get("state"))
 
 
+def _oauth_error_code(exc):
+    """授权换 Token 失败映射本体已知 error_code（v8.10.39）。
+
+    只回分类码、不带原始异常/授权码/令牌；页面据此给重新登录建议。
+    """
+    code = str(getattr(exc, "code", "") or "").strip().lower()
+    msg = str(exc or "").lower()
+    if code in ("code_expired", "expired_code", "authorization_code_expired",
+                "invalid_code", "code_invalid") or "code expired" in msg \
+            or "授权码" in msg and ("过期" in msg or "失效" in msg):
+        return "code_expired"
+    if code in ("invalid_grant",) or "invalid_grant" in msg:
+        return "invalid_grant"
+    if code in ("access_denied",) or "access_denied" in msg:
+        return "access_denied"
+    if code in ("invalid_client",) or "invalid_client" in msg:
+        return "invalid_client"
+    if code in ("redirect_uri_mismatch",) or "redirect_uri" in msg:
+        return "redirect_uri_mismatch"
+    if code == "network" or code in ("http_429", "http_503") \
+            or code == "temporarily_unavailable":
+        return "temporarily_unavailable"
+    if code.startswith("http_5") or code == "server_error":
+        return "server_error"
+    return "token_exchange_failed"
+
+
 def handle_oauth_callback(code, state, context):
     context = context or {}
-    _exchange_code(str(code or "").strip(), context,
-                   redirect_uri=context.get("redirect_uri"))
+    if not str(code or "").strip():
+        return {"authorized": False, "error_code": "code_expired"}
+    try:
+        _exchange_code(str(code or "").strip(), context,
+                       redirect_uri=context.get("redirect_uri"))
+    except Exception as e:
+        return {"authorized": False, "error_code": _oauth_error_code(e)}
     token = _require_token(None, context)
     try:
         return _account_status(token, context)
@@ -852,9 +884,9 @@ def _checkin(params, context, scheduled=False, quick=False):
 
 
 def _maybe_checkin(params, context):
-    """补签兜底：协议不许插件自带 cron/常驻心跳、也不能自动建定时计划，
-    没建心跳计划时，到签到时间后检索/转发/查账号顺带自动补签；
-    当天完全没用插件则不签，要准点签仍建心跳计划。
+    """补签兜底：v8.10.39 起声明 heartbeat 每 5 分钟自动跑定时签到，
+    本兜底保留给心跳被暂停/插件刚启用等情况：到签到时间后
+    检索/转发/查账号顺带自动补签（命令只读检索不走这里）。
     失败静默不挡主流程，30 分钟内不重试，并发入口靠本地记录抢占只签一次。"""
     try:
         params = _ctx_params(params, context)
@@ -1152,7 +1184,8 @@ def search_resources(query, params, context):
         qs["season"] = int(query["season"])
     if query.get("episode"):
         qs["episode"] = int(query["episode"])
-    _maybe_checkin(params, context)
+    if not (context or {}).get("read_only"):
+        _maybe_checkin(params, context)
     # 搜索路径只做检索：旧队列排空只在定时动作跑，不拖慢搜索响应。
     # 不带 pan 拉全部原始行缓存，本地按网盘/开关过滤
     try:
@@ -1827,6 +1860,46 @@ def _supported_links(message):
     return slugs, medias, links
 
 
+def handle_command(command, args, context):
+    """机器人 /hdhaven 片名 只读检索（v8.10.39 commands）。
+
+    context 带 read_only=True、max_points=0：只查价返回 resolve
+    条目（title/slug/provider/unlock_points/points_known），绝不
+    解锁、绝不扣分、不顺带补签；用户在机器人点选后本体才按
+    消息限额调 resolve_resource。额度满走 error_code=
+    quota_exceeded+retry_after（未扣分）；未授权回 unauthorized。
+    """
+    if str(command or "").strip().lower() != "hdhaven":
+        raise ValueError("未知命令：%s" % command)
+    title = str(args or "").strip()[:240]
+    if not title:
+        return {"items": []}
+    context = dict(context or {})
+    context["read_only"] = True
+    context["max_points"] = 0
+    params = _ctx_params(None, context)
+    try:
+        result = search_resources(
+            {"source_id": context.get("source_id") or "hdhaven",
+             "title": title, "aliases": [], "tmdb_id": None,
+             "media_type": "", "year": "", "season": None,
+             "episode": None, "provider": ""},
+            params, context)
+    except HavenError as e:
+        if str(e.code or "").upper() in ("UNAUTHORIZED", "HTTP_401",
+                                         "HTTP_403"):
+            return {"items": [], "error_code": "unauthorized"}
+        raise
+    except RuntimeError as e:
+        if "未授权" in str(e):
+            return {"items": [], "error_code": "unauthorized"}
+        raise
+    if isinstance(result, dict) and result.get("error_code"):
+        return result
+    items = (result or {}).get("items") or []
+    return {"items": items[:100]}
+
+
 def handle_message(message, context):
     """机器人/频道转发栖影资源：只识别查价返回 item，不在消息内解锁。
 
@@ -1927,7 +2000,7 @@ def _reset_saved_action(context):
 
 def run(params, context):
     params = params or {}
-    action = params.get("action") or "test"
+    action = params.get("action") or "scheduled"
     result = None
     try:
         result = _run_inner(params, context, action)
@@ -1948,6 +2021,11 @@ def _run_inner(params, context, action):
         msg = _checkin(params, context, scheduled=False)
     elif action == "scheduled":
         _heartbeat(context)
+        if not _token(params, context):
+            return {"message": "栖影未授权，心跳跳过（去基础配置登录）。",
+                    "ui": [{"type": "alert",
+                            "text": "栖影未授权，心跳跳过（去基础配置登录）。",
+                            "style": {"tone": "warning"}}]}
         msg = _checkin(params, context, scheduled=True)
         try:
             retry_msg = _retry_pending(params, context)
@@ -1986,15 +2064,15 @@ def _page_status(params, context):
     lines.append("定时自检 ①运行动作：" + ("定时签到 ✓" if act_ok
                  else "✗ 当前为「%s」，未能自动纠正，请手动改回定时签到保存"
                       % params.get("action")))
-    lines.append("定时自检 ②自动签到：" + ("开 ✓" if params.get("auto_checkin", True) else "关 ✗ 侧栏无开关，去「实用工具→我的插件→栖影」设置打开保存（基础配置只有登录）"))
+    lines.append("定时自检 ②自动签到：" + ("开 ✓" if params.get("auto_checkin", True) else "关 ✗ 去基础配置栖影设置卡或「我的插件→栖影」打开保存"))
     hb = _load_json(_data_dir(context) / "heartbeat.json", {})
     at = hb.get("at") if isinstance(hb, dict) else None
     if at and time.time() - at < 660:
         lines.append("定时自检 ③心跳计划：定时动作 %d 分钟前跑过 ✓" % max(0,int((time.time()-at)//60)))
     elif at:
-        lines.append("定时自检 ③心跳计划：%d 分钟没跑 ✗ 检查本体「定时执行」计划是否启用" % int((time.time()-at)//60))
+        lines.append("定时自检 ③心跳计划：%d 分钟没跑 ✗ 检查插件是否启用、定时计划是否暂停" % int((time.time()-at)//60))
     else:
-        lines.append("定时自检 ③心跳计划：还没建 ✗ 按下方三步建（没建也能用插件时补签）")
+        lines.append("定时自检 ③心跳计划：还没跑过，启用后每 5 分钟自动跑（已有同周期手动计划自动沿用）")
     return lines
 
 

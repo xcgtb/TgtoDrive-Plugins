@@ -1,15 +1,15 @@
 <div class="sp">
-  <header class="sp-head"><h1>栖影资源</h1><p>签到/资源设置在「实用工具 → 我的插件 → 栖影」改（签到区置顶）；基础配置只有登录。</p>
+  <header class="sp-head"><h1>栖影资源</h1><p>签到/资源设置在影视探索「基础配置」栖影设置卡改，也可去「实用工具 → 我的插件 → 栖影」改。</p>
   <p><button type="button" id="sp-open-settings" class="sp-btn">打开栖影设置（签到在这里）</button></p></header>
   <div id="sp-status" class="sp-status" hidden></div>
   <div class="sp-timer">
-    <b>定时签到 · 三步搞定</b>
+    <b>定时签到 · 自动心跳</b>
     <ol>
-      <li>「我的插件 → 栖影」设置里开「每日自动签到」，选方式、填签到时间，保存</li>
-      <li>复制心跳：<code>*/5 * * * *</code> <button type="button" id="sp-copy-cron" class="sp-btn small">复制</button></li>
-      <li>本体「我的插件 → 定时执行」新建：选栖影、粘贴上面、勾「复用已保存设置」、保存启用</li>
+      <li>基础配置栖影设置卡（或「我的插件 → 栖影」）开「每日自动签到」，选方式、填签到时间，保存</li>
+      <li>启用插件后心跳每 5 分钟自动跑，到点签、当天已签自动跳过，不用再建定时计划</li>
+      <li>已有同周期（<code>*/5 * * * *</code>）手动计划会自动沿用，不会重复跑</li>
     </ol>
-    <p>建好后上方自检③变 ✓。没建也能签：当天用插件时自动补签。立即签到在「我的插件 → 栖影」设置顶部点按钮。</p>
+    <p>上方自检③变 ✓ 就是心跳在跑。机器人搜片发 <code>/hdhaven 片名</code>（只查价不扣分，点选才解锁；先在「我的插件」栖影站点开关开启机器人并保存限额）。立即签到在「我的插件 → 栖影」设置顶部点按钮。</p>
   </div>
   <div id="sp-banner" class="sp-banner" hidden></div>
 </div>

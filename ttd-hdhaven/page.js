@@ -26,14 +26,3 @@ if (openBtn) openBtn.addEventListener('click', () => {
   if (typeof TTD.openSettings === 'function') TTD.openSettings();
   else banner('请到「实用工具 → 我的插件 → 栖影」改签到设置。', 'err');
 });
-$('#sp-copy-cron').addEventListener('click', async (ev) => {
-  const btn = ev.currentTarget;
-  try { await navigator.clipboard.writeText('*/5 * * * *'); }
-  catch (e) {
-    const t = document.createElement('textarea');
-    t.value = '*/5 * * * *'; document.body.appendChild(t);
-    t.select(); document.execCommand('copy'); t.remove();
-  }
-  btn.textContent = '已复制 ✓';
-  setTimeout(() => { btn.textContent = '复制'; }, 2000);
-});

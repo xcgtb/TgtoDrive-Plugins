@@ -1,5 +1,5 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.17"
+__version__ = "0.3.18"
 LOGIC_VERSION = "0.3.17-recheck5"  # 判定逻辑版本：变化时旧判定缓存失效重判
 import copy, fcntl, hashlib, json, os, re, time, urllib.request, urllib.parse
 from pathlib import Path
@@ -2005,9 +2005,32 @@ def ui_table(records):
     rows = [[r.get("time",""),r.get("name",""),r.get("action",""),r.get("detail","")] for r in records[-30:][::-1]]
     return {"type":"table","label":"最近记录","headers":["时间","项目","动作","说明"],"rows":rows} if rows else {"type":"text","text":"暂无记录"}
 
+def _reset_saved_action(context):
+    """手动跑完立即检查/看记录后把保存的运行动作切回定时检查，
+    防 v8.10.39 自动心跳（*/5）复用保存设置时每 5 分钟绕过
+    检查间隔全量跑。只改 settings.json 的 action，其余设置不动；
+    读不到/损坏不写回覆盖。"""
+    try:
+        doc = _page_load_doc(context, strict=True)
+        params = dict(doc.get("params") or {})
+        if params.get("action") == "scheduled":
+            return
+        params["action"] = "scheduled"
+        doc["params"] = params
+        path = _page_settings_path(context)
+        tmp = path.with_suffix(".tmp.%s" % os.getpid())
+        tmp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
 def run(params, context):
     ctx = Ctx(params, context)
-    action = (params or {}).get("action") or "check"
+    # 缺 action 按定时检查（心跳复用保存设置）；立即检查走侧栏
+    # run_now 显式传 action=check 且不保存设置。
+    action = (params or {}).get("action") or "scheduled"
     if action == "status":
         formal = load_ledger(ctx)
         formal.setdefault("judge_cache",{})
@@ -2023,19 +2046,24 @@ def run(params, context):
             msg = "账本损坏且无可用备份，守门已停自动移动/清理，请恢复 ledger.json.bak 或删除损坏账本后重跑。" + msg
         elif formal.get("_recovered_from_backup"):
             msg = "账本损坏，已从上一版备份恢复，下轮运行自动修复主账本。" + msg
+        _reset_saved_action(context)
         return {"message":msg,"ui":[{"type":"heading","text":"完整性守门分享"},
                 {"type":"alert","text":msg,"style":{"tone":"success"}},ui_table(formal["records"])]}
     lock = _LedgerLock(ctx)
     if not lock.acquire():
+        # 重复执行保护：本体同插件任务不重叠 + 本地整轮互斥锁双保险，
+        # 心跳/手动/旧定时计划撞车时后到一轮直接跳过，不重复放行。
         msg = "已有守门检查正在运行，本轮跳过（防两轮同时移动/删除）。"
         return {"message":msg,"ui":[{"type":"alert","text":msg,"style":{"tone":"warning"}}]}
     try:
         return _run_check(params, context, ctx)
     finally:
         lock.release()
+        if action != "scheduled":
+            _reset_saved_action(context)
 
 def _run_check(params, context, ctx):
-    action = (params or {}).get("action") or "check"
+    action = (params or {}).get("action") or "scheduled"
     formal = load_ledger(ctx)
     formal.setdefault("judge_cache",{})
     if formal.get("_corrupt"):
@@ -2046,6 +2074,8 @@ def _run_check(params, context, ctx):
         return {"message":msg,"ui":[{"type":"alert","text":msg,"style":{"tone":"warning"}}]}
     recovered = formal.pop("_recovered_from_backup", None)
     if not ctx.token:
+        if action == "scheduled":
+            return {"message":"未填 OpenAPI 令牌，心跳跳过。","ui":[{"type":"alert","text":"未填 OpenAPI 令牌，心跳跳过（到侧栏「守门分享」填令牌保存）。","style":{"tone":"warning"}}]}
         raise RuntimeError("请填 OpenAPI 令牌并保存。")
     if params.get("enabled") is False:
         return {"message":"插件已停用，本轮不检查。","ui":[{"type":"alert","text":"已停用，本轮不检查。","style":{"tone":"warning"}}]}
@@ -2060,6 +2090,8 @@ def _run_check(params, context, ctx):
             save_ledger(ctx, formal)
         else:
             save_ledger(ctx, led)
+    if action == "scheduled" and not str(params.get("staging_folder_id") or "").strip():
+        return {"message":"未填监控目录，心跳跳过。","ui":[{"type":"alert","text":"未填监控目录，心跳跳过（到侧栏「守门分享」填监控目录保存）。","style":{"tone":"warning"}}]}
     staging, staging_desc = resolve_staging(ctx, params.get("staging_folder_id"), led)
     # 监控目录名（片目路径与单片目监控判定用）：路径填法取最后一段，ID填法解析目录名
     raw_staging=(params.get("staging_folder_id") or "").strip().strip("/")
@@ -2740,7 +2772,7 @@ def _page_extra(action, payload, context):
 
 
 # ---------- 侧边栏设置页（与插件表单同一份 settings.json） ----------
-_PAGE_FIELDS = [('action', 'select', 'check', ['check', 'scheduled', 'status']), ('token', 'secret', '', None), ('staging_folder_id', 'text', '', None), ('target_folder_id', 'text', '', None), ('interval_minutes', 'number', 30, (1, 10080)), ('enabled', 'boolean', True, None), ('check_completeness', 'boolean', True, None), ('cleanup_enabled', 'boolean', True, None), ('cleanup_delay_minutes', 'number', 10, (0, 10080)), ('local_strm_root', 'text', '', None), ('dry_run', 'boolean', False, None), ('single_item_mode', 'boolean', False, None), ('emby_url', 'text', '', None), ('emby_api_key', 'secret', '', None), ('emby_path_prefix', 'text', '', None), ('emby_host_prefix', 'text', '', None)]
+_PAGE_FIELDS = [('action', 'select', 'scheduled', ['check', 'scheduled', 'status']), ('token', 'secret', '', None), ('staging_folder_id', 'text', '', None), ('target_folder_id', 'text', '', None), ('interval_minutes', 'number', 30, (1, 10080)), ('enabled', 'boolean', True, None), ('check_completeness', 'boolean', True, None), ('cleanup_enabled', 'boolean', True, None), ('cleanup_delay_minutes', 'number', 10, (0, 10080)), ('local_strm_root', 'text', '', None), ('dry_run', 'boolean', False, None), ('single_item_mode', 'boolean', False, None), ('emby_url', 'text', '', None), ('emby_api_key', 'secret', '', None), ('emby_path_prefix', 'text', '', None), ('emby_host_prefix', 'text', '', None)]
 
 
 def _page_settings_path(context):

@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.14"
+__version__ = "1.10.15"
 import contextlib
 import fcntl
 import hashlib
@@ -759,6 +759,16 @@ def run(params, context):
         # 总开关关：零检索/解锁/转存请求。心跳只写时间戳证明
         # 定时在跑、不写追更记录冒充查过；手动明确提示已关闭。
         msg = '追更总开关已关闭，未查未转（到追更页「设置」打开总开关）'
+        if manual:
+            _record_history(context, msg)
+        else:
+            _write_heartbeat(context)
+        return {"message": msg, "ui": [{"type": "alert", "text": msg,
+                                        "style": {"tone": "warning"}}]}
+    if not str(params.get('token') or '').strip():
+        # 心跳自动启用后未填令牌：只写心跳跳过，不每 5 分钟报错；
+        # 手动立即追更明确提示填令牌。零检索/解锁/转存请求。
+        msg = '未填 OpenAPI 令牌，心跳跳过（到追更页「设置」填令牌保存）'
         if manual:
             _record_history(context, msg)
         else:

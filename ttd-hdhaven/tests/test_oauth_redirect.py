@@ -63,7 +63,7 @@ class TestSidebarNoDuplicateSettings(unittest.TestCase):
         self.assertNotIn("sp-form", html)
         # v0.7.15：基础配置只有登录，签到设置在我的插件且 ui 置顶
         comps = manifest["ui"]["components"]
-        self.assertIn("我的插件", comps[0]["text"])
+        self.assertIn("基础配置", comps[0]["text"])  # v0.7.17 设置卡
         self.assertIn("基础配置", comps[0]["text"])
         grid_labels = [c["label"] for c in comps[1]["children"]]
         self.assertEqual(grid_labels, ["立即签到", "测试连接"])
