@@ -170,8 +170,10 @@ def check_toolbox(root, pid, root_readme):
                 # 手动完整包 plugin.json 注入应用凭证，与源码占位版不同，只查 page.js
                 for n in (("page.js",) if pid in MANUAL_PLUGINS
                           else ("page.js", "plugin.json")):
-                    if n in names and (d / n).exists() \
-                            and z.read(n) != (d / n).read_bytes():
+                    # 文本比较统一换行（CRLF/LF），只报真实内容差异（P2）
+                    if n in names and (d / n).exists() and \
+                            z.read(n).replace(b"\r\n", b"\n") != \
+                            (d / n).read_bytes().replace(b"\r\n", b"\n"):
                         report("FAIL", name, "zip 内 %s 与源码不一致" % n)
                 for n in names:
                     if n.endswith((".py", ".js", ".json", ".md", ".html")):

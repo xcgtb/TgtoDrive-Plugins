@@ -1,6 +1,6 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.14"
-LOGIC_VERSION = "0.3.14-recheck-abc"  # 判定逻辑版本：变化时旧判定缓存失效重判
+__version__ = "0.3.16"
+LOGIC_VERSION = "0.3.16-recheck4"  # 判定逻辑版本：变化时旧判定缓存失效重判
 import copy, fcntl, hashlib, json, os, re, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -187,22 +187,50 @@ def season_of_path(path):
     return None
 
 def eps_set_of(name):
-    """多集标记完整集合（第三轮复查）：S01E01E02 / S01E01-E02 /
-    S01E01-02 / E01E02 / 第1-2集 / 第1集第2集 解析为 {(季或None,集)}。
-    单集返回单元素集合，无集号返回 None，范围异常（倒置/跨度>60）
-    返回 "invalid" 待复核，不缩成第一集。"""
+    """多集标记完整集合（第三/四轮复查）：S01E01E02 / S01E01-E02 /
+    S01E01-02 / S01E01-S01E02 / E01E02 / 第1-2集 / 第1集第2集 解析为
+    {(季或None,集)}。单集返回单元素集合，无集号返回 None，范围异常
+    （倒置/跨度>60/跨季重复标记/标记残留无法完整解析）返回 "invalid"
+    待复核，不缩成第一集。区间终点数字须有边界：-10bit/-4K/-1080p
+    等画质后缀不是范围终点，不扩展集号集合。"""
     name = name or ""
-    m = re.search(r"[Ss](\d{1,2})[Ee](\d{1,3})((?:[Ee]\d{1,3})+)", name)
+    # 重复季号区间 S01E01-S01E02：同季展开，跨季/倒序待复核
+    m = re.search(r"[Ss](\d{1,2})[Ee](\d{1,3})\s*[-~～]\s*"
+                  r"[Ss](\d{1,2})[Ee](\d{1,3})(?![0-9A-Za-z])", name)
+    if m:
+        s1, a, s2, b = (int(m.group(i)) for i in range(1, 5))
+        if s1 != s2 or b < a or b - a > 60:
+            return "invalid"
+        return {(s1, n) for n in range(a, b + 1)}
+    m = re.search(r"[Ss](\d{1,2})[Ee](\d{1,3})((?:[Ee]\d{1,3})+)"
+                  r"(?![0-9A-Za-z])", name)
     if m:
         season = int(m.group(1))
         nums = [int(m.group(2))] + [int(x) for x in re.findall(r"[Ee](\d{1,3})", m.group(3))]
+        # 标记残留（如再跟一个季集标记）无法完整解析，不静默丢弃
+        rest = name[m.end():]
+        if re.search(r"[Ss]\d{1,2}[Ee]\d{1,3}", rest):
+            return "invalid"
         return {(season, n) for n in nums}
-    m = re.search(r"[Ss](\d{1,2})[Ee](\d{1,3})\s*[-~～]\s*[Ee]?(\d{1,3})", name)
+    m = re.search(r"[Ss](\d{1,2})[Ee](\d{1,3})\s*[-~～]\s*[Ee](\d{1,3})"
+                  r"(?![0-9A-Za-z])", name)
+    if not m:
+        # 省略 E 的区间终点：数字后不能跟字母/数字，画质后缀不算终点
+        m = re.search(r"[Ss](\d{1,2})[Ee](\d{1,3})\s*[-~～]\s*(\d{1,3})"
+                      r"(?![0-9A-Za-z])", name)
     if m:
         season, a, b = int(m.group(1)), int(m.group(2)), int(m.group(3))
         if b < a or b - a > 60:
             return "invalid"
         return {(season, n) for n in range(a, b + 1)}
+    # 多个季集标记未被上面完整格式消费（如 S01E01.S01E02 分隔混排）：
+    # 同季取全部标记集合，跨季待复核，不退回只取首集
+    markers = [(int(s), int(e)) for s, e in
+               re.findall(r"[Ss](\d{1,2})[Ee](\d{1,3})(?![0-9])", name)]
+    if len(markers) > 1:
+        if len({s for s, _ in markers}) > 1:
+            return "invalid"
+        return set(markers)
     m = re.search(r"第\s*(\d{1,3})\s*[-~～]\s*(\d{1,3})\s*集", name)
     if m:
         a, b = int(m.group(1)), int(m.group(2))
@@ -291,16 +319,18 @@ def _parse_main_strm(name, rel_path, kind="main"):
     return f["cat"], None, ""
 
 def video_eps(videos):
-    """视频清单 -> [(季号或None, 集号)]，文件名无季号时用所在季目录补。"""
+    """视频清单 -> [(季号或None, 集号)]，与清理共用完整季集解析
+    （第四轮复查 D）：合集文件记全部集号，账本 eps 不只记首集；
+    文件名无季号时用所在季目录补；范围异常不计集号（完整性判定
+    会因缺集留监控，不误放行）。"""
     out = []
     for v in videos:
-        ep = ep_of(v.get("name") or "")
-        if not ep:
+        eps = eps_set_of(v.get("name") or "")
+        if not eps or eps == "invalid":
             continue
-        season, num = ep
-        if season is None:
-            season = season_of_path(v.get("path") or "")
-        out.append((season, num))
+        dir_season = season_of_path(v.get("path") or "")
+        for season, num in sorted(eps):
+            out.append((season if season is not None else dir_season, num))
     return out
 
 # R4 预告/花絮/特别篇明确规则：这些不算主视频、不计集齐；
@@ -1442,6 +1472,29 @@ def _per_file_uncovered(local, entry):
         return ""
     share_files = [f for f in entry.get("files") or []
                    if f.get("cat") != "extra"]
+    # C（第四轮复查）：同一通用产物不能同时替多部冲突作品抵数。
+    # 按季集收集本地明确片名，每个片名须有独立分享文件对应
+    # （同名文件或一份通用文件），通用文件数不够分配则拒清理。
+    _ep_titles = {}
+    for lf in local_files:
+        if lf["cat"] == "ep" and lf["prefix"]:
+            for ep in lf["eps"]:
+                _ep_titles.setdefault(ep, set()).add(lf["prefix"])
+    for ep, titles in sorted(_ep_titles.items()):
+        if len(titles) < 2:
+            continue
+        generic = sum(1 for sf in share_files
+                      if sf["cat"] == "ep" and not sf["prefix"]
+                      and ep in sf["eps"])
+        named = {sf["prefix"] for sf in share_files
+                 if sf["cat"] == "ep" and sf["prefix"] and ep in sf["eps"]}
+        need_generic = len([t for t in titles if t not in named])
+        if need_generic > generic:
+            return ("本地季集%s有%d部不同作品（%s），分享侧通用产物"
+                    "只有%d份，同一通用产物不能替多部作品抵数，"
+                    "整目录保留不清理"
+                    % (_fmt_eps({ep}), len(titles),
+                       "、".join(sorted(titles)), generic))
     share_movie_used = set()
     # 片名明确的电影先分配，通用名后分配防抢占
     ordered = sorted(local_files,

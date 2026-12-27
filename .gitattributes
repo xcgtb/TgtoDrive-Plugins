@@ -1,0 +1,11 @@
+# 文本文件固定 LF，避免 Windows core.autocrlf 导出后发布校验误报（第四轮复查 P2）
+*.py text eol=lf
+*.js text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.html text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.txt text eol=lf
+*.zip binary
+*.png binary
