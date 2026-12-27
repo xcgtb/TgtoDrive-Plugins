@@ -1,6 +1,6 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.8"
-LOGIC_VERSION = "0.3.5-season"  # 判定逻辑版本：变化时旧判定缓存失效重判
+__version__ = "0.3.9"
+LOGIC_VERSION = "0.3.9-dedup"  # 判定逻辑版本：变化时旧判定缓存失效重判
 import hashlib, json, os, re, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -171,7 +171,7 @@ def judge(ctx, top_name, videos):
         if d is not None:
             title = d.get("title") or d.get("name") or folder_title
             if kind == "movie":
-                return True, "电影《%s》直接放行（文件夹tmdb编号）" % title, {"title":title,"tmdb_id":tmdb_id,"type":"电影"}
+                return True, "电影《%s》直接放行（文件夹tmdb编号）" % title, {"title":title,"tmdb_id":tmdb_id,"type":"电影","eps":[]}
             return _judge_tv(title, tmdb_id, d, eps)
         # 编号查不到详情：落回文件名识别，不直接判死
     try:
@@ -186,7 +186,7 @@ def judge(ctx, top_name, videos):
     tmdb_id, mtype = str(rec.get("tmdb_id") or ""), (rec.get("media_type") or "").upper()
     title = rec.get("standard_title") or top_name
     if mtype == "MOVIE" or not eps:
-        return True, "电影《%s》直接放行" % title, {"title":title,"tmdb_id":tmdb_id,"type":"电影"}
+        return True, "电影《%s》直接放行" % title, {"title":title,"tmdb_id":tmdb_id,"type":"电影","eps":[]}
     # 剧集
     try:
         d = ctx.api("GET","/api/media/details/tmdb/tv/%s" % tmdb_id).get("data") or {}
@@ -229,7 +229,8 @@ def _judge_tv(title, tmdb_id, d, eps):
     total = int(d.get("number_of_episodes") or 0)
     have = sorted(set(eps))
     info = {"title":d.get("title") or title,"tmdb_id":tmdb_id,"type":"剧集",
-            "status":status,"total":total,"have":len(have)}
+            "status":status,"total":total,"have":len(have),
+            "eps":[[s,e] for s,e in have]}
     # 缺集：每季从1连续
     by_season = {}
     for s,e in have: by_season.setdefault(s,[]).append(e)
@@ -647,22 +648,63 @@ def emby_convert(path, params):
             return cfg["prefix"]+("/"+rel if rel else "")
     return ""
 
-def share_roots():
+def share_roots(names=SHARE_DIR_NAMES):
     """分享侧根目录（只读定位新生成分享strm用，绝不删）。"""
     out=[]
     for base in STRM_BASES:
         bp=Path(base)
         if not bp.is_dir(): continue
-        for name in SHARE_DIR_NAMES:
+        for name in names:
             d=bp/name
             if d.is_dir() and d not in out: out.append(d)
         # 分享目录也可能在 115网盘 子层
         for sub in bp.iterdir():
             if sub.is_dir():
-                for name in SHARE_DIR_NAMES:
+                for name in names:
                     d=sub/name
                     if d.is_dir() and d not in out: out.append(d)
     return out
+
+def share_library_index():
+    """只读索引分享影视库：{tmdb_id: {eps:set((季,集)), strm:个数, dirs:[路径]}}。
+    同 tmdb 多个目录（多版本）集号取并集。分享侧只读，永不写删。"""
+    index={}
+    for root in share_roots({"分享影视库"}):
+        for dp,dn,fn in os.walk(root):
+            m=TMDB_ID_RE.search(os.path.basename(dp))
+            if not m:
+                continue
+            entry=index.setdefault(m.group(1),{"eps":set(),"strm":0,"dirs":[]})
+            entry["dirs"].append(dp)
+            for f in Path(dp).rglob("*.strm"):
+                entry["strm"]+=1
+                ep=ep_of(f.name)
+                if ep and ep[0]>0:
+                    entry["eps"].add(ep)
+            dn[:]=[]  # 片目目录内不再下钻找片目
+    return index
+
+def dedup_decide(info, index):
+    """放行前判重（v0.3.9）：分享影视库已有同 tmdb 且集数全覆盖→跳过不生成新分享；
+    缺集→照常放行补集；无 tmdb/库里没有/集号不明→照常放行（不误拦补集）。
+    返回 (跳过bool, 说明)。"""
+    tmdb_id=str((info or {}).get("tmdb_id") or "")
+    if not tmdb_id or index is None:
+        return False, ""
+    ex=index.get(tmdb_id)
+    if not ex or not ex.get("strm"):
+        return False, ""
+    title=(info or {}).get("title") or tmdb_id
+    if (info or {}).get("type")=="电影":
+        return True, "《%s》分享影视库已有同 tmdb（%d个strm），已有同名跳过，不生成新分享" % (title,ex["strm"])
+    eps={tuple(x) for x in (info or {}).get("eps") or []}
+    if not eps:
+        return False, ""
+    missing=sorted(eps-ex["eps"])
+    if not missing:
+        return True, "《%s》分享影视库已有全部%d集，已有同名跳过，不生成新分享" % (title,len(eps))
+    return False, "分享影视库已有%d集、缺%s，照常放行补集" % (
+        len(ex["eps"]),"、".join("S%02dE%02d"%x for x in missing[:10]))
 
 def find_share_dir(name):
     """在分享侧按{tmdb-}或同名定位片目目录（只读）。找不到返回空串。"""
@@ -798,6 +840,25 @@ def run(params, context):
                 pend.append({"path":path,"type":typ,"time":now_str()}); have.add((path,typ))
         changed.clear()
     # 本地普通strm索引只建一次，本轮联动清理复用
+    _share_index=[False]
+    def share_index():
+        if _share_index[0] is False:
+            try:
+                _share_index[0]=share_library_index()
+            except Exception as e:
+                _share_index[0]=None
+                lines.append("分享影视库索引失败，本轮不判重：%s" % e)
+        return _share_index[0]
+    def note_released_to_index(info):
+        """本轮已放行（演练含模拟）的集号并入索引，同轮第二份拷贝判重跳过。"""
+        idx=share_index()
+        tmdb_id=str((info or {}).get("tmdb_id") or "")
+        if idx is None or not tmdb_id:
+            return
+        entry=idx.setdefault(tmdb_id,{"eps":set(),"strm":0,"dirs":[]})
+        eps={tuple(x) for x in (info or {}).get("eps") or []}
+        entry["eps"]|=eps
+        entry["strm"]+=max(1,len(eps))
     _local_index=[None]
     def local_index():
         if _local_index[0] is None:
@@ -872,7 +933,7 @@ def run(params, context):
         result=c.get("result")
         if result=="ok":
             release_queue.append((c.get("judged_at") or 0,u,c.get("detail") or ""))
-        elif result in ("stay","guard") and now_ts-(c.get("judged_at") or 0) < CACHE_TTL:
+        elif result in ("stay","guard","dup") and now_ts-(c.get("judged_at") or 0) < CACHE_TTL:
             cache_skipped+=1
         else:
             # novideo（清理计时要逐轮跟）、transient（接口失败重试）、缓存过期：重新判定
@@ -880,7 +941,7 @@ def run(params, context):
     candidates.sort(key=lambda x:(x[0],x[1]["path"]))
     judge_now=candidates[:JUDGE_PER_ROUND]
     judge_queued=len(candidates)-len(judge_now)
-    stats={"judged":0,"stay":0,"novideo":0,"guard":0,"new_ok":0,"released":0,"dry_released":0}
+    stats={"judged":0,"stay":0,"novideo":0,"guard":0,"new_ok":0,"released":0,"dry_released":0,"dup":0}
     def set_cache(u,result,detail,info=None,video_count=0):
         cache[u["fid"]]={"name":u["name"],"path":u["path"],"fp":u["fp"],"result":result,
                          "detail":detail,"info":info or {},"video_count":video_count,
@@ -954,7 +1015,11 @@ def run(params, context):
         if videos:
             led.get("no_video_state",{}).pop(fid,None)
         if videos and not check_comp:
-            ok, detail, info = True, "《%s》未检查完整性，有视频%d个直接放行" % (name, len(videos)), {}
+            _m=TMDB_ID_RE.search(name or "")
+            _eps=sorted({ep_of(v["name"]) for v in videos if ep_of(v["name"]) and ep_of(v["name"])[0]>0})
+            ok, detail, info = True, "《%s》未检查完整性，有视频%d个直接放行" % (name, len(videos)), {
+                "title":name,"tmdb_id":_m.group(1) if _m else "",
+                "type":"剧集" if _eps else "电影","eps":[[s,e] for s,e in _eps]}
         else:
             ok, detail, info = judge(ctx, name, videos)
         if not ok:
@@ -963,6 +1028,15 @@ def run(params, context):
             stats["stay"]+=1
             led["records"].append({"time":now_str(),"name":path,"action":"留监控目录","detail":detail})
             continue
+        dup, dup_detail = dedup_decide(info, share_index())
+        if dup:
+            set_cache(u,"dup",dup_detail,info,len(videos))
+            stats["dup"]+=1
+            lines.append("《%s》%s"%(path,dup_detail))
+            led["records"].append({"time":now_str(),"name":path,"action":"已有同名跳过","detail":dup_detail})
+            continue
+        if dup_detail:
+            detail=detail+"；"+dup_detail
         set_cache(u,"ok",detail,info,len(videos))
         stats["new_ok"]+=1
         release_queue.append((cache[fid]["judged_at"],u,detail))
@@ -982,6 +1056,14 @@ def run(params, context):
             lines.append("《%s》%s"%(path,guard))
             led["records"].append({"time":now_str(),"name":path,"action":"护栏跳过","detail":guard})
             continue
+        _info=(cache.get(fid) or {}).get("info") or {}
+        dup, dup_detail = dedup_decide(_info, share_index())
+        if dup:
+            stats["dup"]+=1
+            set_cache(u,"dup",dup_detail,_info,cached_videos)
+            lines.append("《%s》%s"%(path,dup_detail))
+            led["records"].append({"time":now_str(),"name":path,"action":"已有同名跳过","detail":dup_detail})
+            continue
         if name in target_names:
             detail2="《%s》中转目录已有同名，留监控防冲突" % path
             lines.append(detail2)
@@ -989,6 +1071,7 @@ def run(params, context):
             release_queued.append(u); continue
         if dry:
             moved+=1; stats["dry_released"]+=1
+            note_released_to_index(_info)
             lines.append("[演练] %s（%s），将移入中转目录"%(detail,path))
             led["records"].append({"time":now_str(),"name":path,"action":"演练放行","detail":detail})
             continue
@@ -1000,6 +1083,7 @@ def run(params, context):
             if fid in cache: cache[fid]["judged_at"]=int(time.time())
             release_queued.append(u); continue
         moved+=1; stats["released"]+=1
+        note_released_to_index(_info)
         led.setdefault("released",{})[fid]={"name":name,"path":path,"time":now_str(),"detail":detail}
         pend=led.setdefault("emby_pending",[])
         if not any(e.get("share_name")==name for e in pend):
@@ -1024,9 +1108,9 @@ def run(params, context):
     elif led.get("emby_pending"):
         lines.append("Emby 已累积%d个变化路径，批次结束时刷新" % len(led["emby_pending"]))
     summary=("本轮片目%d（中间层%d未判定），判定%d，缓存跳过%d，排队判定%d，"
-             "留监控%d，无视频%d，护栏跳过%d，%s%d，排队放行%d" % (
+             "留监控%d，无视频%d，护栏跳过%d，已有同名跳过%d，%s%d，排队放行%d" % (
              len(units),collect_stats.get("intermediate",0),stats["judged"],cache_skipped,
-             judge_queued,stats["stay"],stats["novideo"],stats["guard"],
+             judge_queued,stats["stay"],stats["novideo"],stats["guard"],stats["dup"],
              "演练放行" if dry else "放行",moved,len(release_queued)))
     if release_queued:
         summary+="（如 %s）" % "、".join(u["path"] for u in release_queued[:3])
