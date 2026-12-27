@@ -887,6 +887,45 @@ def _title_of(r):
     return " ".join(parts) or media or "栖影资源"
 
 
+def _parse_points_value(v):
+    """积分值严格解析：合法非负整数返回 int，其余（缺失/非法/负数/
+    小数/布尔）返回 None 表示未知，绝不兜底成 0 免费。"""
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, int):
+        return v if v >= 0 else None
+    if isinstance(v, float):
+        return int(v) if v >= 0 and v.is_integer() else None
+    if isinstance(v, str):
+        s = v.strip()
+        if re.fullmatch(r"\d+", s):
+            return int(s)
+        if re.fullmatch(r"\d+\.0+", s):
+            return int(float(s))
+    return None
+
+
+def _is_owned(r):
+    """已解锁严格判定：只有明确真值算已解锁，字符串 "false" 不算。"""
+    v = (r or {}).get("is_unlocked")
+    if v is True or v == 1 and not isinstance(v, bool):
+        return True
+    return isinstance(v, str) and v.strip().lower() in ("true", "1", "yes")
+
+
+def _price_state(r):
+    """报价四态：(owned/free/paid/unknown, 积分或 None)。
+
+    已解锁与明确 0 分才可按 0 分处理；缺失/非法/负数价格是未知，
+    不得标免费，解锁前须查详情、仍未知停止自动解锁。"""
+    if _is_owned(r):
+        return "owned", 0
+    points = _parse_points_value((r or {}).get("unlock_points"))
+    if points is None:
+        return "unknown", None
+    return ("free", 0) if points == 0 else ("paid", points)
+
+
 def _quote_item(r, params=None, target_override=None):
     """栖影资源行 -> 新协议 resolve 条目（只读查价，不解锁不扣分）。
 
@@ -901,18 +940,17 @@ def _quote_item(r, params=None, target_override=None):
     slug = (r.get("slug") or "").strip()
     if not provider or not slug:
         return None
-    owned = bool(r.get("is_unlocked"))
-    try:
-        points = int(r.get("unlock_points") or 0)
-    except (TypeError, ValueError):
-        points = 0
+    price_state, points = _price_state(r)
+    owned = price_state == "owned"
     remark_bits = []
     if owned:
         remark_bits.append("已解锁")
-    elif points:
+    elif price_state == "paid":
         remark_bits.append("解锁需 %s 积分" % points)
-    else:
+    elif price_state == "free":
         remark_bits.append("免费")
+    else:
+        remark_bits.append("价格未知，确认前需复查")
     if pan in OFFLINE_PANS:
         remark_bits.append("%s离线到%s" % (
             OFFLINE_LABEL[pan], "115" if provider == "115" else "光鸭"))
@@ -941,8 +979,9 @@ def _quote_item(r, params=None, target_override=None):
         remark_bits.append(upstream_remark[:300])
     item = {"title": _title_of(r), "link_type": "resolve", "slug": slug,
             "provider": provider,
-            "unlock_points": 0 if owned else points,
-            "points_known": True, "is_unlocked": owned,
+            "unlock_points": points if points is not None else 0,
+            "points_known": price_state != "unknown",
+            "price_state": price_state, "is_unlocked": owned,
             "url": "https://hdhaven.com/media/%s/%s" % (
                 r.get("media_type") or "movie", r.get("tmdb_id") or ""),
             "remark": " · ".join(remark_bits),
@@ -1075,6 +1114,8 @@ def search_resources(query, params, context):
         raise
     items = []
     for r in rows[:30]:
+        if not isinstance(r, dict):
+            continue
         pan = (r.get("pan_type") or "").strip()
         if pan and pan not in PAN_OK:
             continue
@@ -1122,21 +1163,28 @@ def _detail_cached(slug, token, context):
     """资源详情 30 分钟缓存：查价/认领重复点不重复打计额度接口。"""
     path = _data_dir(context) / "detail_cache.json"
     cache = _load_json(path, {})
+    if not isinstance(cache, dict):
+        cache = {}
     hit = cache.get(slug) or {}
-    if hit.get("detail") is not None and time.time() - hit.get("at", 0) < 1800:
+    if not isinstance(hit, dict):
+        hit = {}
+    if isinstance(hit.get("detail"), dict) \
+            and time.time() - hit.get("at", 0) < 1800:
         return hit["detail"]
     if _quota_exceeded_today(context):
-        if hit.get("detail") is not None:
+        if isinstance(hit.get("detail"), dict):
             return hit["detail"]
         raise HavenError("DAILY_QUOTA_EXCEEDED",
                          QUOTA_MSG + "，未解锁未扣分。")
     try:
         detail = _api("GET", "/resources/" + urllib.parse.quote(slug, safe=""),
                       token, timeout=8, context=context) or {}
+        if not isinstance(detail, dict):
+            detail = {}
     except HavenError as e:
         if _is_quota_err(e):
             _mark_quota(context)
-            if hit.get("detail") is not None:
+            if isinstance(hit.get("detail"), dict):
                 return hit["detail"]  # 额度满仍返回缓存
         raise
     def _put(cache):
@@ -1164,10 +1212,10 @@ def resolve_resource(item, action, context):
     slug = str((item or {}).get("slug") or "").strip()
     if not slug:
         raise RuntimeError("资源标识缺失，重新检索再转存。")
-    try:
-        max_points = int(context.get("max_points",
-                                     (item or {}).get("max_points", 0)) or 0)
-    except (TypeError, ValueError):
+    # 最高允许积分：非法/负数按 0（只许已解锁/明确免费），不放大授权
+    max_points = _parse_points_value(
+        context.get("max_points", (item or {}).get("max_points", 0)))
+    if max_points is None:
         max_points = 0
     cache_path = _data_dir(context) / "unlocked.json"
     cache = _load_json(cache_path, {})
@@ -1184,9 +1232,12 @@ def resolve_resource(item, action, context):
         if hit.get("access_code"):
             out["password"] = hit["access_code"]
         return out
-    # 检索报价已带价格/已解锁状态时跳过详情直解锁（省 1 次计额度调用），
-    # 服务端 max_points 兜底超价；报价缺失才查详情。
-    if (item or {}).get("points_known"):
+    # 检索报价明确（已解锁/免费/付费且积分合法）时跳过详情直解锁
+    # （省 1 次计额度调用）；价格未知或报价字段非法先查详情，
+    # 详情仍未知停止自动解锁，绝不按免费发解锁请求。
+    item_state, item_points = _price_state(item or {})
+    if item_state == "owned" or ((item or {}).get("points_known")
+                                  and item_state != "unknown"):
         remark = str((item or {}).get("remark") or "")
         pan_guess = ""
         for kind_name in OFFLINE_PANS:
@@ -1194,8 +1245,8 @@ def resolve_resource(item, action, context):
                 pan_guess = kind_name
                 break
         detail = {"pan_type": pan_guess,
-                  "is_unlocked": bool((item or {}).get("is_unlocked")),
-                  "unlock_points": (item or {}).get("unlock_points") or 0,
+                  "is_unlocked": item_state == "owned",
+                  "unlock_points": item_points,
                   "title": (item or {}).get("title") or ""}
     else:
         try:
@@ -1206,20 +1257,23 @@ def resolve_resource(item, action, context):
             raise
     # 磁力/ED2K 与分享同路解锁：转存交本体离线、复制只回链接，
     # 不再要求 TTD OpenAPI 令牌，复制也不再报错
-    owned = bool(detail.get("is_unlocked"))
-    try:
-        price = int(detail.get("unlock_points") or 0)
-    except (TypeError, ValueError):
-        price = 0
+    price_state, price = _price_state(detail)
+    owned = price_state == "owned"
+    if price_state == "unknown":
+        return {"error": "price_changed",
+                "message": "栖影价格未知，未解锁未扣分；重新检索确认价格。"}
     if not owned and price > max_points:
         return {"error": "price_changed"}
+    # 服务端授权上限取最高允许积分与已确认报价的较小者：
+    # 确认前涨价（哪怕仍在限额内）由服务端拒超价，不多扣。
+    cap = 0 if owned else min(max_points, price)
     if _quota_exceeded_today(context):
         return _quota_resolve_result()
     balance_before = None  # 不再为算扣分多打一次 /me，按报价计
     try:
         data = _api("POST",
                     "/resources/%s/unlock" % urllib.parse.quote(slug, safe=""),
-                    token, body={"max_points": max_points}, timeout=10,
+                    token, body={"max_points": cap}, timeout=10,
                     context=context) or {}
     except HavenError as e:
         if e.code == "PRICE_EXCEEDS_LIMIT":
@@ -1233,7 +1287,8 @@ def resolve_resource(item, action, context):
     if not url:
         raise RuntimeError("解锁未返回链接，未转存；查积分流水确认扣分。")
     balance = data.get("points_left")
-    if data.get("already_owned") or owned or price == 0:
+    if _is_owned({"is_unlocked": data.get("already_owned")}) \
+            or owned or price == 0:
         spent = 0
     elif balance_before is not None and balance is not None:
         spent = max(0, int(balance_before) - int(balance))
@@ -1281,6 +1336,141 @@ def _slug_from_link(link):
     return ""
 
 
+_CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
+           "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+
+
+def _season_from_text(s):
+    """从正文/集数串提取季号集合：第2季 / S02E01 / Season 2。"""
+    s = str(s or "")
+    seasons = set()
+    for m in re.finditer(r"第\s*(\d+|[一二三四五六七八九十]+)\s*季", s):
+        v = m.group(1)
+        if v.isdigit():
+            seasons.add(int(v))
+        elif v in _CN_NUM:
+            seasons.add(_CN_NUM[v])
+        elif v.startswith("十") and len(v) == 2 and v[1] in _CN_NUM:
+            seasons.add(10 + _CN_NUM[v[1]])
+        elif v.endswith("十") and len(v) == 2 and v[0] in _CN_NUM:
+            seasons.add(_CN_NUM[v[0]] * 10)
+    for m in re.finditer(r"(?i)(?:^|[^a-z0-9])S(\d{1,2})(?:E\d|[^0-9]|$)", s):
+        seasons.add(int(m.group(1)))
+    for m in re.finditer(r"(?i)season\s*(\d{1,2})", s):
+        seasons.add(int(m.group(1)))
+    return seasons
+
+
+def _normalize_media_type(v):
+    s = str(v or "").strip().lower()
+    if s in ("movie", "film", "电影"):
+        return "movie"
+    if s in ("tv", "series", "剧集", "电视剧", "电视"):
+        return "tv"
+    return ""
+
+
+def _canonical_pan(pan):
+    pan = str(pan or "").strip()
+    return PAN_PROVIDER.get(pan, pan)
+
+
+def _norm_title(s):
+    return re.sub(r"[\s·・:：,，.。\-_/\\|()（）\[\]【】《》'\"“”‘’]+",
+                  "", str(s or "")).lower()
+
+
+def _row_tmdb(r):
+    v = (r or {}).get("tmdb_id")
+    if isinstance(v, bool) or v is None:
+        return ""
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    s = str(v).strip()
+    return s if s.isdigit() else ""
+
+
+def _row_seasons(r):
+    seasons = set()
+    for key in ("season", "season_number", "season_num"):
+        v = _parse_points_value((r or {}).get(key))
+        if v:
+            seasons.add(v)
+    for key in ("episode_range", "title", "remark"):
+        seasons |= _season_from_text((r or {}).get(key))
+    return seasons
+
+
+def _row_years(r):
+    years = set()
+    for key in ("year", "release_year", "first_air_date", "release_date",
+                "title", "media_title"):
+        for m in re.finditer(r"(?:19|20)\d{2}", str((r or {}).get(key) or "")):
+            years.add(m.group(0))
+    return years
+
+
+def _identity_check(info, r, strict_missing=True):
+    """正文已知标识作硬条件核对候选行。
+
+    TMDB/媒体类型/季号已知时，候选缺失或冲突直接排除（strict_missing
+    为假时只排除明确冲突，供 slug 精确链接路径用）；年份、片名明确
+    冲突同样排除。返回 (是否通过, 匹配分, 依据标记 dict)。
+    """
+    flags = {"title": False, "year": False, "size": False,
+             "sharer": False, "episodes": False, "tmdb": False}
+    score = 0
+    if info.get("tmdb_id"):
+        row_tmdb = _row_tmdb(r)
+        if row_tmdb != str(info["tmdb_id"]):
+            if row_tmdb or strict_missing:
+                return False, 0, flags
+        else:
+            flags["tmdb"] = True
+            score += 4
+    if info.get("media_type"):
+        row_type = _normalize_media_type((r or {}).get("media_type"))
+        if row_type != info["media_type"]:
+            if row_type or strict_missing:
+                return False, 0, flags
+    if info.get("season"):
+        row_seasons = _row_seasons(r)
+        if int(info["season"]) not in row_seasons:
+            if row_seasons or strict_missing:
+                return False, 0, flags
+    if info.get("title"):
+        want = _norm_title(info["title"])
+        titles = [_norm_title((r or {}).get(k))
+                  for k in ("media_title", "title")]
+        titles = [t for t in titles if t]
+        if want and any(want in t or t in want for t in titles):
+            flags["title"] = True
+            score += 2
+        elif titles:
+            return False, 0, flags  # 片名明确对不上，不认领
+    if info.get("year"):
+        row_years = _row_years(r)
+        if str(info["year"]) in row_years:
+            flags["year"] = True
+            score += 1
+        elif row_years:
+            return False, 0, flags  # 同名不同年份不认领
+    a, b = _size_gb(info.get("size")), _size_gb((r or {}).get("share_size"))
+    if a and b and abs(a - b) <= max(0.05, a * 0.02):
+        flags["size"] = True
+        score += 3
+    if info.get("sharer") and \
+            (((r or {}).get("user") or {}).get("nickname") or "") \
+            == info["sharer"]:
+        flags["sharer"] = True
+        score += 2
+    if info.get("episodes") and (r or {}).get("episode_range") and \
+            str(r["episode_range"]) in info["episodes"]:
+        flags["episodes"] = True
+        score += 1
+    return True, score, flags
+
+
 def _parse_channel_text(text):
     """解析栖影频道消息正文（HDHaven115 等）：片名/TMDB/网盘/大小/分享人。
 
@@ -1324,6 +1514,19 @@ def _parse_channel_text(text):
     m = re.search(r"集数\s*[:：]\s*([^\n]{1,40})", text)
     if m:
         info["episodes"] = m.group(1).strip()
+    m = re.search(r"类型\s*[:：]\s*(电影|剧集|电视剧|movie|tv)",
+                  text, re.I)
+    if m:
+        info["media_type"] = _normalize_media_type(m.group(1))
+    seasons = _season_from_text(text)
+    if len(seasons) == 1:
+        info["season"] = seasons.pop()
+        if not info.get("media_type"):
+            info["media_type"] = "tv"  # 有季号必是剧集
+    if not info.get("year"):
+        m = re.search(r"年份\s*[:：]\s*((?:19|20)\d{2})", text)
+        if m:
+            info["year"] = m.group(1)
     return info
 
 
@@ -1375,19 +1578,43 @@ def _claim_item(item, message, params, pan=""):
 def _fallback_by_text(message, params, token, context=None):
     """链接拿不到 slug 时，按正文片名/TMDB 回栖影检索认领（只查价）。
 
-    唯一或明显最佳匹配才返回 item 交本体按限额解锁；多条分不清
-    只回执不解锁，避免转错资源扣错分。
+    已知 TMDB/类型/季号/目标网盘作硬条件，标识冲突直接排除；
+    唯一且依据可靠、明显最佳、价格明确才返回 item 交本体按限额
+    解锁；同分、低匹配度或价格未知只回执提示人工确认，不解锁。
     """
     info = _parse_channel_text((message or {}).get("text"))
-    # /media/movie/<tmdb_id> 链接也能提供 TMDB 编号
+    name = info.get("title") or "栖影资源"
+    # /media/<type>/<tmdb_id> 链接提供 TMDB 编号与媒体类型；
+    # 正文、链接、本体结构化字段之间标识冲突时不自动认领。
+    conflict = False
     for link in (message or {}).get("links") or []:
         m = MEDIA_LINK_RE.search(str(link))
-        if m and not info.get("tmdb_id"):
-            info["tmdb_id"] = m.group(2)
-            info["feature"] = True
+        if not m:
+            continue
+        info["feature"] = True
+        if info.get("tmdb_id") and info["tmdb_id"] != m.group(2):
+            conflict = True
+        if info.get("media_type") and info["media_type"] != m.group(1):
+            conflict = True
+        info.setdefault("tmdb_id", m.group(2))
+        info.setdefault("media_type", m.group(1))
+    for key, val in (("tmdb_id", str((message or {}).get("tmdb_id") or "")),
+                     ("media_type", _normalize_media_type(
+                         (message or {}).get("media_type"))),
+                     ("season", _parse_points_value(
+                         (message or {}).get("season")) or ""),
+                     ("year", str((message or {}).get("year") or ""))):
+        if not val:
+            continue
+        if info.get(key) and str(info[key]) != str(val):
+            conflict = True
+        info.setdefault(key, val)
+    if conflict:
+        return {"claimed": True,
+                "summary": "栖影《%s》正文与链接标识冲突，未解锁未扣分；"
+                           "请人工确认后去影视探索手动选。" % name}
     if not info.get("feature") or not (info.get("tmdb_id") or info.get("title")):
         return None
-    name = info.get("title") or "栖影资源"
     if info.get("provider") in OFFLINE_PANS \
             and not _offline_enabled(params, info["provider"]):
         return {"claimed": True,
@@ -1404,6 +1631,10 @@ def _fallback_by_text(message, params, token, context=None):
         qs["tmdb_id"] = info["tmdb_id"]
     else:
         qs["q"] = info["title"][:100]
+    if info.get("media_type"):
+        qs["type"] = info["media_type"]
+    if info.get("season"):
+        qs["season"] = int(info["season"])
     if text_pan in OFFLINE_PANS:
         qs["pan"] = text_pan
     elif want in PAN_QUERY and not _any_offline_enabled(params):
@@ -1444,12 +1675,13 @@ def _fallback_by_text(message, params, token, context=None):
     rows = data if isinstance(data, list) else (data.get("items") or [])
     scored = []
     for r in rows:
-        if r.get("validate_status") == "invalid":
+        if not isinstance(r, dict) or r.get("validate_status") == "invalid":
             continue
         pan = (r.get("pan_type") or "").strip()
-        # 正文写了网盘就只认该网盘；正文 115/光鸭时 ED2K/磁力同片
-        # 不顶替，避免频道 115 消息转成离线下载。
-        if text_pan and pan != text_pan:
+        # 正文写了网盘就只认该网盘（光鸭/guangya 同一网盘）；
+        # 正文 115/光鸭时 ED2K/磁力同片不顶替，避免频道 115
+        # 消息转成离线下载。目标网盘不一致同样排除。
+        if text_pan and _canonical_pan(pan) != _canonical_pan(text_pan):
             continue
         if pan in OFFLINE_PANS and not _offline_enabled(params, pan):
             continue
@@ -1460,36 +1692,64 @@ def _fallback_by_text(message, params, token, context=None):
         if want in ED2K_TARGETS and pan not in OFFLINE_PANS \
                 and item["provider"] != want:
             continue
-        score = 0
-        if info.get("tmdb_id") and str(r.get("tmdb_id") or "") == info["tmdb_id"]:
-            score += 4
-        rtitle = (r.get("media_title") or r.get("title") or "")
-        if info.get("title") and info["title"] in rtitle:
-            score += 2
-        if info.get("year") and info["year"] in str(r.get("title") or ""):
-            score += 1
-        a, b = _size_gb(info.get("size")), _size_gb(r.get("share_size"))
-        if a and b and abs(a - b) <= max(0.05, a * 0.02):
-            score += 3
-        if info.get("sharer") and \
-                ((r.get("user") or {}).get("nickname") or "") == info["sharer"]:
-            score += 2
-        if info.get("episodes") and r.get("episode_range") and \
-                str(r["episode_range"]) in info["episodes"]:
-            score += 1
-        scored.append((score, item, pan))
+        # 已知 TMDB/类型/季号/目标网盘作硬条件，标识冲突直接排除，
+        # 唯一候选也不能认领错误作品。
+        ok, score, flags = _identity_check(info, r)
+        if not ok:
+            continue
+        scored.append((score, item, pan, flags))
     if not scored:
         return {"claimed": True,
-                "summary": "栖影《%s》站内没找到对应资源，未解锁未扣分。" % name}
+                "summary": "栖影《%s》站内没找到标识一致的对应资源，"
+                           "未解锁未扣分；请人工确认后去影视探索手动选。"
+                           % name}
     scored.sort(key=lambda x: -x[0])
     best = scored[0]
-    tied = [x for x in scored if x[0] == best[0]
-            and x[1]["slug"] != best[1]["slug"]]
-    if tied:
+    # 同分/接近同分分不清是哪条，只提示人工确认，不交本体解锁。
+    if len(scored) > 1 and best[0] - scored[1][0] < 2:
         return {"claimed": True,
-                "summary": "栖影《%s》有 %d 条同等匹配，未解锁未扣分；去影视探索手动选。"
-                           % (name, len(tied) + 1)}
-    return _claim_item(best[1], message, params, pan=best[2])
+                "summary": "栖影《%s》有多条接近匹配，未解锁未扣分；"
+                           "请人工确认后去影视探索手动选。" % name}
+    # 缺少可靠依据（低匹配度）同样不自动认领：有 TMDB 须另有
+    # 片名/大小/分享人佐证；无 TMDB 须片名对上且有年份/大小/
+    # 分享人之一佐证。
+    flags = best[3]
+    if info.get("tmdb_id"):
+        reliable = flags["tmdb"] and (flags["title"] or flags["size"]
+                                      or flags["sharer"])
+    else:
+        reliable = flags["title"] and (flags["year"] or flags["size"]
+                                        or flags["sharer"]) \
+            and best[0] >= 4
+    if not reliable:
+        return {"claimed": True,
+                "summary": "栖影《%s》匹配依据不足，未解锁未扣分；"
+                           "请人工确认后去影视探索手动选。" % name}
+    item, pan = best[1], best[2]
+    # 价格未知先查详情确认，仍未知或详情标识对不上不交本体解锁。
+    if not item.get("points_known"):
+        try:
+            detail = _detail_cached(item["slug"], token, context)
+        except Exception as e:
+            if _is_quota_err(e):
+                _mark_quota(context)
+                return _quota_message_result()
+            return {"claimed": True,
+                    "summary": "栖影《%s》价格未知且详情查询失败（%s），"
+                               "未解锁未扣分；请人工确认。" % (name, e)}
+        ok, _score, _flags = _identity_check(info, detail)
+        detail_item = _quote_item(
+            detail, params,
+            target_override=want if want in ED2K_TARGETS else None)
+        if not ok or not detail_item \
+                or _canonical_pan(detail.get("pan_type")) \
+                != _canonical_pan(pan) \
+                or not detail_item.get("points_known"):
+            return {"claimed": True,
+                    "summary": "栖影《%s》价格未知，未解锁未扣分；"
+                               "请人工确认后去影视探索手动选。" % name}
+        item = detail_item
+    return _claim_item(item, message, params, pan=pan)
 
 
 def handle_message(message, context):
@@ -1514,7 +1774,26 @@ def handle_message(message, context):
     if slug:
         try:
             detail = _detail_cached(slug, token, context)
-            return _claim_item(_quote_item(detail, params), message, params,
+            item = _quote_item(detail, params)
+            # 价格未知（详情已查仍未知）或与正文标识明确冲突时，
+            # 不交本体自动解锁，只回执提示人工确认。
+            if item and not item.get("points_known"):
+                return {"claimed": True,
+                        "summary": "栖影资源价格未知，未解锁未扣分；"
+                                   "请人工确认后去影视探索手动选。"}
+            if item and info.get("feature"):
+                # slug 本身是精确标识，只拦 TMDB/类型/季号的明确
+                # 冲突，不因详情标题/年份写法不同误拦。
+                hard = {k: info[k] for k in
+                        ("tmdb_id", "media_type", "season")
+                        if info.get(k)}
+                ok, _s, _f = _identity_check(hard, detail,
+                                             strict_missing=False)
+                if not ok:
+                    return {"claimed": True,
+                            "summary": "栖影资源与正文标识冲突，"
+                                       "未解锁未扣分；请人工确认。"}
+            return _claim_item(item, message, params,
                                pan=(detail.get("pan_type") or "").strip())
         except Exception as e:
             if _is_quota_err(e):

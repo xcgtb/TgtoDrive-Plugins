@@ -1,4 +1,6 @@
 """有新集自动转存到所选网盘。"""
+
+__version__ = "1.10.12"
 import contextlib
 import fcntl
 import hashlib
@@ -124,6 +126,147 @@ def _season_mismatch(sub, season):
     except (TypeError, ValueError):
         want = 0
     return bool(want > 0 and season and int(season) != want)
+
+
+def _nonneg_int(value):
+    """非负整数解析：合法返回 int，缺失/非法/负数/布尔/小数返回 None。"""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, float):
+        return int(value) if value >= 0 and value.is_integer() else None
+    if isinstance(value, str) and re.fullmatch(r'\+?\d+', value.strip()):
+        return int(value.strip())
+    return None
+
+
+def _cap_value(value):
+    """积分上限单级解析：未设置（None/空串）返回 None 不参与取最小；
+    显式 0 保持 0；非法值返回 0（禁止付费，只放已确认免费/已解锁）。"""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    parsed = _nonneg_int(value)
+    return parsed if parsed is not None else 0
+
+
+def _effective_cap(values, default=10):
+    """多级上限取最小：只有全部未设置才用默认值，任一级 0/非法即为 0。"""
+    caps = [c for c in (_cap_value(v) for v in values) if c is not None]
+    return min(caps) if caps else default
+
+
+def _pref_dict(obj):
+    pref = (obj or {}).get('preferences') if isinstance(obj, dict) else None
+    return pref if isinstance(pref, dict) else {}
+
+
+def _pref_cap(obj):
+    """preferences 里的上限原值；preferences 本身畸形按非法值处理（禁付费）。"""
+    if not isinstance(obj, dict):
+        return None
+    pref = obj.get('preferences')
+    if pref is None:
+        return None
+    if not isinstance(pref, dict):
+        return 'invalid'
+    return pref.get('max_points')
+
+
+def _rule_enabled(rule):
+    if not isinstance(rule, dict):
+        return False
+    enabled = rule.get('enabled')
+    if enabled is None:
+        return True
+    if enabled is False or enabled == 0 and not isinstance(enabled, bool):
+        return False
+    if isinstance(enabled, str) and enabled.strip().lower() in (
+            'false', '0', 'no', 'off'):
+        return False
+    return True
+
+
+def _rules_of(sub):
+    """启用中的网盘规则（同网盘只取第一条）。
+
+    区分旧订阅无规则与已有规则全部停用：rules 缺失/为空才补默认网盘
+    （target_provider 或 115）；rules 非空但全部停用/无目标网盘时返回
+    空列表，绝不补默认网盘转存。"""
+    sub = sub if isinstance(sub, dict) else {}
+    raw = sub.get('rules')
+    if raw is None or raw == []:
+        return [{'target_provider': sub.get('target_provider') or '115'}]
+    if not isinstance(raw, list):
+        return []
+    seen, out = set(), []
+    for rule in raw:
+        if not _rule_enabled(rule):
+            continue
+        target = rule.get('target_provider')
+        if not target or target in seen:
+            continue
+        seen.add(target)
+        out.append(rule)
+    return out
+
+
+def _cap_for(sub, rule, global_cap=None):
+    """有效积分上限 = min(全局, 订阅偏好, 网盘规则, 网盘偏好)，
+    未设置的层级不参与；全未设置默认 10（全局未设置亦默认 10）。"""
+    return _effective_cap([
+        global_cap, _pref_cap(sub),
+        (rule or {}).get('max_points') if isinstance(rule, dict) else None,
+        _pref_cap(rule)])
+
+
+def _price_of(obj):
+    """候选价格：返回 (标价或 None, 是否已解锁, 实际成本或 None)。
+
+    只有显式 unlock_points=0 才算已确认免费，is_unlocked 才算已解锁；
+    价格缺失/非法/负数一律未知（成本 None），未知不自动付费转存/解锁。"""
+    obj = obj if isinstance(obj, dict) else {}
+    owned = obj.get('is_unlocked') in (True, 1, 'true', 'True')
+    price = _nonneg_int(obj.get('unlock_points')) \
+        if 'unlock_points' in obj else None
+    return price, owned, (0 if owned else price)
+
+
+def _first_nonneg(payload, keys, nested_user=False):
+    if not isinstance(payload, dict):
+        return None
+    for key in keys:
+        value = _nonneg_int(payload.get(key))
+        if value is not None:
+            return value
+    if nested_user and isinstance(payload.get('user'), dict):
+        return _first_nonneg(payload['user'], keys)
+    return None
+
+
+def _balance_of(payload, include_points=False):
+    """接口返回的实际余额；字段缺失/非法返回 None（不冒充 0）。"""
+    keys = ['balance', 'points_balance', 'remaining_points',
+            'points_remaining', 'user_points']
+    if include_points:
+        keys.append('points')
+    return _first_nonneg(payload, keys, nested_user=True)
+
+
+def _charged_of(payload):
+    """接口确认的实际扣分；未返回返回 None（未确认，不拿标价冒充）。"""
+    return _first_nonneg(payload, ['points_used', 'used_points',
+                                   'charged_points', 'points_charged',
+                                   'deducted_points', 'cost_points'])
+
+
+class _HavenError(RuntimeError):
+    """栖影接口错误：definite=True 表示服务端明确拒绝（未扣分，可重试）；
+    超时/断连/5xx/格式异常为结果不明，禁止盲目重新解锁。"""
+    def __init__(self, message, status=None, definite=False):
+        super().__init__(message)
+        self.status = status
+        self.definite = definite
 
 
 def atomic(path, body, mode=0o644):
@@ -370,7 +513,6 @@ def chase_fix(params, context=None):
     if not token:
         raise RuntimeError('请先创建 OpenAPI 令牌并填到插件设置。')
     base = (params.get('base') or 'http://127.0.0.1:12366').rstrip('/')
-    max_pts = 10
     def req(path, method='GET', data=None):
         r = urllib.request.Request(base + path, method=method,
             data=json.dumps(data).encode() if data is not None else None,
@@ -384,16 +526,6 @@ def chase_fix(params, context=None):
     cands = _rows(req('/api/media/subscriptions/candidates?limit=200'))
     subs = {s['id']: s for s in _rows(req('/api/media/subscriptions'))}
     disk_label = {'115': '115 网盘', 'guangya': '光鸭云盘', '123': '123 云盘'}
-    def rules_of(sub):
-        rules = [r for r in (sub.get('rules') or []) if r.get('enabled') is not False and r.get('target_provider')]
-        if not rules:
-            rules = [{'target_provider': sub.get('target_provider') or '115'}]
-        # 同网盘多条规则只取第一条，避免重复转存
-        seen, out = set(), []
-        for r in rules:
-            if r['target_provider'] not in seen:
-                seen.add(r['target_provider']); out.append(r)
-        return out
     def cand_target(c, sub):
         cand = c.get('candidate') or {}
         return cand.get('target_provider') or c.get('target_provider') or cand.get('provider') or c.get('provider') or sub.get('target_provider') or '115'
@@ -426,12 +558,8 @@ def chase_fix(params, context=None):
     for _sid, _sub in subs.items():
         if not _sub.get('enabled'):
             continue
-        for _rule in rules_of(_sub):
-            _pref = {**(_sub.get('preferences') or {}),
-                     **(_rule.get('preferences') or {})}
-            _cap = _rule.get('max_points')
-            if _cap is None:
-                _cap = _pref.get('max_points') or max_pts
+        for _rule in _rules_of(_sub):
+            _cap = _cap_for(_sub, _rule)
             detail[(_sid, _rule['target_provider'])] = {
                 'count': 0, 'latest': 0, 'sources': set(), 'reasons': {},
                 'min_pts': None, 'cap': _cap, 'have': have.get(
@@ -447,8 +575,8 @@ def chase_fix(params, context=None):
         cand = c.get('candidate') or {}
         info = _cand_episode(c)
         e = info['end']
-        pts = cand.get('unlock_points') or 0
-        for rule in rules_of(subs[sid]):
+        _price, _owned, pts = _price_of(cand)
+        for rule in _rules_of(subs[sid]):
             target = rule['target_provider']
             # 候选归属：rule id 匹配优先，其次 target_provider，其次 supported_targets
             rid = cand.get('subscription_rule_id')
@@ -465,7 +593,7 @@ def chase_fix(params, context=None):
                 continue
             st = detail.setdefault((sid, target), {
                 'count': 0, 'latest': 0, 'sources': set(), 'reasons': {},
-                'min_pts': None, 'cap': max_pts,
+                'min_pts': None, 'cap': _cap_for(subs[sid], rule),
                 'have': have.get((sid, target), 0)})
             st['count'] += 1
             st['latest'] = max(st['latest'], e)
@@ -476,7 +604,7 @@ def chase_fix(params, context=None):
             if _season_mismatch(subs[sid], info['season']):
                 _reason(st, '季号不符')
                 continue
-            pref = {**(subs[sid].get('preferences') or {}), **(rule.get('preferences') or {})}
+            pref = {**_pref_dict(subs[sid]), **_pref_dict(rule)}
             sharer = (pref.get('sharer') or '').strip()
             if sharer and sharer not in (cand.get('sharer') or (cand.get('raw') or {}).get('user', {}).get('nickname', '')):
                 _reason(st, '分享者不符')
@@ -485,12 +613,13 @@ def chase_fix(params, context=None):
             if kws and not all(k.lower() in (cand.get('remark') or '').lower() for k in kws):
                 _reason(st, '必含关键词不符')
                 continue
-            cap = rule.get('max_points')
-            if cap is None:
-                cap = pref.get('max_points') or max_pts
+            cap = _cap_for(subs[sid], rule)
             st['cap'] = cap
             if e <= have.get((sid, target), 0):
                 _reason(st, '已有集数不低于候选')
+                continue
+            if pts is None:
+                _reason(st, '价格未知')
                 continue
             if st['min_pts'] is None or pts < st['min_pts']:
                 st['min_pts'] = pts
@@ -523,11 +652,15 @@ def chase_fix(params, context=None):
             lines.append('《%s》已暂停，跳过（未查 TG/Re0、栖影）'
                          % sub.get('title'))
             continue
-        for rule in rules_of(sub):
+        if not _rules_of(sub):
+            lines.append('TG/Re0·《%s》跳过：网盘规则全部停用，未转存'
+                         % sub.get('title'))
+            continue
+        for rule in _rules_of(sub):
             target = rule['target_provider']
             st = detail.get((sid, target)) or {
                 'count': 0, 'latest': 0, 'sources': set(), 'reasons': {},
-                'min_pts': None, 'cap': max_pts, 'have': 0}
+                'min_pts': None, 'cap': _cap_for(sub, rule), 'have': 0}
             latest = ('第%s集' % st['latest']) if st['latest'] else '集数未知'
             src = '、'.join(sorted(st['sources'])) or 'TG/Re0'
             pts_txt = ('新集候选最低%s分，上限%s分'
@@ -548,7 +681,7 @@ def chase_fix(params, context=None):
                 '%s；%s' % (sub.get('title'), disk_label.get(target, target),
                             src, st['count'], latest, st['have'],
                             pts_txt, result))
-    lines += hdhaven_chase(params, context, subs, have, rules_of, disk_label,
+    lines += hdhaven_chase(params, context, subs, have, _rules_of, disk_label,
                            req, ledger, ledger_path)
     return '追更完成：\n' + '\n'.join(lines)
 
@@ -580,13 +713,8 @@ def _hdhaven_token(params, context):
 
 def _global_cap(params):
     """全局上限：未设置默认 10，显式 0 保留 0，非法值按 0 不扣分。"""
-    v = (params or {}).get('hdhaven_global_max_points')
-    if v is None or v == '':
-        return 10
-    try:
-        return int(v)
-    except (TypeError, ValueError):
-        return 0
+    return _effective_cap(
+        [(params or {}).get('hdhaven_global_max_points')])
 
 
 def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
@@ -596,9 +724,12 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
     额度优化：按订阅 interval_minutes 到期才查（心跳 5 分钟只扫到期），
     一部剧一次查询本地分网盘，结果缓存 30 分钟；读栖影插件额度熔断，
     每日联动子预算（默认 100 次计额度调用）本地计数，满了停联动保频道。
-    积分上限 = min(全局, 订阅, 网盘规则)，全局默认 10。
+    积分上限 = min(全局, 订阅, 网盘规则, 网盘偏好)，全局默认 10；
+    筛选、日志与发给服务端的 max_points 用同一结果。解锁发请求前
+    预留本轮名额（≤10）并落账尝试，成功立即保存链接并按接口实际
+    余额更新，结果不明先核对不盲目重解锁，已有链接重试不占名额。
     """
-    import json, time, urllib.parse, urllib.request
+    import json, time, urllib.error, urllib.parse, urllib.request
     if params.get('hdhaven_enabled', True) is False:
         return ['栖影联动已关闭，跳过']
     if HDHAVEN_APP_KEY.startswith('__'):
@@ -636,6 +767,10 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         except Exception:
             pass
 
+    def save_ledger():
+        ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        _save_json_locked(ledger_path, ledger)
+
     def haven(path, method='GET', body=None, counted=True):
         if counted:
             if state.get('quota_used', 0) >= budget:
@@ -654,16 +789,50 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         try:
             with urllib.request.urlopen(r, timeout=20) as resp:
                 payload = json.loads(resp.read().decode('utf-8', 'replace'))
+        except urllib.error.HTTPError as exc:
+            raw = ''
+            try:
+                raw = exc.read().decode('utf-8', 'replace')
+            except Exception:
+                pass
+            msg = ''
+            try:
+                doc = json.loads(raw)
+                if isinstance(doc, dict):
+                    msg = str(doc.get('message') or doc.get('error')
+                              or doc.get('code') or '')
+            except Exception:
+                pass
+            if 'DAILY_QUOTA' in msg or 'DAILY_QUOTA' in raw:
+                state['quota_used'] = budget
+            # 4xx 明确拒绝（未扣分）与超时/5xx 结果不明分开记账
+            raise _HavenError(
+                msg or '栖影接口返回 %d' % exc.code, status=exc.code,
+                definite=exc.code in (400, 401, 403, 404, 409, 422, 429))
         except Exception as exc:
             if 'DAILY_QUOTA' in str(exc):
                 state['quota_used'] = budget
-            raise
-        return payload.get('data', payload)
+            raise _HavenError(str(exc) or '栖影接口请求失败')
+        if isinstance(payload, dict) and (
+                payload.get('success') is False
+                or payload.get('ok') is False
+                or (payload.get('code') not in (None, 0, 200, '0', '200')
+                    and (payload.get('message') or payload.get('error')))):
+            msg = str(payload.get('message') or payload.get('error')
+                      or payload.get('code') or '栖影接口返回失败')
+            if 'DAILY_QUOTA' in msg:
+                state['quota_used'] = budget
+            raise _HavenError(msg, status=200, definite=True)
+        return payload.get('data', payload) \
+            if isinstance(payload, dict) else payload
 
     # 无到期订阅整轮零接口（含 /me）
     _due = False
     for _sid, _sub in subs.items():
         if not _sub.get('enabled') or not (_sub.get('tmdb_id') or _sub.get('external_id')):
+            continue
+        if not any(r['target_provider'] in ('115', 'guangya')
+                   for r in rules_of(_sub)):
             continue
         try:
             _iv = max(30, min(int(_sub.get('interval_minutes') or 360), 10080))
@@ -685,9 +854,17 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 _iv = 360
             _left = max(0, _iv - (now - int(
                 state['last_check'].get(str(_sid)) or 0)) // 60)
-            out.append('栖影·《%s》跳过：未到检查间隔（每%d分钟查，'
-                       '约%d分钟后再查），本轮未查最新集'
-                       % (_sub.get('title'), _iv, _left))
+            if not rules_of(_sub):
+                out.append('栖影·《%s》跳过：网盘规则全部停用，未解锁'
+                           % _sub.get('title'))
+            elif not any(r['target_provider'] in ('115', 'guangya')
+                         for r in rules_of(_sub)):
+                out.append('栖影·《%s》跳过：栖影联动只查 115/光鸭，'
+                           '本订阅网盘不在内' % _sub.get('title'))
+            else:
+                out.append('栖影·《%s》跳过：未到检查间隔（每%d分钟查，'
+                           '约%d分钟后再查），本轮未查最新集'
+                           % (_sub.get('title'), _iv, _left))
         out.append('栖影联动子预算 %d/%d'
                    % (state.get('quota_used', 0), budget))
         return out
@@ -695,11 +872,52 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
     balance = None
     try:
         me = haven('/me', counted=False)
-        balance = me.get('points')
+        balance = _balance_of(me, include_points=True)
     except Exception as exc:
         return ['栖影联动跳过：查账号失败（%s），未解锁未扣分' % exc]
     pan_of = {'115': '115', 'guangya': 'guangya'}
     unlocked_this_round = 0
+
+    def do_transfer(desc, sid, target, e, slug, url, code, reused):
+        """转存并记账；已有链接复用不解锁、不占本轮解锁名额。"""
+        ent = ledger.get(slug) if slug else None
+        if not isinstance(ent, dict):
+            ent = {}
+            ledger[slug] = ent
+        ent.update({'subscription_id': sid, 'target': target, 'episode': e,
+                    'share_url': url, 'access_code': code,
+                    'at': int(time.time())})
+        ent['transfer_attempts'] = (
+            _nonneg_int(ent.get('transfer_attempts')) or 0) + 1
+        try:
+            r = req('/api/media/resources/transfer', 'POST',
+                    {'source': 'plugin:ttd-hdhaven:hdhaven',
+                     'provider': target, 'target_provider': target,
+                     'share_url': url})
+        except Exception as exc:
+            ent['transferred'] = False
+            ent['transfer_state'] = 'failed'
+            try:
+                save_ledger()
+            except Exception:
+                pass
+            lines.append(desc + (
+                ' 复用已解锁链接转存失败（未重复解锁）：%s' % exc
+                if reused else
+                ' 已解锁但转存失败，链接已保存下轮复用不重复解锁：%s' % exc))
+            return
+        ent['transferred'] = True
+        ent['transfer_state'] = 'transferred'
+        saved = True
+        try:
+            save_ledger()
+        except Exception:
+            saved = False
+        have[(sid, target)] = max(have.get((sid, target), 0), e)
+        lines.append(desc + (
+            ' 已复用已解锁链接转存：%s' if reused else ' 已解锁转存：%s')
+            % (r.get('message', '已转存') if isinstance(r, dict)
+               else '已转存') + ('' if saved else '（账本保存失败）'))
     skipped_not_due = 0
     for sid in sorted(subs):
         sub = subs[sid]
@@ -709,7 +927,12 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         if not tmdb:
             lines.append('栖影·%s 跳过：订阅无 TMDB ID' % sub.get('title'))
             continue
-        rules = [r for r in rules_of(sub) if r['target_provider'] in pan_of]
+        all_rules = rules_of(sub)
+        if not all_rules:
+            lines.append('栖影·《%s》跳过：网盘规则全部停用，未解锁'
+                         % sub.get('title'))
+            continue
+        rules = [r for r in all_rules if r['target_provider'] in pan_of]
         if not rules:
             lines.append('栖影·《%s》跳过：栖影联动只查 115/光鸭，'
                          '本订阅网盘不在内' % sub.get('title'))
@@ -774,16 +997,13 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         for rule in rules:
             target = rule['target_provider']
             label = disk_label.get(target, target)
-            pref = {**(sub.get('preferences') or {}),
-                    **(rule.get('preferences') or {})}
-            caps = [global_cap]
-            for v in (pref.get('max_points'), rule.get('max_points')):
-                if v is not None:
-                    caps.append(int(v))
-            cap = min(caps)
+            pref = {**_pref_dict(sub), **_pref_dict(rule)}
+            cap = _cap_for(sub, rule, global_cap)
             have_ep = have.get((sid, target), 0)
             cands = []
             for row in rows:
+                if not isinstance(row, dict):
+                    continue
                 if (row.get('provider') or '').strip() != pan_of[target]:
                     continue
                 if '离线到' in (row.get('remark') or ''):
@@ -795,8 +1015,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 if _season_mismatch(sub, info['season']):
                     continue
                 e = info['end']
-                pts = int(row.get('unlock_points') or 0)
-                owned = bool(row.get('is_unlocked'))
+                price, owned, cost = _price_of(row)
                 sharer = row.get('sharer') or ''
                 want_sharer = (pref.get('sharer') or '').strip()
                 if want_sharer and want_sharer not in sharer:
@@ -804,7 +1023,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 kws = pref.get('must_contain') or rule.get('must_contain') or []
                 if kws and not all(k.lower() in text.lower() for k in kws):
                     continue
-                cands.append((e, 0 if owned else pts, row, info))
+                cands.append((e, cost if cost is not None else 10 ** 9,
+                              row, info, price, owned, cost))
             cands.sort(key=lambda x: (-x[0], x[1]))
             new = [c for c in cands if c[0] > have_ep]
             if not new:
@@ -815,9 +1035,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                              % (sub.get('title'), label, len(cands),
                                 top, have_ep, cap))
                 continue
-            e, cost, row, info = new[0]
-            pts = int(row.get('unlock_points') or 0)
-            owned = bool(row.get('is_unlocked'))
+            e, _sort_cost, row, info, price, owned, cost = new[0]
             desc = ('栖影·《%s》→%s：来源栖影，候选%d条，最新第%s集（%s）'
                     '%s %s分 分享者%s 已有第%s集 上限%s分'
                     % (sub.get('title'), label, len(cands), e,
@@ -825,55 +1043,139 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                        row.get('resolution') if isinstance(
                            row.get('resolution'), str) else ' '.join(
                            row.get('resolution') or []),
-                       0 if owned else pts,
+                       0 if owned else (price if price is not None
+                                        else '未知'),
                        ((row.get('user') or {}).get('nickname') or ''),
                        have_ep, cap))
-            if not owned and pts > cap:
+            slug = str(row.get('slug') or '')
+            ent = ledger.get(slug) if slug else None
+            if not isinstance(ent, dict):
+                ent = None
+            if ent and ent.get('share_url'):
+                # 已有链接：只重试转存，不重复解锁、不占名额、不受上限/余额拦
+                url = str(ent['share_url'])
+                code = ent.get('access_code') or ''
+                if code and 'password=' not in url:
+                    url += ('&' if '?' in url else '?') + 'password=' + code
+                do_transfer(desc, sid, target, e, slug, url, code, True)
+                continue
+            if cost is None:
+                lines.append(desc + ' 跳过：价格未知，未解锁')
+                continue
+            if cost > cap:
                 lines.append(desc + ' 跳过：积分超上限，未解锁')
                 continue
-            if balance is not None and not owned and pts > balance:
+            if balance is not None and cost > balance:
                 lines.append(desc + ' 跳过：栖影积分余额%s不足，未解锁' % balance)
                 continue
+            if not slug:
+                lines.append(desc + ' 跳过：资源标识缺失，未解锁')
+                continue
+            unknown_retry = False
+            if ent and ent.get('unlock_state') in ('unknown', 'attempting'):
+                if not owned:
+                    lines.append(desc + ' 跳过：上次解锁结果不明，未重复解锁，'
+                                 '请人工核对栖影扣分/已解锁状态')
+                    continue
+                unknown_retry = True  # 已核对为已解锁，只以 0 分上限取链接
             if unlocked_this_round >= 10:
                 lines.append(desc + ' 跳过：本轮解锁已达10个上限，下轮再处理')
                 continue
-            slug = row.get('slug') or ''
-            ent = ledger.get(slug) if slug else None
+            if state.get('quota_used', 0) >= budget:
+                lines.append(desc + ' 跳过：联动子预算已用完，未解锁')
+                continue
+            # 发请求前预留本轮名额与子预算，并落账解锁尝试：
+            # 转存失败/进程中断也不丢计数，结果不明下轮先核对。
+            unlocked_this_round += 1
+            state['quota_used'] = state.get('quota_used', 0) + 1
+            ledger[slug] = {
+                **(ent or {}), 'subscription_id': sid, 'target': target,
+                'episode': e, 'points': (ent or {}).get('points') or 0,
+                'points_listed': price, 'share_url': '', 'access_code': '',
+                'transferred': False, 'unlock_state': 'attempting',
+                'unlock_attempts': (
+                    _nonneg_int((ent or {}).get('unlock_attempts')) or 0) + 1,
+                'transfer_state': 'pending', 'at': int(time.time())}
             try:
-                if ent and ent.get('share_url') and not ent.get('transferred'):
-                    url, code = ent['share_url'], ent.get('access_code') or ''
-                else:
-                    got = haven('/resources/%s/unlock'
-                                % urllib.parse.quote(slug, safe=''),
-                                method='POST', body={'max_points': cap})
-                    url = (got.get('url') or '').strip().splitlines()[0].strip() \
-                        if got.get('url') else ''
-                    code = got.get('access_code') or ''
-                if not url:
-                    lines.append(desc + ' 解锁未返回分享链接，未转存')
-                    continue
-                if code and 'password=' not in url:
-                    url += ('&' if '?' in url else '?') + 'password=' + code
-                # 先记账本再转存（原子写+锁）：失败下轮只重试转存不重复解锁
-                ledger[slug] = {'subscription_id': sid, 'target': target,
-                                'episode': e, 'points': 0 if owned else pts,
-                                'share_url': url, 'access_code': code,
-                                'transferred': False, 'at': int(time.time())}
-                ledger_path.parent.mkdir(parents=True, exist_ok=True)
-                _save_json_locked(ledger_path, ledger)
-                r = req('/api/media/resources/transfer', 'POST',
-                        {'source': 'plugin:ttd-hdhaven:hdhaven',
-                         'provider': target, 'target_provider': target,
-                         'share_url': url})
-                ledger[slug]['transferred'] = True
-                _save_json_locked(ledger_path, ledger)
-                unlocked_this_round += 1
-                if balance is not None and not owned:
-                    balance -= pts
-                have[(sid, target)] = max(have_ep, e)
-                lines.append(desc + ' 已解锁转存：%s' % r.get('message', '已转存'))
+                save_ledger()
             except Exception as exc:
-                lines.append(desc + ' 解锁/转存失败：%s' % exc)
+                # 尝试记账落不了盘就不发请求，避免扣分后无账可核对
+                unlocked_this_round -= 1
+                state['quota_used'] -= 1
+                lines.append(desc + ' 跳过：账本保存失败，未解锁（%s）' % exc)
+                continue
+            save_state()
+            try:
+                got = haven('/resources/%s/unlock'
+                            % urllib.parse.quote(slug, safe=''),
+                            method='POST',
+                            body={'max_points': 0 if unknown_retry else cap},
+                            counted=False)
+            except _HavenError as exc:
+                unknown = unknown_retry or not exc.definite
+                ledger[slug]['unlock_state'] = \
+                    'unknown' if unknown else 'failed'
+                ledger[slug]['last_error'] = str(exc)[:200]
+                ledger[slug]['at'] = int(time.time())
+                save_ledger()
+                save_state()
+                lines.append(desc + (
+                    ' 解锁结果不明（%s），未转存，下轮先核对不盲目重解锁' % exc
+                    if unknown else ' 解锁失败（%s），未转存' % exc))
+                continue
+            got = got if isinstance(got, dict) else {}
+            raw_url = got.get('url') or got.get('share_url') or ''
+            url = str(raw_url).strip().splitlines()[0].strip() \
+                if str(raw_url).strip() else ''
+            code = got.get('access_code') or ''
+            if not url:
+                ledger[slug]['unlock_state'] = 'unknown'
+                ledger[slug]['last_error'] = '解锁未返回分享链接'
+                ledger[slug]['at'] = int(time.time())
+                save_ledger()
+                save_state()
+                lines.append(desc + ' 解锁未返回分享链接，结果不明，未转存，'
+                             '下轮先核对不盲目重解锁')
+                continue
+            if code and 'password=' not in url:
+                url += ('&' if '?' in url else '?') + 'password=' + code
+            # 成功后立即保存链接，并按接口实际余额更新（转存成败不影响记账）
+            charged = _charged_of(got)
+            resp_balance = _balance_of(got)
+            balance_estimated = False
+            if resp_balance is not None:
+                balance = resp_balance
+            else:
+                refreshed = None
+                try:
+                    refreshed = _balance_of(
+                        haven('/me', counted=False), include_points=True)
+                except Exception:
+                    refreshed = None
+                if refreshed is not None:
+                    balance = refreshed
+                elif balance is not None:
+                    balance = max(0, balance - (
+                        charged if charged is not None else cost))
+                    balance_estimated = True
+                else:
+                    balance_estimated = True
+            ledger[slug].update({
+                'share_url': url, 'access_code': code,
+                'unlock_state': 'unlocked',
+                'points': charged if charged is not None else cost,
+                'points_listed': price, 'points_charged': charged,
+                'charge_confirmed': charged is not None,
+                'balance_after': balance,
+                'balance_estimated': balance_estimated,
+                'transferred': False, 'transfer_state': 'pending',
+                'at': int(time.time())})
+            try:
+                save_ledger()
+            except Exception:
+                pass  # 已扣分，先转存；do_transfer 会再尝试落账
+            save_state()
+            do_transfer(desc, sid, target, e, slug, url, code, False)
     save_state()
     used = state.get('quota_used', 0)
     if used >= budget:
@@ -1066,22 +1368,16 @@ def _list_subs(params, context):
         pass
     out = []
     for s in subs:
-        rules = [r for r in (s.get('rules') or [])
-                 if r.get('enabled') is not False and r.get('target_provider')]
-        if not rules:
-            rules = [{'target_provider': s.get('target_provider') or '115',
-                      'max_points': (s.get('preferences') or {}).get(
-                          'max_points')}]
+        # 与追更一致：旧订阅无规则才补默认网盘，全停用不显示假目标
         targets = []
-        seen = set()
-        for r in rules:
+        for r in _rules_of(s):
             t = r['target_provider']
-            if t in seen:
-                continue
-            seen.add(t)
+            mp = r.get('max_points')
+            if mp is None:
+                mp = _pref_dict(s).get('max_points')
             targets.append({'provider': t,
                             'have_ep': have.get((s['id'], t), 0),
-                            'max_points': r.get('max_points')})
+                            'max_points': mp})
         poster = posters.get(s['id'], '')
         out.append({
             'id': s['id'], 'title': s.get('title') or '未命名',
@@ -1195,6 +1491,9 @@ def _save_settings(params, payload, context):
     new['hdhaven_enabled'] = bool(payload.get('hdhaven_enabled', True))
     try:
         _pts = payload.get('hdhaven_global_max_points')
+        if isinstance(_pts, bool) or (
+                isinstance(_pts, float) and not _pts.is_integer()):
+            raise ValueError('栖影全局积分上限必须是整数。')
         pts = 10 if _pts is None or _pts == '' else int(_pts)
     except (TypeError, ValueError):
         raise ValueError('栖影全局积分上限必须是整数。')

@@ -89,6 +89,13 @@
       "type": "boolean"
     },
     {
+      "default": false,
+      "help": "监控目录本身就是单个片目时才开；不开则根目录永不整体移动，散装视频按文件识别。",
+      "label": "监控目录是单个片目（整体移动）",
+      "name": "single_item_mode",
+      "type": "boolean"
+    },
+    {
       "default": "",
       "help": "留空读本体已配地址。",
       "label": "Emby地址",
@@ -129,7 +136,7 @@
     ],
     "layout": "stack"
   },
-  "version": "0.3.9",
+  "version": "0.3.10",
   "sidebar": {
     "label": "守门分享",
     "icon": "🛡️",
