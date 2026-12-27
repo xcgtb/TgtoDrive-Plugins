@@ -10,6 +10,7 @@
 """
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -20,6 +21,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 API_BASE = "https://jying.top"
@@ -33,9 +35,11 @@ CST = timezone(timedelta(hours=8))
 MOVIE_ID_RE = re.compile(r"(?:^|/)movie/(\d+)(?:/|$|[?#])", re.I)
 MAGNET_RE = re.compile(r"^magnet:\?xt=urn:btih:", re.I)
 ED2K_RE = re.compile(r"^ed2k://\|file\|", re.I)
-SEARCH_BUDGET = 11.5  # 本体单站 15 秒上限，留余量
+SEARCH_BUDGET = 11.5  # 本体单站 15 秒上限，留余量；补签/排队/重试共用截止
 MAX_MOVIES = 2        # 单次检索最多查几部候选影片的资源，控制请求密度
-REQUEST_GAP = 0.2     # 相邻请求最小间隔，避免触发并发/密集调用保护
+REQUEST_GAP = 1.0     # 同 Key 相邻请求最小间隔（60 次/分、单并发，见 _request）
+CACHE_TTL = 300       # 检索正常缓存 5 分钟
+STALE_TTL = 900       # 接口异常时旧缓存兜底 15 分钟
 
 
 class JuyingError(RuntimeError):
@@ -44,15 +48,43 @@ class JuyingError(RuntimeError):
         self.code = code
 
 
-def _cooldown_path(context):
-    return _data_dir(context) / "cooldown.json"
+def _account_scope(api_key=None, params=None, context=None):
+    """账号隔离标识：API Key 的哈希（不写明文 Key 到文件名/日志）。
+
+    换 Key 即换 scope，签到/检索缓存/冷静期互不复用；旧版无 scope
+    文件归属不明，一律不复用。"""
+    if api_key is None:
+        api_key = _api_key(params, context)
+    api_key = str(api_key or "").strip()
+    if not api_key:
+        return "anon"
+    return hashlib.sha256(api_key.encode()).hexdigest()[:16]
 
 
-def _check_cooldown(context):
+def _scoped_path(context, name, api_key=None, params=None):
+    stem, _, ext = name.rpartition(".")
+    return _data_dir(context) / ("%s.%s.%s" % (
+        stem, _account_scope(api_key, params, context), ext))
+
+
+def _canonical_provider(v):
+    v = re.sub(r"\s+", "", str(v or "").strip()).lower()
+    return {"115": "115", "115网盘": "115", "光鸭": "guangya",
+            "光鸭网盘": "guangya", "guangya": "guangya",
+            "guangyapan": "guangya", "gy": "guangya"}.get(v, v)
+
+
+def _cooldown_path(context, api_key=None):
+    return _scoped_path(context, "cooldown.json", api_key=api_key)
+
+
+def _check_cooldown(context, api_key=None):
     """本机冷静期短路：拒绝一切请求，避免叠加聚影的异常暂停处罚。"""
     if not context:
         return
-    st = _load_json(_cooldown_path(context), {})
+    st = _load_json(_cooldown_path(context, api_key), {})
+    if not isinstance(st, dict):
+        st = {}
     left = int((st.get("until") or 0) - time.time())
     if left > 0:
         raise JuyingError(
@@ -62,30 +94,102 @@ def _check_cooldown(context):
             "可在聚影个人首页查看恢复时间。" % (left, max(1, (left + 59) // 60)))
     if st:
         try:
-            _cooldown_path(context).unlink()
+            _cooldown_path(context, api_key).unlink()
         except OSError:
             pass
 
 
-def _record_cooldown(context, retry_after, code):
-    """记录 Retry-After 到本机，冷静期内所有入口都不再发请求。"""
+def _retry_after_seconds(retry_after, code):
+    """Retry-After 可能是秒数或 HTTP 日期，都要认。"""
+    if retry_after:
+        try:
+            return int(float(retry_after))
+        except (TypeError, ValueError):
+            pass
+        try:
+            when = parsedate_to_datetime(str(retry_after))
+            if when is not None:
+                if when.tzinfo is None:
+                    when = when.replace(tzinfo=timezone.utc)
+                return int((when - datetime.now(timezone.utc))
+                           .total_seconds())
+        except (TypeError, ValueError):
+            pass
+    return 3600 if code == "api_key_cooldown" else 60
+
+
+def _record_cooldown(context, retry_after, code, api_key=None):
+    """记录 Retry-After 到本机（按 Key 隔离），冷静期内该 Key 不再发请求。"""
     if not context:
         return
     try:
-        sec = int(float(retry_after)) if retry_after else (
-            3600 if code == "api_key_cooldown" else 60)
-        sec = max(1, min(sec, 90000))
-        path = _cooldown_path(context)
+        sec = max(1, min(_retry_after_seconds(retry_after, code), 90000))
+        path = _cooldown_path(context, api_key)
         old = _load_json(path, {})
+        if not isinstance(old, dict):
+            old = {}
         until = max(float(old.get("until") or 0), time.time() + sec)
-        _save_json(path, {"until": until, "code": code, "at": int(time.time())})
+        _save_json(path, {"until": until, "code": code,
+                          "at": int(time.time())})
     except (TypeError, ValueError, OSError):
         pass
 
 
-def _request(method, path, api_key, body=None, timeout=8, context=None):
+@contextlib.contextmanager
+def _request_slot(context, api_key, deadline=None):
+    """同 Key 单并发 + 60 次/分限速：跨进程文件锁串行化真实请求，
+    相邻请求至少间隔 REQUEST_GAP 秒；等锁/等间隔超过截止时间就
+    放弃发请求（busy），不叠加处罚。无 context 时不限制（单测直调）。"""
+    if not context:
+        yield
+        return
+    scope = _account_scope(api_key)
+    lock_path = _data_dir(context) / ("request.%s.lock" % scope)
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if deadline and time.time() >= deadline:
+                    raise JuyingError(
+                        "busy", "聚影同 Key 正在请求中，本次跳过防限流。")
+                time.sleep(0.05)
+        try:
+            _check_cooldown(context, api_key)
+            state_path = _data_dir(context) / ("request_state.%s.json"
+                                               % scope)
+            state = _load_json(state_path, {})
+            last = float(state.get("last_at") or 0) \
+                if isinstance(state, dict) else 0
+            wait = last + REQUEST_GAP - time.time()
+            if wait > 0:
+                if deadline and time.time() + wait > deadline:
+                    raise JuyingError(
+                        "busy", "聚影请求间隔未到，本次跳过防限流。")
+                time.sleep(wait)
+            try:
+                _save_json(state_path, {"last_at": time.time()})
+            except OSError:
+                pass
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _request(method, path, api_key, body=None, timeout=8, context=None,
+             deadline=None):
     """调用聚影开发者 API；只使用 X-API-Key，不携带站点 Cookie。"""
-    _check_cooldown(context)
+    with _request_slot(context, api_key, deadline=deadline):
+        return _request_inner(method, path, api_key, body=body,
+                              timeout=timeout, context=context)
+
+
+def _request_inner(method, path, api_key, body=None, timeout=8,
+                   context=None):
     headers = {"User-Agent": UA, "Accept": "application/json",
                "X-API-Key": api_key}
     data = None
@@ -103,22 +207,30 @@ def _request(method, path, api_key, body=None, timeout=8, context=None):
             payload = json.loads(raw)
         except Exception:
             payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
         code = payload.get("code") or ("HTTP_%s" % e.code)
         msg = payload.get("message") or raw[:180] or ("HTTP %s" % e.code)
-        retry_after = e.headers.get("Retry-After") if hasattr(e, "headers") else None
+        retry_after = e.headers.get("Retry-After") \
+            if hasattr(e, "headers") and e.headers else None
+        if retry_after is None:
+            retry_after = payload.get("retry_after")
         if retry_after:
-            msg += "（请 %s 秒后重试）" % retry_after
+            msg += "（请 %s 秒后重试）" % _retry_after_seconds(
+                retry_after, code)
         if code == "api_key_cooldown" or e.code == 429 or "429" in str(code):
-            _record_cooldown(context, retry_after, code)
+            _record_cooldown(context, retry_after, code, api_key=api_key)
         raise JuyingError(code, "聚影接口错误 %s：%s" % (code, msg)) from None
+    except JuyingError:
+        raise
     except Exception as e:
         raise JuyingError("NETWORK", "连不上聚影：%s" % e) from None
 
 
-def _api(method, path, api_key, body=None, timeout=8, context=None):
-    return _request(method, path, api_key, body=body,
-                    timeout=timeout, context=context) or {}
-
+def _api(method, path, api_key, body=None, timeout=8, context=None,
+         deadline=None):
+    return _request(method, path, api_key, body=body, timeout=timeout,
+                    context=context, deadline=deadline) or {}
 
 def _data_dir(context):
     d = Path((context or {}).get("data_dir") or ".")
@@ -192,20 +304,26 @@ def _transient(code):
     return c == "NETWORK" or c.startswith("HTTP_5")
 
 
-def _retry_api(method, path, key, body=None, timeout=7, context=None):
-    """瞬时错误（网络/5xx）重试一次；429 与冷静期直接放行给调用方。"""
+def _retry_api(method, path, key, body=None, timeout=7, context=None,
+               deadline=None):
+    """瞬时错误（网络/5xx）重试一次；429/冷静期/busy 一律不重试。
+
+    统一截止时间约束单次超时与重试：剩余预算不足就不再重试。"""
     last = None
     for attempt, tmo in enumerate((timeout, max(4, timeout - 2))):
+        if deadline:
+            tmo = max(0.1, min(tmo, deadline - time.time()))
         try:
-            return _api(method, path, key, body=body,
-                        timeout=tmo, context=context)
+            return _api(method, path, key, body=body, timeout=tmo,
+                        context=context, deadline=deadline)
         except JuyingError as e:
             last = e
             if not _transient(e.code) or attempt:
                 break
+            if deadline and deadline - time.time() < 1.5:
+                break
             time.sleep(0.5)
     raise last
-
 
 # ---------- 资源识别与映射 ----------
 
@@ -546,19 +664,56 @@ def _rank_movie(m, query, idx):
             score += 60 - i * 5
             break
     year = str(query.get("year") or "").strip()
-    myear = str(m.get("release_year") or "")
+    myear = str(m.get("release_year") or m.get("year") or "").strip()
     if year and myear:
         if year == myear:
             score += 20
-        elif year.isdigit() and myear.isdigit() and abs(int(year) - int(myear)) <= 1:
+        elif year.isdigit() and myear.isdigit() \
+                and abs(int(year) - int(myear)) <= 1:
             score += 8
+        elif year.isdigit() and myear.isdigit():
+            score -= 40  # 同名翻拍年份明确冲突
     mtype = str(m.get("movie_type") or m.get("category") or "").lower()
     want = query.get("media_type")
     if want == "movie" and mtype in ("movie", "other", ""):
         score += 8
     if want == "tv" and mtype in ("tv", "anime", "variety", "doc"):
         score += 8
+    if _type_conflict(m, want):
+        score -= 40
     return score - idx * 0.1
+
+
+def _type_conflict(m, want):
+    """媒体类型明确冲突：找电影却给剧集、找剧集却给电影。
+
+    anime/variety/doc/other/未知不判冲突（口径不明，不误杀）。"""
+    mtype = str((m or {}).get("movie_type")
+                or (m or {}).get("category") or "").strip().lower()
+    if want == "movie" and mtype in ("tv", "series", "电视剧", "剧集"):
+        return True
+    if want == "tv" and mtype in ("movie", "film", "电影"):
+        return True
+    return False
+
+
+def _conflict_filtered(rows, query):
+    """年份（差 >1 年）或媒体类型明确冲突的候选直接排除，
+    不占用有限的资源查询名额；年份/类型未知保留。"""
+    year = str((query or {}).get("year") or "").strip()
+    want = (query or {}).get("media_type")
+    out = []
+    for m in rows:
+        if not isinstance(m, dict):
+            continue
+        myear = str(m.get("release_year") or m.get("year") or "").strip()
+        if year.isdigit() and myear.isdigit() \
+                and abs(int(year) - int(myear)) > 1:
+            continue
+        if _type_conflict(m, want):
+            continue
+        out.append(m)
+    return out
 
 
 def _mode_of(params):
@@ -568,10 +723,15 @@ def _mode_of(params):
 
 
 def search_resources(query, params, context):
-    """只读检索：先搜影片，再取有效资源列表；不执行任何写入或解锁。"""
+    """只读检索：先搜影片，再取有效资源列表；不执行任何写入或解锁。
+
+    缓存键含片名/年份/类型/别名/网盘/开关并按 Key 隔离；正常缓存
+    5 分钟，异常时 15 分钟内旧缓存兜底（stale 标注）。部分失败
+    （某部资源接口失败/预算内没查完）不写缓存，空结果只在全部
+    查完确认无资源时才缓存。补签/请求/重试共用统一截止时间。
+    """
     params = _ctx_params(params, context)
     key = _require_key(params, context)
-    _check_cooldown(context)
     query = query or {}
     title = str(query.get("title") or "").strip()
     if not title:
@@ -579,57 +739,81 @@ def search_resources(query, params, context):
     if not (params.get("enable_115", True) or params.get("enable_guangya", True)
             or params.get("enable_magnet", True)):
         return {"items": []}
-    _maybe_checkin(params, context)
-    provider = str(query.get("provider") or "").strip()
+    provider = _canonical_provider(query.get("provider"))
     if provider == "115" and not params.get("enable_115", True):
         return {"items": []}
     if provider == "guangya" and not params.get("enable_guangya", True):
         return {"items": []}
+    deadline = time.time() + SEARCH_BUDGET
+    _maybe_checkin(params, context, deadline=deadline)
 
     qs = {"q": title[:100], "page": 1, "page_size": 20}
-    cache_key = json.dumps([qs, _mode_of(params), provider],
-                           sort_keys=True, ensure_ascii=False)
-    cache_path = _data_dir(context) / "search_cache.json"
+    aliases = sorted({_norm(a) for a in (query.get("aliases") or []) if a})
+    cache_key = json.dumps(
+        [qs, str(query.get("year") or ""), query.get("media_type") or "",
+         aliases, str(query.get("tmdb_id") or ""), _mode_of(params),
+         provider], sort_keys=True, ensure_ascii=False)
+    cache_path = _scoped_path(context, "search_cache.json", api_key=key)
     cache = _load_json(cache_path, {})
+    if not isinstance(cache, dict):
+        cache = {}
     hit = cache.get(cache_key) or {}
-    if hit.get("items") is not None and time.time() - hit.get("at", 0) < 300:
+    if not isinstance(hit, dict):
+        hit = {}
+    hit_age = time.time() - hit.get("at", 0)
+    if hit.get("items") is not None and hit_age < CACHE_TTL:
         return {"items": hit["items"]}
+    stale = hit.get("items") if hit.get("items") is not None \
+        and hit_age < STALE_TTL else None
+    try:
+        _check_cooldown(context, key)
+    except JuyingError:
+        if stale is not None:
+            return {"items": stale, "stale": True}  # 冷静期只读缓存不发请求
+        raise
 
-    started = time.time()
     try:
         data = _retry_api("GET", READ_MOVIES + "?" + urllib.parse.urlencode(qs),
-                          key, timeout=7, context=context)
-        time.sleep(REQUEST_GAP)
-    except JuyingError as e:
-        if e.code != "api_key_cooldown" and hit.get("items") is not None \
-                and time.time() - hit.get("at", 0) < 900:
-            return {"items": hit["items"]}  # 接口异常时用 15 分钟内缓存兜底
+                          key, timeout=7, context=context, deadline=deadline)
+    except JuyingError:
+        if stale is not None:
+            return {"items": stale, "stale": True}
         raise
     rows = _pick(data, "results", "items") or []
     if not isinstance(rows, list):
         rows = []
-    ranked = sorted((pair for pair in enumerate(rows) if isinstance(pair[1], dict)),
+    rows = _conflict_filtered(rows, query)
+    ranked = sorted(enumerate(rows),
                     key=lambda pair: _rank_movie(pair[1], query, pair[0]),
                     reverse=True)
-    items = []
-    seen = set()
-    for _, movie in ranked[:MAX_MOVIES]:
-        if time.time() - started > SEARCH_BUDGET:
+    candidates = ranked[:MAX_MOVIES]
+    items, seen, failures, unfetched = [], set(), 0, 0
+    for pos, (_, movie) in enumerate(candidates):
+        if time.time() >= deadline:
+            unfetched = len(candidates) - pos
             break
         mid = movie.get("id")
         if mid is None:
+            failures += 1
             continue
         mtitle = str(movie.get("title") or title)
         try:
-            res = _retry_api("GET", READ_MOVIE_RESOURCES % urllib.parse.quote(str(mid)),
-                             key, timeout=6, context=context)
-            time.sleep(REQUEST_GAP)
+            res = _retry_api(
+                "GET", READ_MOVIE_RESOURCES % urllib.parse.quote(str(mid)),
+                key, timeout=6, context=context, deadline=deadline)
         except JuyingError as e:
             if e.code == "api_key_cooldown" or "429" in str(e.code):
-                raise  # 限流/冷静期立即停止，不继续请求下一部
-            continue  # 其它单部影片失败不影响剩余候选
+                # 限流/冷静期立即停止发请求；已有结果照常返回不缓存
+                if items:
+                    return {"items": items[:100]}
+                if stale is not None:
+                    return {"items": stale, "stale": True}
+                raise
+            failures += 1  # 单部失败不影响剩余候选，但结果不完整
+            continue
         resources = _pick(res, "resources", "results", "items") or []
         if not isinstance(resources, list):
+            failures += 1
             continue
         for r in resources:
             if not isinstance(r, dict):
@@ -651,12 +835,24 @@ def search_resources(query, params, context):
         if len(items) >= 100:
             break
     items = items[:100]
-    cache[cache_key] = {"at": time.time(), "items": items}
-    if len(cache) > 30:
-        for k in sorted(cache, key=lambda k: cache[k].get("at", 0))[:-30]:
-            cache.pop(k, None)
+    if failures or unfetched:
+        # 部分成功/全部失败不写缓存：空列表不是可信空结果，
+        # 下次重搜能恢复；有旧缓存优先兜底并标注 stale。
+        if items:
+            return {"items": items}
+        if stale is not None:
+            return {"items": stale, "stale": True}
+        return {"items": []}
+    def _put(cache):
+        if not isinstance(cache, dict):
+            cache = {}
+        cache[cache_key] = {"at": time.time(), "items": items}
+        if len(cache) > 30:
+            for k in sorted(cache, key=lambda k: cache[k].get("at", 0))[:-30]:
+                cache.pop(k, None)
+        return cache
     try:
-        _save_json(cache_path, cache)
+        _update_json(cache_path, {}, _put)
     except OSError:
         pass
     return {"items": items}
@@ -680,15 +876,16 @@ def handle_message(message, context):
     if not key:
         return {"claimed": True,
                 "summary": "已识别聚影影片链接，但未配置聚影个人 API Key，未转存。"}
-    _maybe_checkin(params, context)
+    deadline = time.time() + SEARCH_BUDGET
+    _maybe_checkin(params, context, deadline=deadline)
     try:
         res = _retry_api("GET", READ_MOVIE_RESOURCES % m.group(1), key,
-                         timeout=7, context=context)
+                         timeout=7, context=context, deadline=deadline)
     except JuyingError as e:
         return {"claimed": True,
                 "summary": "已识别聚影影片链接，查询资源失败（%s），未转存。" % e}
     resources = _pick(res, "resources", "results", "items") or []
-    want = str((message or {}).get("provider") or "").strip()
+    want = _canonical_provider((message or {}).get("provider"))
     if not isinstance(resources, list):
         return None
     for r in resources:
@@ -755,7 +952,7 @@ def _notify_text(stats, do_data=None, already=False, test=False):
     return "\n".join(lines)
 
 
-def _send_notify(params, text):
+def _send_notify(params, text, quick=False):
     """用本体已配置的 Telegram 通知机器人推送。返回说明，失败不抛错。"""
     if not (params or {}).get("notify_checkin", True):
         return "机器人通知已关闭。"
@@ -767,7 +964,7 @@ def _send_notify(params, text):
             "http://127.0.0.1:12366/api/notify-bots",
             headers={"Authorization": "Bearer " + ttd,
                      "X-Toolbox-Request": "1"})
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=2 if quick else 10) as resp:
             cfg = json.loads(resp.read().decode("utf-8", "replace"))
         bots = cfg.get("bots") or []
         bot = next((b for b in bots if b.get("is_system")), bots[0] if bots else None)
@@ -779,7 +976,7 @@ def _send_notify(params, text):
             "https://api.telegram.org/bot%s/sendMessage" % bot["bot_token"],
             data=body, headers={"Content-Type": "application/json",
                                 "User-Agent": UA}, method="POST")
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with urllib.request.urlopen(req, timeout=3 if quick else 15) as resp:
             ok = json.loads(resp.read().decode("utf-8", "replace")).get("ok")
         return "机器人通知已发送。" if ok else "机器人通知发送失败。"
     except Exception as e:
@@ -787,13 +984,14 @@ def _send_notify(params, text):
         return "机器人通知发送失败：%s" % type(e).__name__
 
 
-def _checkin(params, context, scheduled=False, quick=False):
+def _checkin(params, context, scheduled=False, quick=False,
+             deadline=None):
     params = params or {}
     if scheduled and not params.get("auto_checkin", True):
         return "自动签到已关闭，跳过。"
     now = datetime.now(CST)
     today = now.strftime("%Y-%m-%d")
-    state_path = _data_dir(context) / "checkin.json"
+    state_path = _scoped_path(context, "checkin.json", params=params)
     state = _load_json(state_path, {})
     if not isinstance(state, dict):
         state = {}
@@ -805,8 +1003,13 @@ def _checkin(params, context, scheduled=False, quick=False):
         if (now.hour, now.minute) < (hh, mm):
             return "未到签到时间 %02d:%02d，跳过。" % (hh, mm)
     key = _require_key(params, context)
+    def _tmo(default):
+        return max(0.1, min(default, deadline - time.time())) \
+            if deadline else default
     try:
-        stats = _api("GET", KEY_CHECKIN_STATS, key, timeout=6 if quick else 8, context=context)
+        stats = _api("GET", KEY_CHECKIN_STATS, key,
+                     timeout=_tmo(3 if quick else 8), context=context,
+                     deadline=deadline)
     except JuyingError as e:
         if e.code in ("invalid_api_key", "api_key_disabled", "HTTP_401", "HTTP_403"):
             raise RuntimeError("聚影 API Key 无效或已停用，请在插件设置里更新 Key。") from None
@@ -816,11 +1019,13 @@ def _checkin(params, context, scheduled=False, quick=False):
                                 "at": int(time.time()),
                                 "total_days": stats.get("my_total_days")})
         msg = "聚影今日已签到，累计 %s 天。" % stats.get("my_total_days")
-        return msg + (" " + _send_notify(params, _notify_text(stats, already=True))
+        return msg + (" " + _send_notify(
+            params, _notify_text(stats, already=True), quick=quick)
                       if scheduled else "")
     try:
         do_data = _api("POST", KEY_CHECKIN_DO, key, body={},
-                       timeout=8 if quick else 10, context=context)
+                       timeout=_tmo(4 if quick else 10), context=context,
+                       deadline=deadline)
     except JuyingError as e:
         if e.code == "HTTP_400" and ("已签到" in str(e) or "already" in str(e).lower()):
             _save_json(state_path, {**state, "last_date": today,
@@ -834,11 +1039,12 @@ def _checkin(params, context, scheduled=False, quick=False):
     awarded = do_data.get("points_awarded")
     msg = "聚影签到成功，获得 %s 积分，累计 %s 天。" % (
         awarded, do_data.get("my_total_days", stats.get("my_total_days")))
-    msg += " " + _send_notify(params, _notify_text(stats, do_data))
+    msg += " " + _send_notify(params, _notify_text(stats, do_data), quick=quick)
     return msg
 
 
-def _remember_checkin_today(context, total_days=None):
+def _remember_checkin_today(context, total_days=None, api_key=None,
+                            params=None):
     """查到今日已签时同步本地记录，之后先读本地即可跳过。"""
     def _set(state):
         if not isinstance(state, dict):
@@ -848,12 +1054,13 @@ def _remember_checkin_today(context, total_days=None):
             state["total_days"] = total_days
         return state
     try:
-        _update_json(_data_dir(context) / "checkin.json", {}, _set)
+        _update_json(_scoped_path(context, "checkin.json", api_key=api_key,
+                              params=params), {}, _set)
     except OSError:
         pass
 
 
-def _maybe_checkin(params, context):
+def _maybe_checkin(params, context, deadline=None):
     """补签兜底：没建心跳计划时，到签到时间后检索/转发顺带自动补签；
     当天完全没用插件则不签，要准点签仍建心跳。失败静默不挡主流程，
     30 分钟内不重试，冷静期内不发请求，并发入口靠本地记录抢占只签一次。"""
@@ -866,7 +1073,9 @@ def _maybe_checkin(params, context):
             return
         if not _api_key(params, context):
             return
-        cool = _load_json(_cooldown_path(context), {})
+        if deadline and deadline - time.time() < 1.5:
+            return  # 预算不够补签+检索时优先检索，下次入口再补
+        cool = _load_json(_cooldown_path(context, _api_key(params, context)), {})
         if isinstance(cool, dict) and float(cool.get("until") or 0) > time.time():
             return
         today = now.strftime("%Y-%m-%d")
@@ -887,9 +1096,10 @@ def _maybe_checkin(params, context):
             claimed.append(True)
             return state
 
-        _update_json(_data_dir(context) / "checkin.json", {}, _claim)
+        _update_json(_scoped_path(context, "checkin.json", params=params), {}, _claim)
         if claimed:
-            _checkin(params, context, scheduled=True, quick=True)
+            _checkin(params, context, scheduled=True, quick=True,
+                     deadline=deadline)
     except Exception:
         pass
 
@@ -946,7 +1156,8 @@ def run(params, context):
             stats = _api("GET", KEY_CHECKIN_STATS, key, timeout=10,
                          context=context)
             if stats.get("checked_today"):
-                _remember_checkin_today(context, stats.get("my_total_days"))
+                _remember_checkin_today(context, stats.get("my_total_days"),
+                                        params=params)
             msg = ("连接正常：聚影今日%s签到，累计 %s 天，每次签到奖励 %s 积分，"
                    "今日全站签到 %s 人 / %s 次，下次重置 %s（%s）。" % (
                        "已" if stats.get("checked_today") else "未",
@@ -1011,7 +1222,7 @@ def _page_status(params, context):
     lines = []
     lines.append("API Key：" + ("已填写 ✓" if str(params.get("api_key") or "").strip()
                                  else "未填写 ✗ 填入下方并保存"))
-    state = _load_json(_data_dir(context) / "checkin.json", {})
+    state = _load_json(_scoped_path(context, "checkin.json", params=params), {})
     today = datetime.now(CST).strftime("%Y-%m-%d")
     done = isinstance(state, dict) and state.get("last_date") == today
     lines.append("今日签到：" + ("已签" if done else "未签（本地记录）"))
@@ -1096,7 +1307,8 @@ def handle_page_action(action, payload, context):
         key = _require_key(params, context)
         stats = _api("GET", KEY_CHECKIN_STATS, key, timeout=10, context=context)
         if stats.get("checked_today"):
-            _remember_checkin_today(context, stats.get("my_total_days"))
+            _remember_checkin_today(context, stats.get("my_total_days"),
+                                        params=params)
         return {"message": "连接正常：聚影今日%s签到，累计 %s 天，每次签到奖励 %s 积分。"
                 % ("已" if stats.get("checked_today") else "未",
                    stats.get("my_total_days"), stats.get("reward_points")),

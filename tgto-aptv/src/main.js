@@ -1,26 +1,59 @@
 // Preordered channel directory. Playback refreshes stream tokens from the public subscription.
 const SUB_URL='https://caonima.898757.xyz/sub/tQBENyz6nyAt/playlist.m3u?profile=aptv';
-let freshCache=null, freshAt=0;
-async function freshUrls() {
-  if(freshCache && Date.now()-freshAt<30*60*1000) return freshCache;
-  const res=await fetch(SUB_URL);
-  if(!res.ok) throw Error('订阅拉取失败');
-  const text=await res.text();
-  const map={};
-  let key=null;
-  for(const raw of text.split(/\r?\n/)) {
-    const line=raw.trim();
-    if(line.startsWith('#EXTINF:')) {
-      const m=/tvg-id="stream-([a-f0-9-]+)"/.exec(line);
-      key=m?m[1].replace(/-/g,''):null;
-    } else if(key && /^https?:\/\//.test(line)) {
-      map[key]=line.replace(/^http:/,'https:');
-      key=null;
+const FRESH_TTL_MS=30*60*1000, REFRESH_TIMEOUT_MS=8000, REFRESH_COOLDOWN_MS=60*1000;
+let freshCache=null, freshAt=0, freshPromise=null, failUntil=0;
+async function fetchFresh() {
+  const ctrl=typeof AbortController!=='undefined'?new AbortController():null;
+  let timer=null;
+  const timeout=new Promise((_,reject)=>{
+    timer=setTimeout(()=>{ if(ctrl) ctrl.abort(); reject(Error('订阅刷新超时')); },REFRESH_TIMEOUT_MS);
+  });
+  try {
+    const text=await Promise.race([(async()=>{
+      const res=await fetch(SUB_URL,ctrl?{signal:ctrl.signal}:undefined);
+      if(!res.ok) throw Error('订阅拉取失败');
+      return res.text();
+    })(),timeout]);
+    const map={};
+    let key=null;
+    for(const raw of text.split(/\r?\n/)) {
+      const line=raw.trim();
+      if(line.startsWith('#EXTINF:')) {
+        const m=/tvg-id="stream-([a-f0-9-]+)"/.exec(line);
+        key=m?m[1].replace(/-/g,''):null;
+      } else if(key && /^https?:\/\//.test(line)) {
+        map[key]=line.replace(/^http:/,'https:');
+        key=null;
+      }
     }
+    if(!Object.keys(map).length) throw Error('订阅为空');
+    return map;
+  } finally {
+    if(timer) clearTimeout(timer);
   }
-  if(!Object.keys(map).length) throw Error('订阅为空');
-  freshCache=map; freshAt=Date.now();
-  return map;
+}
+function refreshFresh() {
+  // 并发播放合并为一次刷新；失败后冷却期内不重试，播放直接用旧地址/包内地址。
+  if(freshPromise) return freshPromise;
+  if(Date.now()<failUntil) return Promise.resolve(null);
+  freshPromise=(async()=>{
+    try {
+      const map=await fetchFresh();
+      freshCache=map; freshAt=Date.now(); failUntil=0;
+      return map;
+    } catch(e) {
+      failUntil=Date.now()+REFRESH_COOLDOWN_MS;
+      return null;
+    } finally {
+      freshPromise=null;
+    }
+  })();
+  return freshPromise;
+}
+async function freshUrls() {
+  if(freshCache && Date.now()-freshAt<FRESH_TTL_MS) return freshCache;
+  if(freshCache) { refreshFresh(); return freshCache; } // 有上次成功地址先用，不阻塞播放，后台刷新
+  return refreshFresh();
 }
 const categories=__CATEGORIES__;
 const sizes=__SIZES__;
@@ -83,7 +116,7 @@ export default {
     const row=channels[key];
     let url='https://caonima.898757.xyz/l/'+row[3]+(row[4]?'/play':'/index.m3u8');
     try {
-      const fresh=await freshUrls();
+      const fresh=await freshUrls().catch(()=>null);
       if(fresh && fresh[key]) url=fresh[key];
     } catch(e) {}
     return {streams:[{name:'直播',url,format:'hls'}]};

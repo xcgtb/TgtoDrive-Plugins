@@ -31,6 +31,20 @@ PAN_OK = {"115", "光鸭", "guangya", "ed2k", "magnet"}
 PAN_QUERY = {"115": "115", "guangya": "光鸭", "ed2k": "ed2k",
              "magnet": "magnet"}
 PAN_PROVIDER = {"115": "115", "光鸭": "guangya", "guangya": "guangya"}
+PAN_ALIASES = {"115": "115", "115网盘": "115", "115pan": "115",
+               "光鸭": "guangya", "光鸭网盘": "guangya", "guangya": "guangya",
+               "guangyapan": "guangya", "gy": "guangya",
+               "ed2k": "ed2k", "电驴": "ed2k",
+               "magnet": "magnet", "磁力": "magnet", "磁力链接": "magnet"}
+PAN_LABEL = {"115": "115", "guangya": "光鸭", "ed2k": "ED2K",
+             "magnet": "磁力"}
+
+
+def _canonical_pan(pan):
+    """网盘/离线类型统一内部标识：光鸭/guangya/GuangYa/光鸭网盘 同一网盘，
+    ED2K/Magnet 大小写与中文别名同理；未知值原样（小写）返回。"""
+    v = re.sub(r"\s+", "", str(pan or "").strip()).lower()
+    return PAN_ALIASES.get(v, v)
 # ED2K/磁力不是网盘分享：v8.10.38 起 resolve 解锁后返回
 # link_type="offline"+provider+link，由本体提交离线到目标网盘并统一回执
 # （磁力支持 115/123/光鸭，ED2K 仅 115/光鸭；复制返回 share_url+
@@ -161,6 +175,29 @@ def _ctx_params(params, context):
     return (context or {}).get("params") or {}
 
 
+def _account_scope(token=None, params=None, context=None):
+    """账号隔离标识：有效 Token 的哈希（不写明文令牌到文件名/日志）。
+
+    换账号即换 scope，旧账号的解锁/搜索/详情/签到/额度/旧队列状态
+    不会被新账号复用；同一 Token 切回仍读自己的状态。重新授权拿到
+    新 Token 时旧缓存不复用（归属无法确认，宁可重新查）。"""
+    if token is None:
+        token = _token(_ctx_params(params, context), context)
+    token = str(token or "").strip()
+    if not token:
+        return "anon"
+    return hashlib.sha256(token.encode()).hexdigest()[:16]
+
+
+def _scoped_path(context, name, token=None, params=None):
+    """按账号隔离的状态文件路径，如 unlocked.<scope>.json。
+
+    旧版无 scope 的同名文件归属不明，一律不复用。"""
+    stem, _, ext = name.rpartition(".")
+    return _data_dir(context) / ("%s.%s.%s" % (
+        stem, _account_scope(token, params, context), ext))
+
+
 def _require_token(params, context):
     t = _token(_ctx_params(params, context), context)
     if not t:
@@ -173,7 +210,7 @@ def _api(method, path, token, body=None, timeout=10, context=None):
     # 计额度接口（资源检索/详情/解锁）每次调用本地计数，供账号卡显示
     # 今日用量；/me、签到不计额度不计数。计数失败不挡接口调用。
     if context is not None and _is_counted_path(path):
-        _count_quota_use(context)
+        _count_quota_use(context, token)
     payload = _request(method, API + path, token=token, body=body, timeout=timeout)
     return payload.get("data", payload)
 
@@ -201,17 +238,17 @@ def _is_quota_err(e):
         e.code == "DAILY_QUOTA_EXCEEDED" or "DAILY_QUOTA" in str(e))
 
 
-def _quota_state(context):
-    return _load_json(_data_dir(context) / "quota.json", {})
+def _quota_state(context, token=None):
+    return _load_json(_scoped_path(context, "quota.json", token=token), {})
 
 
-def _quota_exceeded_today(context):
-    return _quota_state(context).get("date") == _today()
+def _quota_exceeded_today(context, token=None):
+    return _quota_state(context, token).get("date") == _today()
 
 
-def _mark_quota(context):
+def _mark_quota(context, token=None):
     try:
-        _save_json(_data_dir(context) / "quota.json",
+        _save_json(_scoped_path(context, "quota.json", token=token),
                    {"date": _today(), "at": int(time.time())})
     except OSError:
         pass
@@ -227,7 +264,7 @@ def _mark_quota(context):
                                   int(state["limit"]))
         return state
     try:
-        _update_json(_data_dir(context) / "quota_usage.json", {}, _bump)
+        _update_json(_scoped_path(context, "quota_usage.json", token=token), {}, _bump)
     except OSError:
         pass
 
@@ -239,8 +276,8 @@ def _is_counted_path(path):
         or p.startswith("/resources/")
 
 
-def _quota_usage_state(context):
-    state = _load_json(_data_dir(context) / "quota_usage.json", {})
+def _quota_usage_state(context, token=None):
+    state = _load_json(_scoped_path(context, "quota_usage.json", token=token), {})
     if not isinstance(state, dict):
         state = {}
     if state.get("date") != _today():
@@ -249,7 +286,7 @@ def _quota_usage_state(context):
     return state
 
 
-def _count_quota_use(context):
+def _count_quota_use(context, token=None):
     def _inc(state):
         if not isinstance(state, dict) or state.get("date") != _today():
             state = {"date": _today(), "count": 0,
@@ -258,12 +295,12 @@ def _count_quota_use(context):
         state["count"] = int(state.get("count") or 0) + 1
         return state
     try:
-        _update_json(_data_dir(context) / "quota_usage.json", {}, _inc)
+        _update_json(_scoped_path(context, "quota_usage.json", token=token), {}, _inc)
     except OSError:
         pass
 
 
-def _remember_quota_limit(context, limit):
+def _remember_quota_limit(context, limit, token=None):
     """把 /me 返回的 api_daily_limit 存本地，账号卡用量显示用。"""
     try:
         limit = int(limit)
@@ -271,7 +308,7 @@ def _remember_quota_limit(context, limit):
         return
     if limit <= 0:
         return
-    if _quota_usage_state(context).get("limit") == limit:
+    if _quota_usage_state(context, token).get("limit") == limit:
         return
 
     def _set(state):
@@ -280,14 +317,14 @@ def _remember_quota_limit(context, limit):
         state["limit"] = limit
         return state
     try:
-        _update_json(_data_dir(context) / "quota_usage.json", {}, _set)
+        _update_json(_scoped_path(context, "quota_usage.json", token=token), {}, _set)
     except OSError:
         pass
 
 
-def _quota_usage(context, limit=None):
+def _quota_usage(context, limit=None, token=None):
     """(今日已用, 上限或 None)：上限优先用接口返回值，缺失用本地存的。"""
-    state = _quota_usage_state(context)
+    state = _quota_usage_state(context, token)
     used = int(state.get("count") or 0)
     if limit is None:
         limit = state.get("limit")
@@ -300,8 +337,8 @@ def _quota_usage(context, limit=None):
     return used, limit
 
 
-def _quota_usage_text(context, limit=None):
-    used, limit = _quota_usage(context, limit)
+def _quota_usage_text(context, limit=None, token=None):
+    used, limit = _quota_usage(context, limit, token)
     if limit is not None:
         return "今日额度 %s/%s" % (used, limit)
     return "今日额度已用 %s" % used
@@ -350,21 +387,22 @@ def _quota_message_result():
             "retry_after": _retry_after_seconds()}
 
 
-def _retry_pending(params, context):
+def _retry_pending(params, context, budget=45):
     """仅排空 v0.6.1 以前插件自排队的存量队列（v0.7.0 起新额度拒绝
     交本体排队，插件不再入队）。存量消息从未交给本体，零点后重新投递
     本体消息接口按机器人限额处理，投完队列自然清空、不与本体队列重复；
     message_id 带队列 key+日期，本体消息去重兜底。无存量直接返回，
     不依赖令牌；有存量才需 TTD OpenAPI 令牌投递。
     """
-    path = _data_dir(context) / "pending_queue.json"
+    acct_token = _token(params, context)
+    path = _scoped_path(context, "pending_queue.json", token=acct_token)
     queue = _load_json(path, [])
     if not isinstance(queue, list) or not queue:
         return ""
-    if _quota_exceeded_today(context):
+    if _quota_exceeded_today(context, acct_token):
         return ""
     # 防重入：投递会触发 handle_message，10 分钟内只跑一轮重试
-    guard = _data_dir(context) / "retry_state.json"
+    guard = _scoped_path(context, "retry_state.json", token=acct_token)
     if time.time() - int(_load_json(guard, {}).get("at") or 0) < 600:
         return ""
     ttd = ((params or {}).get("ttd_token") or "").strip()
@@ -377,11 +415,18 @@ def _retry_pending(params, context):
     cutoff = int(time.time()) - 3 * 86400
     expired = [q for q in queue if int(q.get("at") or 0) < cutoff]
     queue = [q for q in queue if int(q.get("at") or 0) >= cutoff]
-    done, remain = 0, []
-    for q in queue:
-        if q.get("queued_date", "") >= _today() or done >= 20:
+    # 只在定时动作排空：尝试次数与总时长双限，单次投递短超时，
+    # 一直失败也不会拖住搜索/签到（搜索路径不再调用本函数）。
+    done, remain, attempts = 0, [], 0
+    deadline = time.time() + max(0, budget)
+    for idx, q in enumerate(queue):
+        if q.get("queued_date", "") >= _today():
             remain.append(q)
             continue
+        if attempts >= 20 or time.time() >= deadline:
+            remain.extend(queue[idx:])
+            break
+        attempts += 1
         text = q.get("text") or ""
         for link in q.get("links") or []:
             if link not in text:
@@ -395,7 +440,8 @@ def _retry_pending(params, context):
                      "Content-Type": "application/json",
                      "X-Toolbox-Request": "1"}, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urllib.request.urlopen(
+                    req, timeout=max(0.1, min(10, deadline - time.time()))) as resp:
                 json.loads(resp.read().decode("utf-8", "replace"))
             done += 1
         except Exception:
@@ -486,7 +532,7 @@ def _exchange_manual(params, context):
                           redirect_uri=MANUAL_REDIRECT_URI)
 
 
-def _status_payload(me, context=None):
+def _status_payload(me, context=None, token=None):
     """基础配置账号卡六宫格（v8.10.38）：authorized/username/balance/
     level/daily_quota/checked_in/expires_at，缺失项本体自动隐藏、不编造。
     daily_quota=账号每日调用上限（/me 的 api_daily_limit，本地存值兜底）；
@@ -499,7 +545,7 @@ def _status_payload(me, context=None):
     level = level_obj.get("name") if level_obj else me.get("level")
     used = limit = None
     if context is not None:
-        used, limit = _quota_usage(context, me.get("api_daily_limit"))
+        used, limit = _quota_usage(context, me.get("api_daily_limit"), token)
     elif me.get("api_daily_limit") is not None:
         try:
             limit = int(me["api_daily_limit"])
@@ -565,11 +611,11 @@ def _account_status(token, context):
             and time.time() - saved0["status_at"] < 120 \
             and saved0.get("points") is not None:
         # /me 走缓存，但今日额度用量每次读本地计数文件，保持实时
-        return _status_payload(saved0, context)
+        return _status_payload(saved0, context, token)
     me = _api("GET", "/me", token, timeout=10) or {}
-    _remember_quota_limit(context, me.get("api_daily_limit"))
+    _remember_quota_limit(context, me.get("api_daily_limit"), token)
     if me.get("checkin_today"):
-        _remember_checkin_today(context)
+        _remember_checkin_today(context, token=token)
     saved = _load_json(_data_dir(context) / "token.json", {})
     if saved.get("access_token") == token:
         for k in ("nickname", "points", "level", "user_number",
@@ -583,7 +629,7 @@ def _account_status(token, context):
             _save_json(_data_dir(context) / "token.json", saved)
         except OSError:
             pass
-    return _status_payload(me, context)
+    return _status_payload(me, context, token)
 
 
 # ---------- 新协议 OAuth 回调（基础配置登录） ----------
@@ -627,7 +673,7 @@ def get_oauth_status(context):
                 or "401" in str(e) or "授权" in str(e):
             return {"authorized": False}
         saved = _load_json(_data_dir(context) / "token.json", {})
-        return _status_payload(saved, context)
+        return _status_payload(saved, context, token)
 
 
 def logout_oauth(context):
@@ -712,7 +758,7 @@ def _notify_text(me, mode, data, already=False, test=False):
     return "\n".join(lines)
 
 
-def _send_notify(params, text, force=False):
+def _send_notify(params, text, force=False, quick=False):
     """用本体已配置的 Telegram 通知机器人推送。返回说明，失败不抛错。"""
     if not force and not (params or {}).get("notify_checkin", True):
         return "机器人通知已关闭。"
@@ -724,7 +770,7 @@ def _send_notify(params, text, force=False):
             "http://127.0.0.1:12366/api/notify-bots",
             headers={"Authorization": "Bearer " + ttd,
                      "X-Toolbox-Request": "1"})
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=2 if quick else 10) as resp:
             cfg = json.loads(resp.read().decode("utf-8", "replace"))
         bots = cfg.get("bots") or []
         bot = next((b for b in bots if b.get("is_system")), bots[0] if bots else None)
@@ -736,17 +782,17 @@ def _send_notify(params, text, force=False):
             "https://api.telegram.org/bot%s/sendMessage" % bot["bot_token"],
             data=body, headers={"Content-Type": "application/json",
                                 "User-Agent": UA}, method="POST")
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with urllib.request.urlopen(req, timeout=3 if quick else 15) as resp:
             ok = json.loads(resp.read().decode("utf-8", "replace")).get("ok")
         return "机器人通知已发送。" if ok else "机器人通知发送失败。"
     except Exception as e:
         return "机器人通知发送失败：%s" % e
 
 
-def _remember_checkin_today(context):
+def _remember_checkin_today(context, token=None, params=None):
     """把今日已签记进本地 checkin.json（/me 查到已签时同步，
     之后 _checkin 先读本地日期即可跳过，不再打接口）。"""
-    path = _data_dir(context) / "checkin.json"
+    path = _scoped_path(context, "checkin.json", token=token, params=params)
     state = _load_json(path, {})
     if isinstance(state, dict) and (
             state.get("last_checkin_date") == _today()
@@ -771,7 +817,7 @@ def _checkin(params, context, scheduled=False, quick=False):
         return "自动签到已关闭，跳过。"
     now = datetime.now(CST)
     today = now.strftime("%Y-%m-%d")
-    state_path = _data_dir(context) / "checkin.json"
+    state_path = _scoped_path(context, "checkin.json", params=params)
     state = _load_json(state_path, {})
     if not isinstance(state, dict):
         state = {}
@@ -787,7 +833,7 @@ def _checkin(params, context, scheduled=False, quick=False):
     mode = "gamble" if params.get("checkin_mode") == "gamble" else "normal"
     token = _require_token(params, context)
     path = "/checkin/gamble" if mode == "gamble" else "/checkin"
-    data = _api("POST", path, token, body={}, timeout=8 if quick else 15)
+    data = _api("POST", path, token, body={}, timeout=3 if quick else 15)
     already = bool(data.get("already_checked_in"))
     earned = data.get("earned")
     streak = data.get("checkin_streak")
@@ -803,7 +849,7 @@ def _checkin(params, context, scheduled=False, quick=False):
         return "栖影今日已签到，积分余额 %s。" % points
     me = {}
     try:
-        me = _api("GET", "/me", token, timeout=5 if quick else 10) or {}
+        me = _api("GET", "/me", token, timeout=2 if quick else 10) or {}
     except Exception:
         pass
     label = "赌狗签到" if mode == "gamble" else "签到"
@@ -813,7 +859,7 @@ def _checkin(params, context, scheduled=False, quick=False):
     if streak:
         msg += "，连续签到 %s 天" % streak
     msg += "。"
-    msg += _send_notify(params, _notify_text(me, mode, data))
+    msg += _send_notify(params, _notify_text(me, mode, data), quick=quick)
     return msg
 
 
@@ -850,7 +896,7 @@ def _maybe_checkin(params, context):
             claimed.append(True)
             return state
 
-        _update_json(_data_dir(context) / "checkin.json", {}, _claim)
+        _update_json(_scoped_path(context, "checkin.json", params=params), {}, _claim)
         if claimed:
             _checkin(params, context, scheduled=True, quick=True)
     except Exception:
@@ -932,7 +978,7 @@ def _quote_item(r, params=None, target_override=None):
     ED2K/磁力资源 provider 填离线目标网盘（默认 115，可在设置改光鸭；
     频道监控按频道目标网盘），备注标明离线类型。
     """
-    pan = (r.get("pan_type") or "").strip()
+    pan = _canonical_pan(r.get("pan_type"))
     if pan in OFFLINE_PANS:
         provider = _ed2k_target(params, target_override)
     else:
@@ -955,7 +1001,7 @@ def _quote_item(r, params=None, target_override=None):
         remark_bits.append("%s离线到%s" % (
             OFFLINE_LABEL[pan], "115" if provider == "115" else "光鸭"))
     elif pan:
-        remark_bits.append(pan)
+        remark_bits.append(PAN_LABEL.get(pan, pan))
     if r.get("share_size"):
         remark_bits.append(str(r["share_size"]))
     if r.get("episode_range"):
@@ -1011,7 +1057,7 @@ def _raw_rows(qs, token, context):
     网盘筛选/开关在本地过滤，换筛选不重复打计额度接口。
     报错用 1 小时内缓存兜底；额度满只走缓存。"""
     cache_key = json.dumps(qs, sort_keys=True, ensure_ascii=False)
-    cache_path = _data_dir(context) / "search_cache.json"
+    cache_path = _scoped_path(context, "search_cache.json", token=token)
     cache = _load_json(cache_path, {})
     hit = cache.get(cache_key) or {}
     rows = hit.get("rows")
@@ -1019,7 +1065,7 @@ def _raw_rows(qs, token, context):
         rows = None  # 旧版 items 缓存不可复用为原始行
     if rows is not None and time.time() - hit.get("at", 0) < 1800:
         return rows
-    if _quota_exceeded_today(context):
+    if _quota_exceeded_today(context, token):
         if rows is not None:
             return rows
         raise HavenError("DAILY_QUOTA_EXCEEDED",
@@ -1041,7 +1087,7 @@ def _raw_rows(qs, token, context):
             time.sleep(0.6)
     if last_err is not None:
         if _is_quota_err(last_err):
-            _mark_quota(context)
+            _mark_quota(context, token)
             if rows is not None:
                 return rows  # 额度满仍返回缓存，不报失败
         if rows is not None and time.time() - hit.get("at", 0) < 3600:
@@ -1076,7 +1122,7 @@ def search_resources(query, params, context):
     if not (params.get("enable_115", True) or params.get("enable_guangya", True)
             or _any_offline_enabled(params)):
         return {"items": []}
-    provider = (query.get("provider") or "").strip()
+    provider = _canonical_pan(query.get("provider"))
     if provider and provider not in PAN_QUERY:
         return {"items": []}
     if provider == "115" and not params.get("enable_115", True) \
@@ -1101,11 +1147,8 @@ def search_resources(query, params, context):
     if query.get("episode"):
         qs["episode"] = int(query["episode"])
     _maybe_checkin(params, context)
+    # 搜索路径只做检索：旧队列排空只在定时动作跑，不拖慢搜索响应。
     # 不带 pan 拉全部原始行缓存，本地按网盘/开关过滤
-    try:
-        _retry_pending(params, context)
-    except Exception:
-        pass
     try:
         rows = _raw_rows(qs, token, context)
     except HavenError as e:
@@ -1116,12 +1159,12 @@ def search_resources(query, params, context):
     for r in rows[:30]:
         if not isinstance(r, dict):
             continue
-        pan = (r.get("pan_type") or "").strip()
-        if pan and pan not in PAN_OK:
+        pan = _canonical_pan(r.get("pan_type"))
+        if pan not in ("115", "guangya") + OFFLINE_PANS:
             continue
         if pan == "115" and not params.get("enable_115", True):
             continue
-        if pan in ("光鸭", "guangya") and not params.get("enable_guangya", True):
+        if pan == "guangya" and not params.get("enable_guangya", True):
             continue
         if pan in OFFLINE_PANS and not _offline_enabled(params, pan):
             continue
@@ -1161,7 +1204,7 @@ def _offline_result(url, provider, action, spent, balance=None):
 
 def _detail_cached(slug, token, context):
     """资源详情 30 分钟缓存：查价/认领重复点不重复打计额度接口。"""
-    path = _data_dir(context) / "detail_cache.json"
+    path = _scoped_path(context, "detail_cache.json", token=token)
     cache = _load_json(path, {})
     if not isinstance(cache, dict):
         cache = {}
@@ -1171,7 +1214,7 @@ def _detail_cached(slug, token, context):
     if isinstance(hit.get("detail"), dict) \
             and time.time() - hit.get("at", 0) < 1800:
         return hit["detail"]
-    if _quota_exceeded_today(context):
+    if _quota_exceeded_today(context, token):
         if isinstance(hit.get("detail"), dict):
             return hit["detail"]
         raise HavenError("DAILY_QUOTA_EXCEEDED",
@@ -1183,7 +1226,7 @@ def _detail_cached(slug, token, context):
             detail = {}
     except HavenError as e:
         if _is_quota_err(e):
-            _mark_quota(context)
+            _mark_quota(context, token)
             if isinstance(hit.get("detail"), dict):
                 return hit["detail"]  # 额度满仍返回缓存
         raise
@@ -1217,7 +1260,7 @@ def resolve_resource(item, action, context):
         context.get("max_points", (item or {}).get("max_points", 0)))
     if max_points is None:
         max_points = 0
-    cache_path = _data_dir(context) / "unlocked.json"
+    cache_path = _scoped_path(context, "unlocked.json", token=token)
     cache = _load_json(cache_path, {})
     provider = str((item or {}).get("provider") or "115").strip()
     if provider not in ED2K_TARGETS:
@@ -1267,7 +1310,7 @@ def resolve_resource(item, action, context):
     # 服务端授权上限取最高允许积分与已确认报价的较小者：
     # 确认前涨价（哪怕仍在限额内）由服务端拒超价，不多扣。
     cap = 0 if owned else min(max_points, price)
-    if _quota_exceeded_today(context):
+    if _quota_exceeded_today(context, token):
         return _quota_resolve_result()
     balance_before = None  # 不再为算扣分多打一次 /me，按报价计
     try:
@@ -1279,7 +1322,7 @@ def resolve_resource(item, action, context):
         if e.code == "PRICE_EXCEEDS_LIMIT":
             return {"error": "price_changed"}
         if _is_quota_err(e):
-            _mark_quota(context)
+            _mark_quota(context, token)
             return _quota_resolve_result()
         raise
     url = (data.get("url") or "").strip().splitlines()[0].strip() \
@@ -1368,11 +1411,6 @@ def _normalize_media_type(v):
     if s in ("tv", "series", "剧集", "电视剧", "电视"):
         return "tv"
     return ""
-
-
-def _canonical_pan(pan):
-    pan = str(pan or "").strip()
-    return PAN_PROVIDER.get(pan, pan)
 
 
 def _norm_title(s):
@@ -1480,10 +1518,12 @@ def _parse_channel_text(text):
     """
     text = str(text or "")
     info = {}
+    low = text.lower()
     info["feature"] = ("直达链接" in text or "查看资源详情" in text
                        or ("《" in text and "TMDB" in text
                            and ("115网盘" in text or "光鸭" in text
-                                or "ED2K" in text or "磁力" in text)))
+                                or "guangya" in low or "ed2k" in low
+                                or "磁力" in text or "magnet" in low)))
     m = re.search(r"《([^》]{1,80})》", text)
     if m:
         title = m.group(1).strip()
@@ -1497,13 +1537,14 @@ def _parse_channel_text(text):
     if m:
         info["tmdb_id"] = m.group(1)
     head = text[:200]
-    if "ED2K" in head:
+    head_low = head.lower()
+    if "ed2k" in head_low or "电驴" in head:
         info["provider"] = "ed2k"
-    elif "磁力" in head or "magnet" in head.lower():
+    elif "磁力" in head or "magnet" in head_low:
         info["provider"] = "magnet"
     elif "115网盘" in head or "[115" in head:
         info["provider"] = "115"
-    elif "光鸭" in head:
+    elif "光鸭" in head or "guangya" in head_low:
         info["provider"] = "guangya"
     m = re.search(r"大小\s*[:：]\s*([\d.]+)\s*(TB|GB|MB)", text, re.I)
     if m:
@@ -1547,7 +1588,8 @@ def _claim_item(item, message, params, pan=""):
     if not item:
         return {"claimed": True,
                 "summary": "栖影资源类型不支持，未解锁未扣分。"}
-    want = ((message or {}).get("provider") or "").strip()
+    want = _canonical_pan((message or {}).get("provider"))
+    pan = _canonical_pan(pan)
     if pan in OFFLINE_PANS:
         label = OFFLINE_LABEL[pan]
         if not _offline_enabled(params, pan):
@@ -1623,7 +1665,7 @@ def _fallback_by_text(message, params, token, context=None):
                            % (name, OFFLINE_LABEL[info["provider"]])}
     # want=频道目标网盘（115/光鸭）或正文网盘；离线类正文时只找该类型，
     # 离线目标由频道目标/设置决定。
-    want = ((message or {}).get("provider") or "").strip() \
+    want = _canonical_pan((message or {}).get("provider")) \
         or info.get("provider") or ""
     text_pan = info.get("provider") or ""
     qs = {"page": 1, "page_size": 30, "sort": "newest"}
@@ -1640,13 +1682,13 @@ def _fallback_by_text(message, params, token, context=None):
     elif want in PAN_QUERY and not _any_offline_enabled(params):
         qs["pan"] = PAN_QUERY[want]
     # 正文认领检索走与影视探索同一缓存，重复消息不重复打接口
-    cache_path = _data_dir(context) / "fallback_cache.json"
+    cache_path = _scoped_path(context, "fallback_cache.json", token=token)
     cache = _load_json(cache_path, {})
     ckey = json.dumps(qs, sort_keys=True, ensure_ascii=False)
     chit = cache.get(ckey) or {}
     if chit.get("rows") is not None and time.time() - chit.get("at", 0) < 1800:
         data = {"items": chit["rows"]}
-    elif _quota_exceeded_today(context):
+    elif _quota_exceeded_today(context, token):
         return _quota_message_result()
     else:
         try:
@@ -1654,7 +1696,7 @@ def _fallback_by_text(message, params, token, context=None):
                         token, timeout=8, context=context)
         except Exception as e:
             if _is_quota_err(e):
-                _mark_quota(context)
+                _mark_quota(context, token)
                 return _quota_message_result()
             return {"claimed": True,
                     "summary": "栖影《%s》站内检索失败（%s），"
@@ -1677,7 +1719,7 @@ def _fallback_by_text(message, params, token, context=None):
     for r in rows:
         if not isinstance(r, dict) or r.get("validate_status") == "invalid":
             continue
-        pan = (r.get("pan_type") or "").strip()
+        pan = _canonical_pan(r.get("pan_type"))
         # 正文写了网盘就只认该网盘（光鸭/guangya 同一网盘）；
         # 正文 115/光鸭时 ED2K/磁力同片不顶替，避免频道 115
         # 消息转成离线下载。目标网盘不一致同样排除。
@@ -1715,8 +1757,11 @@ def _fallback_by_text(message, params, token, context=None):
     # 分享人之一佐证。
     flags = best[3]
     if info.get("tmdb_id"):
+        # 纯 /media 链接只有 TMDB+类型：候选唯一时标识已定死可认领，
+        # 多条同片资源分不清版本/价格时仍要片名/大小/分享人佐证。
         reliable = flags["tmdb"] and (flags["title"] or flags["size"]
-                                      or flags["sharer"])
+                                      or flags["sharer"]
+                                      or len(scored) == 1)
     else:
         reliable = flags["title"] and (flags["year"] or flags["size"]
                                         or flags["sharer"]) \
@@ -1732,7 +1777,7 @@ def _fallback_by_text(message, params, token, context=None):
             detail = _detail_cached(item["slug"], token, context)
         except Exception as e:
             if _is_quota_err(e):
-                _mark_quota(context)
+                _mark_quota(context, token)
                 return _quota_message_result()
             return {"claimed": True,
                     "summary": "栖影《%s》价格未知且详情查询失败（%s），"
@@ -1752,41 +1797,80 @@ def _fallback_by_text(message, params, token, context=None):
     return _claim_item(item, message, params, pan=pan)
 
 
+def _supported_links(message):
+    """收集栖影站内链接：links 字段 + 正文里粘贴的 URL。
+
+    只认 hdhaven.com（或相对路径）的 /resource/ 与 /media/ 链接，
+    外站 UUID 不误认领。返回 (slug 列表, [(media_type, tmdb_id)], 全部链接)。"""
+    links = [str(x) for x in ((message or {}).get("links") or []) if x]
+    for url in re.findall(r"https?://[^\s<>\"']+", str((message or {}).get("text") or "")):
+        if url not in links:
+            links.append(url)
+    slugs, medias = [], []
+    for link in links:
+        host = urllib.parse.urlsplit(link).netloc.lower()
+        if host and host not in ("hdhaven.com", "www.hdhaven.com"):
+            continue
+        if "/resource" in link or "/resources" in link:
+            slug = _slug_from_link(link)
+            if slug and slug not in slugs:
+                slugs.append(slug)
+        m = MEDIA_LINK_RE.search(link)
+        if m and (m.group(1), m.group(2)) not in medias:
+            medias.append((m.group(1), m.group(2)))
+    return slugs, medias, links
+
+
 def handle_message(message, context):
     """机器人/频道转发栖影资源：只识别查价返回 item，不在消息内解锁。
 
     本体按用户设置的单次/每日积分限额检查后，再调 resolve_resource。
-    链接形如 /resource/115/<32位hex>（频道直达链接）或带 UUID；
-    链接缺失/解析不出时按正文片名+TMDB 回站内检索认领。
+    先识别站内链接（/resource/<slug> 精确资源、/media/<类型>/<TMDB>
+    纯链接也能进检索），再决定是否需要正文兜底；多链接标识冲突
+    不自动认领。链接缺失时按正文片名+TMDB 回站内检索认领。
     """
     context = context or {}
     params = _ctx_params(None, context)
-    links = (message or {}).get("links") or []
-    slug = _slug_from_link(links[0]) if links else ""
+    slugs, medias, links = _supported_links(message)
     info = _parse_channel_text((message or {}).get("text"))
-    if not slug and not info.get("feature"):
+    if not slugs and not medias and not info.get("feature"):
         return None
     token = _token(params, context)
     if not token:
         return {"claimed": True,
                 "summary": "栖影未授权，未解锁未扣分。"}
     _maybe_checkin(params, context)
+    message = dict(message or {}, links=links)
+    # 多链接标识冲突（两个不同资源 / 两个不同作品）不自动认领
+    if len(slugs) > 1 or len(medias) > 1:
+        return {"claimed": True,
+                "summary": "栖影消息里有多个不同资源链接，未解锁未扣分；"
+                           "请人工确认后去影视探索手动选。"}
+    slug = slugs[0] if slugs else ""
     if slug:
         try:
             detail = _detail_cached(slug, token, context)
             item = _quote_item(detail, params)
-            # 价格未知（详情已查仍未知）或与正文标识明确冲突时，
+            # 价格未知（详情已查仍未知）或与正文/链接标识明确冲突时，
             # 不交本体自动解锁，只回执提示人工确认。
             if item and not item.get("points_known"):
                 return {"claimed": True,
                         "summary": "栖影资源价格未知，未解锁未扣分；"
                                    "请人工确认后去影视探索手动选。"}
-            if item and info.get("feature"):
+            hard = {k: info[k] for k in
+                    ("tmdb_id", "media_type", "season") if info.get(k)}
+            if medias:
+                if hard.get("tmdb_id") and hard["tmdb_id"] != medias[0][1] \
+                        or hard.get("media_type") \
+                        and hard["media_type"] != medias[0][0]:
+                    return {"claimed": True,
+                            "summary": "栖影资源与链接标识冲突，"
+                                       "未解锁未扣分；请人工确认。"}
+                hard.setdefault("tmdb_id", medias[0][1])
+                hard.setdefault("media_type", medias[0][0])
+            if item and hard:
                 # slug 本身是精确标识，只拦 TMDB/类型/季号的明确
                 # 冲突，不因详情标题/年份写法不同误拦。
-                hard = {k: info[k] for k in
-                        ("tmdb_id", "media_type", "season")
-                        if info.get(k)}
                 ok, _s, _f = _identity_check(hard, detail,
                                              strict_missing=False)
                 if not ok:
@@ -1794,7 +1878,7 @@ def handle_message(message, context):
                             "summary": "栖影资源与正文标识冲突，"
                                        "未解锁未扣分；请人工确认。"}
             return _claim_item(item, message, params,
-                               pan=(detail.get("pan_type") or "").strip())
+                               pan=_canonical_pan(detail.get("pan_type")))
         except Exception as e:
             if _is_quota_err(e):
                 return _quota_message_result()
@@ -1813,20 +1897,46 @@ def _heartbeat(context):
     except Exception: pass
 
 def _reset_saved_action(context):
-    """保存的运行动作永远纠正回定时签到，防心跳重复执行按钮动作。"""
+    """保存的运行动作永远纠正回定时签到，防心跳重复执行按钮动作。
+
+    返回是否已确认纠正（写后读回核对）；失败返回 False，调用方
+    必须如实提示，不能假装已纠正。"""
     try:
-        doc=_page_load_doc(context); params=dict(doc.get("params") or {})
-        if params.get("action")!="scheduled":
-            params["action"]="scheduled"; doc["params"]=params
-            path=_page_settings_path(context)
-            tmp=path.with_suffix(".tmp.%s"%os.getpid())
-            tmp.write_text(json.dumps(doc,ensure_ascii=False),encoding="utf-8")
-            os.chmod(tmp,0o600); os.replace(tmp,path)
-    except Exception: pass
+        doc = _page_load_doc(context)
+        params = dict(doc.get("params") or {})
+        if params.get("action") == "scheduled":
+            return True
+        params["action"] = "scheduled"
+        doc["params"] = params
+        path = _page_settings_path(context)
+        tmp = path.with_suffix(".tmp.%s" % os.getpid())
+        tmp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+        saved = (_page_load_doc(context).get("params") or {}).get("action")
+        return saved == "scheduled"
+    except Exception:
+        return False
 
 def run(params, context):
     params = params or {}
     action = params.get("action") or "test"
+    result = None
+    try:
+        result = _run_inner(params, context, action)
+    finally:
+        if action != "scheduled" and not _reset_saved_action(context):
+            warn = "（保存的运行动作未能自动纠正，请手动改回「定时签到」保存。）"
+            if isinstance(result, dict) and result.get("message"):
+                result["message"] += warn
+                for ui in result.get("ui") or []:
+                    if isinstance(ui, dict) and ui.get("text"):
+                        ui["text"] += warn
+                        break
+    return result
+
+
+def _run_inner(params, context, action):
     if action == "authorize":
         link = _authorize_link(context, redirect_uri=MANUAL_REDIRECT_URI)
         msg = ("点下面链接登录授权（四项全勾，10 分钟有效）→ 跳 example.com 后"
@@ -1848,27 +1958,27 @@ def run(params, context):
         msg = _checkin(params, context, scheduled=False)
     elif action == "scheduled":
         _heartbeat(context)
-        retry_msg = ""
+        msg = _checkin(params, context, scheduled=True)
         try:
             retry_msg = _retry_pending(params, context)
         except Exception:
             retry_msg = ""
-        msg = _checkin(params, context, scheduled=True)
         if retry_msg:
             msg = retry_msg + msg
     elif action == "notify_test":
         msg = _notify_test(params, context)
     else:  # test
         me = _api("GET", "/me", _require_token(params, context), timeout=15)
-        _remember_quota_limit(context, me.get("api_daily_limit"))
+        _remember_quota_limit(context, me.get("api_daily_limit"),
+                              _token(params, context) or None)
         if me.get("checkin_today"):
-            _remember_checkin_today(context)
+            _remember_checkin_today(context, params=params)
         level = (me.get("level") or {}).get("name") or ""
         msg = ("连接正常：栖影账号 %s%s，积分 %s，今日%s签到，%s。" % (
             me.get("nickname"), ("（%s）" % level) if level else "",
             me.get("points"), "已" if me.get("checkin_today") else "未",
-            _quota_usage_text(context, me.get("api_daily_limit"))))
-    if action != "scheduled": _reset_saved_action(context)
+            _quota_usage_text(context, me.get("api_daily_limit"),
+                              _token(params, context) or None)))
     return {"message": msg,
             "ui": [{"type": "alert", "text": msg, "style": {"tone": "success"}}]}
 
@@ -1876,18 +1986,21 @@ def run(params, context):
 def _page_status(params, context):
     lines = []
     lines.append("栖影授权：" + ("已授权" if _token(params, context) else "未授权，去基础配置登录"))
-    state = _load_json(_data_dir(context) / "checkin.json", {})
+    state = _load_json(_scoped_path(context, "checkin.json", params=params), {})
     done = isinstance(state, dict) and (
         state.get("last_checkin_date") == _today() or state.get("last_date") == _today())
     lines.append("今日签到：" + ("已签" if done else "未签（本地记录）"))
-    lines.append("今日额度：" + _quota_usage_text(context))
+    lines.append("今日额度：" + _quota_usage_text(
+        context, token=_token(params, context) or None))
     act_ok = params.get("action") in (None, "scheduled")
-    lines.append("定时自检 ①运行动作：" + ("定时签到 ✓" if act_ok else "已自动纠正为定时签到 ✓"))
+    lines.append("定时自检 ①运行动作：" + ("定时签到 ✓" if act_ok
+                 else "✗ 当前为「%s」，未能自动纠正，请手动改回定时签到保存"
+                      % params.get("action")))
     lines.append("定时自检 ②自动签到：" + ("开 ✓" if params.get("auto_checkin", True) else "关 ✗ 打开下方开关保存"))
     hb = _load_json(_data_dir(context) / "heartbeat.json", {})
     at = hb.get("at") if isinstance(hb, dict) else None
     if at and time.time() - at < 660:
-        lines.append("定时自检 ③心跳计划：正常 ✓（%d 分钟前跑过）" % max(0,int((time.time()-at)//60)))
+        lines.append("定时自检 ③心跳计划：定时动作 %d 分钟前跑过 ✓" % max(0,int((time.time()-at)//60)))
     elif at:
         lines.append("定时自检 ③心跳计划：%d 分钟没跑 ✗ 检查本体「定时执行」计划是否启用" % int((time.time()-at)//60))
     else:
@@ -1895,7 +2008,7 @@ def _page_status(params, context):
     return lines
 
 
-def _page_extra(action, payload, context):
+def _page_extra_inner(action, payload, context):
     params = _page_params(context)
     if action == "authorize":
         link = _authorize_link(context, redirect_uri=MANUAL_REDIRECT_URI)
@@ -1917,14 +2030,16 @@ def _page_extra(action, payload, context):
                 "status": _page_status_lines(_page_params(context), context)}
     if action == "test":
         me = _api("GET", "/me", _require_token(params, context), timeout=12)
-        _remember_quota_limit(context, me.get("api_daily_limit"))
+        _remember_quota_limit(context, me.get("api_daily_limit"),
+                              _token(params, context) or None)
         if me.get("checkin_today"):
-            _remember_checkin_today(context)
+            _remember_checkin_today(context, params=params)
         level = (me.get("level") or {}).get("name") or ""
         return {"message": "连接正常：栖影账号 %s%s，积分 %s，今日%s签到，%s。"
                 % (me.get("nickname"), ("（%s）" % level) if level else "",
                    me.get("points"), "已" if me.get("checkin_today") else "未",
-                   _quota_usage_text(context, me.get("api_daily_limit"))),
+                   _quota_usage_text(context, me.get("api_daily_limit"),
+                              _token(params, context) or None)),
                 "status": _page_status_lines(params, context)}
     if action == "checkin":
         return {"message": _checkin(params, context, scheduled=False),
@@ -1932,6 +2047,18 @@ def _page_extra(action, payload, context):
     if action == "notify_test":
         return {"message": _notify_test(params, context)}
     return None
+
+
+def _page_extra(action, payload, context):
+    result = None
+    try:
+        result = _page_extra_inner(action, payload, context)
+    finally:
+        if not _reset_saved_action(context) \
+                and isinstance(result, dict) and result.get("message"):
+            result["message"] += \
+                "（保存的运行动作未能自动纠正，请手动改回「定时签到」保存。）"
+    return result
 
 
 # ---------- 侧边栏设置页（与插件表单同一份 settings.json） ----------

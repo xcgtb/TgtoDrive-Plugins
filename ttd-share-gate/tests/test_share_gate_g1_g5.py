@@ -42,6 +42,9 @@ class FakeCtx(plugin.Ctx):
     detail_calls = []
     list_hooks = {}   # cid -> callable(call_count_for_cid, fake) 在返回前执行
     raw_pages = None  # 自定义分页响应 callable(cid, offset) -> dict
+    trigger_result = {"message": "ok"}  # 本体分享扫描响应 dict 或异常
+    move_exc = None
+    delete_exc = None
 
     def __init__(self, params, context):
         self.p = params or {}
@@ -60,7 +63,9 @@ class FakeCtx(plugin.Ctx):
             return {"groups": []}
         if path.startswith("/api/115-self-share-strm/run"):
             FakeCtx.triggers.append(path)
-            return {"message": "ok"}
+            if isinstance(FakeCtx.trigger_result, Exception):
+                raise FakeCtx.trigger_result
+            return dict(FakeCtx.trigger_result)
         if path.startswith("/api/ai-media-parser/recognize"):
             fn = (body or {}).get("filename", "")
             r = FakeCtx.recognize.get(fn) or FakeCtx.recognize.get("*") or {}
@@ -94,9 +99,13 @@ class FakeCtx(plugin.Ctx):
             return {"state": True, "count": len(items), "data": [dict(x) for x in page]}
         if method == "POST" and parsed.path == "/files/move":
             FakeCtx.moves.append(dict(data))
+            if FakeCtx.move_exc is not None:
+                raise FakeCtx.move_exc
             return {"state": True}
         if method == "POST" and parsed.path == "/rb/delete":
             FakeCtx.deletes.append(dict(data))
+            if FakeCtx.delete_exc is not None:
+                raise FakeCtx.delete_exc
             return {"state": True}
         raise AssertionError("未模拟的115接口: %s %s" % (method, url))
 
@@ -119,6 +128,9 @@ class GateTest(unittest.TestCase):
         FakeCtx.detail_calls = []
         FakeCtx.list_hooks = {}
         FakeCtx.raw_pages = None
+        FakeCtx.trigger_result = {"message": "ok"}
+        FakeCtx.move_exc = None
+        FakeCtx.delete_exc = None
         plugin._TMDB_CACHE.clear()
         self._orig_ctx = plugin.Ctx
         plugin.Ctx = FakeCtx
@@ -249,9 +261,10 @@ class TestG1ListValidation(GateTest):
         fp = plugin.content_fingerprint(name, [])
         self.seed_ledger({"no_video_state": {
             "101": {"name": name, "fp": fp, "since": int(time.time()) - 3600}}})
-        # collect 列101(1)、判定 walk 列101(2)、删除前复查 walk 列101(3) 时冒出视频
+        # 判定 walk 列101(1)、删除前复查 walk 列101(2) 时冒出视频
+        # （G7 后收集阶段不下钻 tmdb 片目，比旧版少列一次）
         def hook(count, fake):
-            if count >= 3:
+            if count >= 2:
                 FakeCtx.tree["101"] = [file_item("new.mkv", "555")]
         FakeCtx.list_hooks = {"101": hook}
         self.run_gate()

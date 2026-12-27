@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.12"
+__version__ = "1.10.13"
 import contextlib
 import fcntl
 import hashlib
@@ -126,6 +126,114 @@ def _season_mismatch(sub, season):
     except (TypeError, ValueError):
         want = 0
     return bool(want > 0 and season and int(season) != want)
+
+
+def _season_key(season):
+    """进度季键：已知季号 int，识别不到为 None 独立存放，
+    不归入当前季（跨季不互挡）。"""
+    return _ep_int(season, 999)
+
+
+def _have_key(sid, target, season):
+    return (sid, target, _season_key(season))
+
+
+def _have_map(have, sid, target):
+    """某订阅某网盘各季已有集数 {季或None: 集}。"""
+    return {k[2]: v for k, v in (have or {}).items()
+            if len(k) == 3 and k[0] == sid and k[1] == target and v}
+
+
+def _have_text(have, sid, target):
+    m = _have_map(have, sid, target)
+    if not m:
+        return '暂无'
+    parts = []
+    for season in sorted(m, key=lambda s: (s is None, s or 0)):
+        if season is None:
+            parts.append('第%s集（季未知）' % m[season])
+        else:
+            parts.append('S%02d第%s集' % (season, m[season]))
+    return '、'.join(parts)
+
+
+def _quality_rank(obj, pref):
+    """画质偏好序：命中偏好列表越靠前越优先，未命中排最后。"""
+    want = [str(x).lower() for x in ((pref or {}).get('resolutions')
+                                     or []) if x]
+    if not want:
+        return 0
+    res = (obj or {}).get('resolution') or (obj or {}).get('resolutions')
+    vals = res if isinstance(res, list) else [res]
+    ranks = [want.index(str(v).lower()) for v in vals
+             if str(v).lower() in want]
+    return min(ranks) if ranks else len(want)
+
+
+def _progress_path(context):
+    return Path((context or {}).get('data_dir') or '.') \
+        / 'chase_progress.json'
+
+
+def _load_progress(context):
+    """本地进度账本 {(订阅,网盘,季): 已有集}：候选历史只读最近
+    200 条，已转记录掉出窗口后靠它防重复转存。"""
+    import json
+    try:
+        doc = json.loads(_progress_path(context).read_text(
+            encoding='utf-8'))
+    except Exception:
+        return {}
+    out = {}
+    if isinstance(doc, dict):
+        for key, ep in doc.items():
+            parts = str(key).split('|')
+            if len(parts) != 3:
+                continue
+            try:
+                sid = int(parts[0])
+            except ValueError:
+                sid = parts[0]
+            season = _season_key(parts[2]) if parts[2] else None
+            ep = _ep_int(ep)
+            if ep:
+                out[(sid, parts[1], season)] = ep
+    return out
+
+
+def _save_progress(context, progress):
+    import json
+    doc = {'%s|%s|%s' % (sid, target, '' if season is None else season): ep
+           for (sid, target, season), ep in (progress or {}).items() if ep}
+    path = _progress_path(context)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _save_json_locked(path, doc)
+
+
+def _manual_flag_path(context):
+    return Path((context or {}).get('data_dir') or '.') \
+        / 'manual_force.json'
+
+
+def _peek_manual(context):
+    """页面「立即追更」标记（10 分钟内有效）：手动全量与定时心跳区分，
+    手动不受栖影间隔限制、也不冒充心跳。"""
+    import json, time
+    try:
+        doc = json.loads(_manual_flag_path(context).read_text(
+            encoding='utf-8'))
+        return int(time.time()) - int(doc.get('at') or 0) < 600
+    except Exception:
+        return False
+
+
+def _consume_manual(context):
+    manual = _peek_manual(context)
+    try:
+        _manual_flag_path(context).unlink()
+    except Exception:
+        pass
+    return manual
 
 
 def _nonneg_int(value):
@@ -489,14 +597,19 @@ def run(params, context):
         return {"message": msg, "ui": [{"type": "alert", "text": msg, "style": {"tone": "success"}}]}
     # 定时心跳顺带恢复注入：本体升级冲掉模板/static 后 ≤5 分钟自动回来
     changed, note = ensure_detail(context)
+    manual = bool(params.get('manual_force')) or _peek_manual(context)
+    if manual:
+        params = {**params, 'manual_force': True}
     msg = chase_fix(params, context)
     if changed and note:
         msg = msg + '\n' + note
-    try:
-        import json as _j, time as _t
-        _dd = Path(context.get('data_dir') or '.'); _dd.mkdir(parents=True, exist_ok=True)
-        atomic(_dd / 'heartbeat.json', _j.dumps({'at': int(_t.time())}).encode())
-    except Exception: pass
+    if not manual:
+        # 只有定时运行写心跳，手动立即追更不冒充定时自检
+        try:
+            import json as _j, time as _t
+            _dd = Path(context.get('data_dir') or '.'); _dd.mkdir(parents=True, exist_ok=True)
+            atomic(_dd / 'heartbeat.json', _j.dumps({'at': int(_t.time())}).encode())
+        except Exception: pass
     _record_history(context, msg)
     return {"message": msg, "ui": [{"type": "alert", "text": msg, "style": {"tone": "success"}}]}
 
@@ -519,26 +632,40 @@ def chase_fix(params, context=None):
             headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token, 'X-Toolbox-Request': '1'})
         return _check_envelope(
             json.load(urllib.request.urlopen(r, timeout=120)))
+    manual = bool(params.get('manual_force')) or _consume_manual(context)
+    if manual:
+        params = {**params, 'manual_force': True}
+    run_due_err = None
     try:
         req('/api/media/subscriptions/run-due','POST',{})
-    except Exception:
-        pass
+    except Exception as exc:
+        # 到期检索失败不吞：下面只是已有候选，不冒充本轮已检索
+        run_due_err = exc
     cands = _rows(req('/api/media/subscriptions/candidates?limit=200'))
     subs = {s['id']: s for s in _rows(req('/api/media/subscriptions'))}
     disk_label = {'115': '115 网盘', 'guangya': '光鸭云盘', '123': '123 云盘'}
     def cand_target(c, sub):
         cand = c.get('candidate') or {}
         return cand.get('target_provider') or c.get('target_provider') or cand.get('provider') or c.get('provider') or sub.get('target_provider') or '115'
-    # 已有集数按 (订阅, 网盘) 分别算：115 已有 17 集不影响光鸭转 17 集
-    # 集数只读本体结构化字段（_cand_episode），识别由本体做
-    have = {}
+    # 已有集数按 (订阅, 网盘, 季) 分别算：S01E24 不挡 S02E01，
+    # 115 已有不影响光鸭；季号未知独立一桶，不归入当前季。
+    # 集数只读本体结构化字段（_cand_episode），识别由本体做。
+    # 本地进度账本先并入：已转记录掉出最近 200 条候选也不重复转。
+    progress = _load_progress(context)
+    have = dict(progress)
+    progress_dirty = False
     for c in cands:
         if c['status'] == 'transferred' and c['subscription_id'] in subs:
             info = _cand_episode(c)
             if _season_mismatch(subs[c['subscription_id']], info['season']):
                 continue
-            key = (c['subscription_id'], cand_target(c, subs[c['subscription_id']]))
-            have[key] = max(have.get(key, 0), info['end'])
+            key = _have_key(c['subscription_id'],
+                            cand_target(c, subs[c['subscription_id']]),
+                            info['season'])
+            if info['end'] > have.get(key, 0):
+                have[key] = info['end']
+                progress[key] = info['end']
+                progress_dirty = True
     # 栖影账本：本插件经栖影转存过的集数并入已有集数，跨来源去重
     data_dir = Path(context.get('data_dir') or '.')
     ledger_path = data_dir / 'hdhaven_ledger.json'
@@ -550,8 +677,16 @@ def chase_fix(params, context=None):
         ledger = {}
     for ent in ledger.values():
         if isinstance(ent, dict) and ent.get('transferred'):
-            key = (ent.get('subscription_id'), ent.get('target'))
-            have[key] = max(have.get(key, 0), int(ent.get('episode') or 0))
+            # 旧账本无季号 -> 未知季桶，不挡已知季新集
+            key = _have_key(ent.get('subscription_id'), ent.get('target'),
+                            ent.get('season'))
+            have[key] = max(have.get(key, 0),
+                            _ep_int(ent.get('episode')) or 0)
+    if progress_dirty:
+        try:
+            _save_progress(context, progress)
+        except Exception:
+            pass
     best = {}
     # 运行记录详细明细：每部剧每个网盘查了多少候选、最新集、跳过原因、积分
     detail = {}
@@ -561,9 +696,9 @@ def chase_fix(params, context=None):
         for _rule in _rules_of(_sub):
             _cap = _cap_for(_sub, _rule)
             detail[(_sid, _rule['target_provider'])] = {
-                'count': 0, 'latest': 0, 'sources': set(), 'reasons': {},
-                'min_pts': None, 'cap': _cap, 'have': have.get(
-                    (_sid, _rule['target_provider']), 0)}
+                'count': 0, 'latest': (-1, 0), 'sources': set(),
+                'reasons': {}, 'min_pts': None, 'cap': _cap,
+                'have': _have_text(have, _sid, _rule['target_provider'])}
     def _reason(st, why):
         st['reasons'][why] = st['reasons'].get(why, 0) + 1
     for c in cands:
@@ -592,11 +727,14 @@ def chase_fix(params, context=None):
             elif cand_target(c, subs[sid]) != target:
                 continue
             st = detail.setdefault((sid, target), {
-                'count': 0, 'latest': 0, 'sources': set(), 'reasons': {},
-                'min_pts': None, 'cap': _cap_for(subs[sid], rule),
-                'have': have.get((sid, target), 0)})
+                'count': 0, 'latest': (-1, 0), 'sources': set(),
+                'reasons': {}, 'min_pts': None,
+                'cap': _cap_for(subs[sid], rule),
+                'have': _have_text(have, sid, target)})
             st['count'] += 1
-            st['latest'] = max(st['latest'], e)
+            _season = _season_key(info['season'])
+            st['latest'] = max(st['latest'],
+                               (-1 if _season is None else _season, e))
             _src = str(cand.get('source') or c.get('source') or
                        cand.get('provider') or '').strip()
             if _src:
@@ -615,7 +753,7 @@ def chase_fix(params, context=None):
                 continue
             cap = _cap_for(subs[sid], rule)
             st['cap'] = cap
-            if e <= have.get((sid, target), 0):
+            if e <= have.get(_have_key(sid, target, info['season']), 0):
                 _reason(st, '已有集数不低于候选')
                 continue
             if pts is None:
@@ -624,16 +762,27 @@ def chase_fix(params, context=None):
             if st['min_pts'] is None or pts < st['min_pts']:
                 st['min_pts'] = pts
             if pts > cap:
+                # 先过滤超限再选集：最新集超限不挡可用新集
                 _reason(st, '积分超上限')
                 continue
-            key = (-e, pts)
+            _season = _season_key(info['season'])
+            key = (-(-1 if _season is None else _season), -e,
+                   _quality_rank(cand, pref), pts)
             bkey = (sid, target)
             if bkey not in best or key < best[bkey][0]:
-                best[bkey] = (key, c, e, pts)
+                best[bkey] = (key, c, e, pts, _season)
     lines = []
+    if manual:
+        lines.append('手动立即追更：栖影不受检查间隔限制，'
+                     '积分/额度/暂停/去重照常')
+    if run_due_err is not None:
+        lines.append('本体到期检索失败（%s）：以下为已有候选结果，'
+                     '不代表本轮已检索到最新集' % run_due_err)
     transfer_result = {}
-    for (sid, target), (key, c, e, pts) in sorted(best.items()):
+    for (sid, target), (key, c, e, pts, season) in sorted(best.items()):
         cand = c.get('candidate') or {}
+        ep_txt = ('S%02d第%s集' % (season, e)) if season is not None \
+            else '第%s集' % e
         try:
             r = req('/api/media/resources/transfer', 'POST',
                     {'source': cand.get('source'), 'provider': cand.get('provider'),
@@ -641,11 +790,17 @@ def chase_fix(params, context=None):
                      'slug': cand.get('slug'), 'share_url': cand.get('share_url'),
                      'candidate_item_id': c['id']})
             transfer_result[(sid, target)] = (
-                '已转存第%s集，%s分：%s' % (e, pts, r.get('message', '已转存')))
-            have[(sid, target)] = max(have.get((sid, target), 0), e)
+                '已转存%s，%s分：%s' % (ep_txt, pts, r.get('message', '已转存')))
+            hkey = _have_key(sid, target, season)
+            have[hkey] = max(have.get(hkey, 0), e)
+            progress[hkey] = have[hkey]
+            try:
+                _save_progress(context, progress)
+            except Exception:
+                pass
         except Exception as exc:
             transfer_result[(sid, target)] = (
-                '第%s集转存失败（%s分）：%s' % (e, pts, exc))
+                '%s转存失败（%s分）：%s' % (ep_txt, pts, exc))
     for sid in sorted(subs):
         sub = subs[sid]
         if not sub.get('enabled'):
@@ -659,9 +814,13 @@ def chase_fix(params, context=None):
         for rule in _rules_of(sub):
             target = rule['target_provider']
             st = detail.get((sid, target)) or {
-                'count': 0, 'latest': 0, 'sources': set(), 'reasons': {},
-                'min_pts': None, 'cap': _cap_for(sub, rule), 'have': 0}
-            latest = ('第%s集' % st['latest']) if st['latest'] else '集数未知'
+                'count': 0, 'latest': (-1, 0), 'sources': set(),
+                'reasons': {}, 'min_pts': None,
+                'cap': _cap_for(sub, rule),
+                'have': _have_text(have, sid, target)}
+            _ls, _le = st['latest']
+            latest = (('S%02d第%s集' % (_ls, _le)) if _ls >= 0
+                      else '第%s集' % _le) if _le else '集数未知'
             src = '、'.join(sorted(st['sources'])) or 'TG/Re0'
             pts_txt = ('新集候选最低%s分，上限%s分'
                        % (st['min_pts'], st['cap'])
@@ -677,7 +836,7 @@ def chase_fix(params, context=None):
                     for k, v in st['reasons'].items()) or '无新集'
                 result = '无新集，跳过：' + why
             lines.append(
-                'TG/Re0·《%s》→%s：来源%s，候选%d条，最新%s，已有第%s集，'
+                'TG/Re0·《%s》→%s：来源%s，候选%d条，最新%s，已有%s，'
                 '%s；%s' % (sub.get('title'), disk_label.get(target, target),
                             src, st['count'], latest, st['have'],
                             pts_txt, result))
@@ -732,13 +891,126 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
     import json, time, urllib.error, urllib.parse, urllib.request
     if params.get('hdhaven_enabled', True) is False:
         return ['栖影联动已关闭，跳过']
+    manual_force = bool(params.get('manual_force'))
+    lines = []
+
+    def save_ledger():
+        ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        _save_json_locked(ledger_path, ledger)
+
+    def do_transfer(desc, sid, target, e, slug, url, code, reused,
+                    season=None):
+        """转存并记账；已有链接复用不解锁、不占本轮解锁名额。
+        失败进待转存队列退避重试（5/15/30/60 分钟），不依赖
+        候选再次出现或检查间隔到期。"""
+        ent = ledger.get(slug) if slug else None
+        if not isinstance(ent, dict):
+            ent = {}
+            ledger[slug] = ent
+        ent.update({'subscription_id': sid, 'target': target,
+                    'season': _season_key(season), 'episode': e,
+                    'share_url': url, 'access_code': code,
+                    'at': int(time.time())})
+        ent['transfer_attempts'] = (
+            _nonneg_int(ent.get('transfer_attempts')) or 0) + 1
+        try:
+            r = req('/api/media/resources/transfer', 'POST',
+                    {'source': 'plugin:ttd-hdhaven:hdhaven',
+                     'provider': target, 'target_provider': target,
+                     'share_url': url})
+        except Exception as exc:
+            ent['transferred'] = False
+            ent['transfer_state'] = 'failed'
+            backoff = (300, 900, 1800, 3600)[
+                min(ent['transfer_attempts'] - 1, 3)]
+            ent['next_retry_at'] = int(time.time()) + backoff
+            try:
+                save_ledger()
+            except Exception:
+                pass
+            lines.append(desc + (
+                ' 复用已解锁链接转存失败（未重复解锁，约%d分钟后重试）：%s'
+                % (backoff // 60, exc) if reused else
+                ' 已解锁但转存失败，链接已保存进待转存队列'
+                '（约%d分钟后重试，不重复解锁）：%s' % (backoff // 60, exc)))
+            return
+        ent['transferred'] = True
+        ent['transfer_state'] = 'transferred'
+        ent.pop('next_retry_at', None)
+        saved = True
+        try:
+            save_ledger()
+        except Exception:
+            saved = False
+        hkey = _have_key(sid, target, season)
+        have[hkey] = max(have.get(hkey, 0), e)
+        try:
+            progress = _load_progress(context)
+            progress[hkey] = have[hkey]
+            _save_progress(context, progress)
+        except Exception:
+            pass
+        lines.append(desc + (
+            ' 已复用已解锁链接转存：%s' if reused else ' 已解锁转存：%s')
+            % (r.get('message', '已转存') if isinstance(r, dict)
+               else '已转存') + ('' if saved else '（账本保存失败）'))
+
+    # 待转存队列先行：已解锁链接重试不受检查间隔/候选消失/栖影
+    # 授权与额度影响（转存只走本体）；暂停/删除/目标停用/季不符不转。
+    _now = int(time.time())
+    attempted_pending = set()
+    for _slug in sorted(ledger):
+        _ent = ledger.get(_slug)
+        if not isinstance(_ent, dict) or not _ent.get('share_url') \
+                or _ent.get('transferred') \
+                or _ent.get('unlock_state') not in (None, 'unlocked') \
+                or _ent.get('transfer_state') == 'superseded':
+            continue
+        _sid, _target = _ent.get('subscription_id'), _ent.get('target')
+        _sub = subs.get(_sid)
+        _ep = _ep_int(_ent.get('episode')) or 0
+        _season = _season_key(_ent.get('season'))
+        _ep_txt = ('S%02d第%s集' % (_season, _ep)) if _season is not None \
+            else '第%s集' % _ep
+        _desc = ('栖影·《%s》→%s：待转存%s（已解锁链接）'
+                 % ((_sub or {}).get('title') or '订阅',
+                    disk_label.get(_target, _target), _ep_txt))
+        if not _sub or not _sub.get('enabled'):
+            lines.append(_desc + ' 跳过：订阅已暂停或已删除，链接保留')
+            continue
+        if _target not in ('115', 'guangya') or _target not in [
+                r['target_provider'] for r in rules_of(_sub)]:
+            lines.append(_desc + ' 跳过：目标网盘规则已停用，链接保留')
+            continue
+        if _season_mismatch(_sub, _season):
+            lines.append(_desc + ' 跳过：季号与订阅不符，链接保留')
+            continue
+        if _ep and _ep <= have.get(_have_key(_sid, _target, _season), 0):
+            _ent['transfer_state'] = 'superseded'
+            try:
+                save_ledger()
+            except Exception:
+                pass
+            lines.append(_desc + ' 跳过：已有同集，不再重复转存')
+            continue
+        if int(_ent.get('next_retry_at') or 0) > _now and not manual_force:
+            lines.append(_desc + ' 退避中，约%d分钟后重试'
+                         % max(1, (int(_ent['next_retry_at']) - _now) // 60))
+            continue
+        _url = str(_ent['share_url'])
+        _code = _ent.get('access_code') or ''
+        if _code and 'password=' not in _url:
+            _url += ('&' if '?' in _url else '?') + 'password=' + _code
+        attempted_pending.add(_slug)
+        do_transfer(_desc, _sid, _target, _ep, _slug, _url, _code, True,
+                    season=_season)
     if HDHAVEN_APP_KEY.startswith('__'):
-        return ['栖影联动跳过：源码包无凭证，请用完整包']
+        return lines + ['栖影联动跳过：源码包无凭证，请用完整包']
     if _sibling_quota_exceeded(context):
-        return ['栖影联动跳过：今日额度已用完（零点重置）']
+        return lines + ['栖影联动跳过：今日额度已用完（零点重置）']
     token = _hdhaven_token(params, context)
     if not token:
-        return ['栖影联动跳过：未找到栖影授权，请先在栖影插件授权']
+        return lines + ['栖影联动跳过：未找到栖影授权，请先在栖影插件授权']
     global_cap = _global_cap(params)
     try:
         budget = int(params.get('hdhaven_daily_budget') or 100)
@@ -766,10 +1038,6 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             _save_json_locked(state_path, state)
         except Exception:
             pass
-
-    def save_ledger():
-        ledger_path.parent.mkdir(parents=True, exist_ok=True)
-        _save_json_locked(ledger_path, ledger)
 
     def haven(path, method='GET', body=None, counted=True):
         if counted:
@@ -838,11 +1106,11 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             _iv = max(30, min(int(_sub.get('interval_minutes') or 360), 10080))
         except (TypeError, ValueError):
             _iv = 360
-        if now - int(state['last_check'].get(str(_sid)) or 0) >= _iv * 60:
+        if manual_force or now - int(state['last_check'].get(str(_sid)) or 0) >= _iv * 60:
             _due = True
             break
     if not _due:
-        out = []
+        out = list(lines)
         for _sid in sorted(subs):
             _sub = subs[_sid]
             if not _sub.get('enabled'):
@@ -868,56 +1136,15 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         out.append('栖影联动子预算 %d/%d'
                    % (state.get('quota_used', 0), budget))
         return out
-    lines = []
     balance = None
     try:
         me = haven('/me', counted=False)
         balance = _balance_of(me, include_points=True)
     except Exception as exc:
-        return ['栖影联动跳过：查账号失败（%s），未解锁未扣分' % exc]
+        return lines + ['栖影联动跳过：查账号失败（%s），未解锁未扣分' % exc]
     pan_of = {'115': '115', 'guangya': 'guangya'}
     unlocked_this_round = 0
 
-    def do_transfer(desc, sid, target, e, slug, url, code, reused):
-        """转存并记账；已有链接复用不解锁、不占本轮解锁名额。"""
-        ent = ledger.get(slug) if slug else None
-        if not isinstance(ent, dict):
-            ent = {}
-            ledger[slug] = ent
-        ent.update({'subscription_id': sid, 'target': target, 'episode': e,
-                    'share_url': url, 'access_code': code,
-                    'at': int(time.time())})
-        ent['transfer_attempts'] = (
-            _nonneg_int(ent.get('transfer_attempts')) or 0) + 1
-        try:
-            r = req('/api/media/resources/transfer', 'POST',
-                    {'source': 'plugin:ttd-hdhaven:hdhaven',
-                     'provider': target, 'target_provider': target,
-                     'share_url': url})
-        except Exception as exc:
-            ent['transferred'] = False
-            ent['transfer_state'] = 'failed'
-            try:
-                save_ledger()
-            except Exception:
-                pass
-            lines.append(desc + (
-                ' 复用已解锁链接转存失败（未重复解锁）：%s' % exc
-                if reused else
-                ' 已解锁但转存失败，链接已保存下轮复用不重复解锁：%s' % exc))
-            return
-        ent['transferred'] = True
-        ent['transfer_state'] = 'transferred'
-        saved = True
-        try:
-            save_ledger()
-        except Exception:
-            saved = False
-        have[(sid, target)] = max(have.get((sid, target), 0), e)
-        lines.append(desc + (
-            ' 已复用已解锁链接转存：%s' if reused else ' 已解锁转存：%s')
-            % (r.get('message', '已转存') if isinstance(r, dict)
-               else '已转存') + ('' if saved else '（账本保存失败）'))
     skipped_not_due = 0
     for sid in sorted(subs):
         sub = subs[sid]
@@ -943,7 +1170,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             interval = 360
         interval = max(30, min(interval, 10080))
         last = int(state['last_check'].get(str(sid)) or 0)
-        if now - last < interval * 60:
+        if not manual_force and now - last < interval * 60:
             skipped_not_due += 1
             lines.append('栖影·《%s》跳过：未到检查间隔（每%d分钟查，'
                          '约%d分钟后再查），本轮未查最新集'
@@ -953,7 +1180,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         # 一部剧一次查询（不带 pan），本地分网盘；30 分钟缓存
         cache_key = 'v2:%s:%s' % (tmdb, sub.get('media_type') or 'tv')
         hit = state['cache'].get(cache_key) or {}
-        if hit.get('rows') is not None and now - int(hit.get('at') or 0) < 1800:
+        if not manual_force and hit.get('rows') is not None and now - int(hit.get('at') or 0) < 1800:
             rows = hit['rows']
         else:
             # 经本体检索栖影：集数由本体解析成结构化字段，插件不解析文本
@@ -999,7 +1226,6 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             label = disk_label.get(target, target)
             pref = {**_pref_dict(sub), **_pref_dict(rule)}
             cap = _cap_for(sub, rule, global_cap)
-            have_ep = have.get((sid, target), 0)
             cands = []
             for row in rows:
                 if not isinstance(row, dict):
@@ -1023,22 +1249,85 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 kws = pref.get('must_contain') or rule.get('must_contain') or []
                 if kws and not all(k.lower() in text.lower() for k in kws):
                     continue
-                cands.append((e, cost if cost is not None else 10 ** 9,
+                season = _season_key(info['season'])
+                cands.append((season, e, _quality_rank(row, pref),
+                              cost if cost is not None else 10 ** 9,
                               row, info, price, owned, cost))
-            cands.sort(key=lambda x: (-x[0], x[1]))
-            new = [c for c in cands if c[0] > have_ep]
+            # 先过滤不可用候选再选：最新集超限/未知价/余额不足时
+            # 改选可用新集；排序季>集>画质偏好>价格
+            cands.sort(key=lambda x: (-(-1 if x[0] is None else x[0]),
+                                      -x[1], x[2], x[3]))
+            new = [c for c in cands
+                   if c[1] > have.get(_have_key(sid, target, c[0]), 0)]
+            have_txt = _have_text(have, sid, target)
             if not new:
-                top = cands[0][0] if cands else 0
+                top = cands[0] if cands else None
+                top_txt = ('S%02d第%s集' % (top[0], top[1])
+                           if top and top[0] is not None
+                           else '第%s集' % (top[1] if top else 0))
                 lines.append('栖影·《%s》→%s：来源栖影，候选%d条，'
-                             '最新第%s集，已有第%s集，上限%s分；'
-                             '无新集，跳过'
+                             '最新%s，已有%s，上限%s分；无新集，跳过'
                              % (sub.get('title'), label, len(cands),
-                                top, have_ep, cap))
+                                top_txt, have_txt, cap))
                 continue
-            e, _sort_cost, row, info, price, owned, cost = new[0]
-            desc = ('栖影·《%s》→%s：来源栖影，候选%d条，最新第%s集（%s）'
-                    '%s %s分 分享者%s 已有第%s集 上限%s分'
-                    % (sub.get('title'), label, len(cands), e,
+            chosen = None
+            skip_reasons = []
+            for cand in new:
+                season, e, _qr, _sc, row, info, price, owned, cost = cand
+                ep_txt = ('S%02d第%s集' % (season, e)) \
+                    if season is not None else '第%s集' % e
+                slug = str(row.get('slug') or '')
+                ent = ledger.get(slug) if slug else None
+                if not isinstance(ent, dict):
+                    ent = None
+                if slug in attempted_pending:
+                    skip_reasons.append(ep_txt + '待转存本轮已重试')
+                    continue
+                if ent and ent.get('share_url') and not ent.get('transferred'):
+                    if int(ent.get('next_retry_at') or 0) > int(time.time()) \
+                            and not manual_force:
+                        skip_reasons.append(ep_txt + '待转存退避中')
+                        continue
+                    chosen = (cand, slug, ent, False)
+                    break
+                if cost is None:
+                    skip_reasons.append(ep_txt + '价格未知')
+                elif cost > cap:
+                    skip_reasons.append(ep_txt + '%s分超上限%s分'
+                                        % (cost, cap))
+                elif balance is not None and cost > balance:
+                    skip_reasons.append(ep_txt + '余额%s不足' % balance)
+                elif not slug:
+                    skip_reasons.append(ep_txt + '资源标识缺失')
+                elif ent and ent.get('unlock_state') in ('unknown',
+                                                          'attempting') \
+                        and not owned:
+                    skip_reasons.append(ep_txt + '上次解锁结果不明')
+                elif unlocked_this_round >= 10:
+                    skip_reasons.append(ep_txt + '本轮解锁已达10个上限')
+                elif state.get('quota_used', 0) >= budget:
+                    skip_reasons.append(ep_txt + '联动子预算已用完')
+                else:
+                    unknown_retry = bool(
+                        ent and ent.get('unlock_state')
+                        in ('unknown', 'attempting') and owned)
+                    chosen = (cand, slug, ent, unknown_retry)
+                    break
+            if chosen is None:
+                season, e = new[0][0], new[0][1]
+                lines.append(
+                    '栖影·《%s》→%s：来源栖影，候选%d条，已有%s，'
+                    '上限%s分 跳过：%s，未解锁'
+                    % (sub.get('title'), label, len(cands), have_txt, cap,
+                       '、'.join(skip_reasons) or '无可用新集'))
+                continue
+            (season, e, _qr, _sc, row, info, price, owned, cost), \
+                slug, ent, unknown_retry = chosen
+            ep_txt = ('S%02d第%s集' % (season, e)) \
+                if season is not None else '第%s集' % e
+            desc = ('栖影·《%s》→%s：来源栖影，候选%d条，最新%s（%s）'
+                    '%s %s分 分享者%s 已有%s 上限%s分'
+                    % (sub.get('title'), label, len(cands), ep_txt,
                        row.get('title') or '',
                        row.get('resolution') if isinstance(
                            row.get('resolution'), str) else ' '.join(
@@ -1046,43 +1335,17 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                        0 if owned else (price if price is not None
                                         else '未知'),
                        ((row.get('user') or {}).get('nickname') or ''),
-                       have_ep, cap))
-            slug = str(row.get('slug') or '')
-            ent = ledger.get(slug) if slug else None
-            if not isinstance(ent, dict):
-                ent = None
+                       have_txt, cap))
+            if skip_reasons:
+                desc += '（%s，改选%s）' % ('、'.join(skip_reasons), ep_txt)
             if ent and ent.get('share_url'):
                 # 已有链接：只重试转存，不重复解锁、不占名额、不受上限/余额拦
                 url = str(ent['share_url'])
                 code = ent.get('access_code') or ''
                 if code and 'password=' not in url:
                     url += ('&' if '?' in url else '?') + 'password=' + code
-                do_transfer(desc, sid, target, e, slug, url, code, True)
-                continue
-            if cost is None:
-                lines.append(desc + ' 跳过：价格未知，未解锁')
-                continue
-            if cost > cap:
-                lines.append(desc + ' 跳过：积分超上限，未解锁')
-                continue
-            if balance is not None and cost > balance:
-                lines.append(desc + ' 跳过：栖影积分余额%s不足，未解锁' % balance)
-                continue
-            if not slug:
-                lines.append(desc + ' 跳过：资源标识缺失，未解锁')
-                continue
-            unknown_retry = False
-            if ent and ent.get('unlock_state') in ('unknown', 'attempting'):
-                if not owned:
-                    lines.append(desc + ' 跳过：上次解锁结果不明，未重复解锁，'
-                                 '请人工核对栖影扣分/已解锁状态')
-                    continue
-                unknown_retry = True  # 已核对为已解锁，只以 0 分上限取链接
-            if unlocked_this_round >= 10:
-                lines.append(desc + ' 跳过：本轮解锁已达10个上限，下轮再处理')
-                continue
-            if state.get('quota_used', 0) >= budget:
-                lines.append(desc + ' 跳过：联动子预算已用完，未解锁')
+                do_transfer(desc, sid, target, e, slug, url, code, True,
+                            season=season)
                 continue
             # 发请求前预留本轮名额与子预算，并落账解锁尝试：
             # 转存失败/进程中断也不丢计数，结果不明下轮先核对。
@@ -1090,7 +1353,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             state['quota_used'] = state.get('quota_used', 0) + 1
             ledger[slug] = {
                 **(ent or {}), 'subscription_id': sid, 'target': target,
-                'episode': e, 'points': (ent or {}).get('points') or 0,
+                'season': season, 'episode': e, 'points': (ent or {}).get('points') or 0,
                 'points_listed': price, 'share_url': '', 'access_code': '',
                 'transferred': False, 'unlock_state': 'attempting',
                 'unlock_attempts': (
@@ -1175,7 +1438,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             except Exception:
                 pass  # 已扣分，先转存；do_transfer 会再尝试落账
             save_state()
-            do_transfer(desc, sid, target, e, slug, url, code, False)
+            do_transfer(desc, sid, target, e, slug, url, code, False,
+                        season=season)
     save_state()
     used = state.get('quota_used', 0)
     if used >= budget:
@@ -1303,6 +1567,25 @@ def _sub_poster(params, s, cache, cache_path):
     return ''
 
 
+def _settings_dict(params, context):
+    params = params or {}
+    return {
+        'hdhaven_enabled': params.get('hdhaven_enabled', True) is not False,
+        'hdhaven_global_max_points': _global_cap(params),
+        'token_saved': bool(str(params.get('token') or '').strip()),
+        'hdhaven_token_saved': bool(
+            str(params.get('hdhaven_token') or '').strip()),
+        'action': params.get('action') or 'fix',
+        'heartbeat_at': _heartbeat_at(context),
+    }
+
+
+def _get_settings(params, context):
+    """只读本地设置：不联网、不回令牌值。首次安装未填令牌、
+    令牌失效或本体离线时设置页也能打开填令牌。"""
+    return {'settings': _settings_dict(params, context)}
+
+
 def _list_subs(params, context):
     import json
     from concurrent.futures import ThreadPoolExecutor
@@ -1318,7 +1601,7 @@ def _list_subs(params, context):
     with ThreadPoolExecutor(max_workers=2) as ex:
         f_subs, f_cands = ex.submit(_subs), ex.submit(_cands)
         subs, cands = f_subs.result(), f_cands.result()
-    have, pending = {}, {}
+    have, pending = dict(_load_progress(context)), {}
     sub_by_id = {s.get('id'): s for s in subs}
     for c in cands:
         sid = c.get('subscription_id')
@@ -1329,7 +1612,7 @@ def _list_subs(params, context):
             info = _cand_episode(c)
             if _season_mismatch(sub_by_id.get(sid) or {}, info['season']):
                 continue
-            key = (sid, target)
+            key = _have_key(sid, target, info['season'])
             have[key] = max(have.get(key, 0), info['end'])
         elif c.get('status') == 'skipped':
             pending[sid] = pending.get(sid, 0) + 1
@@ -1343,9 +1626,10 @@ def _list_subs(params, context):
     if isinstance(ledger, dict):
         for ent in ledger.values():
             if isinstance(ent, dict) and ent.get('transferred'):
-                key = (ent.get('subscription_id'), ent.get('target'))
+                key = _have_key(ent.get('subscription_id'),
+                                ent.get('target'), ent.get('season'))
                 have[key] = max(have.get(key, 0),
-                                int(ent.get('episode') or 0))
+                                _ep_int(ent.get('episode')) or 0)
     cache_path = data_dir / 'poster_cache.json'
     try:
         poster_cache = json.loads(cache_path.read_text(encoding='utf-8'))
@@ -1375,8 +1659,22 @@ def _list_subs(params, context):
             mp = r.get('max_points')
             if mp is None:
                 mp = _pref_dict(s).get('max_points')
-            targets.append({'provider': t,
-                            'have_ep': have.get((s['id'], t), 0),
+            seasons = _have_map(have, s['id'], t)
+            want = _season_key((s.get('metadata') or {}).get('season'))
+            if want:
+                have_season, have_ep = want, seasons.get(want, 0)
+            elif seasons:
+                # 显示最新季进度（S02E01 优先于 S01E24），未知季垫底
+                have_season = max(
+                    seasons, key=lambda x: (-1 if x is None else x,
+                                            seasons[x]))
+                have_ep = seasons[have_season]
+            else:
+                have_season, have_ep = None, 0
+            targets.append({'provider': t, 'have_ep': have_ep,
+                            'have_season': have_season,
+                            'have_seasons': {str(k): v for k, v
+                                             in seasons.items()},
                             'max_points': mp})
         poster = posters.get(s['id'], '')
         out.append({
@@ -1406,15 +1704,7 @@ def _list_subs(params, context):
     return {
         'pending': pending_add,
         'subs': out,
-        'settings': {
-            'hdhaven_enabled': params.get('hdhaven_enabled', True) is not False,
-            'hdhaven_global_max_points': _global_cap(params),
-            'token_saved': bool((params.get('token') or '').strip()),
-            'hdhaven_token_saved': bool(
-                (params.get('hdhaven_token') or '').strip()),
-            'action': params.get('action') or 'fix',
-            'heartbeat_at': _heartbeat_at(context),
-        },
+        'settings': _settings_dict(params, context),
     }
 
 
@@ -1439,6 +1729,7 @@ def _history(params, context):
             if isinstance(ent, dict):
                 ledger_rows.append({
                     'at': ent.get('at'), 'target': ent.get('target'),
+                    'season': _season_key(ent.get('season')),
                     'episode': ent.get('episode'),
                     'points': ent.get('points'),
                     'transferred': bool(ent.get('transferred')),
@@ -1547,37 +1838,59 @@ def _sub_payload(payload, current=None):
         metadata['season'] = season or None
         if season != old_season:
             metadata['episode'] = None
-    old_rule = (cur.get('rules') or [{}])[0]
-    pref = dict(old_rule.get('preferences') or cur.get('preferences') or {})
+    # 编辑时只更新用户明确改过的字段（payload.changed），未改的
+    # 积分/画质/分享者/关键词按网盘保留原设置，不拿第一条覆盖全部；
+    # 新增订阅或旧客户端没带 changed 时按表单值全量设置。
+    changed = payload.get('changed')
+    changed = set(changed) if current and isinstance(changed, list) else None
+    def _changed(field):
+        return changed is None or field in changed
     quality = payload.get('quality') or 'keep'
-    if quality == '2160p':
-        pref['resolutions'] = ['2160p', '1080p']
-    elif quality == '1080p':
-        pref['resolutions'] = ['1080p', '2160p']
-    pref['sharer'] = str(payload.get('sharer') or '').strip()
+    sharer = str(payload.get('sharer') or '').strip()
     kw = payload.get('keywords')
     if isinstance(kw, str):
         kw = [x.strip() for x in kw.replace('，', ',').split(',') if x.strip()]
-    pref['must_contain'] = [str(x).strip() for x in (kw or []) if str(x).strip()]
+    keywords = [str(x).strip() for x in (kw or []) if str(x).strip()]
+    resolutions = (['2160p', '1080p'] if quality == '2160p'
+                   else ['1080p', '2160p'] if quality == '1080p' else None)
+    sub_pref = dict(cur.get('preferences') or {})
+    if _changed('points'):
+        sub_pref['max_points'] = points
+    if _changed('sharer'):
+        sub_pref['sharer'] = sharer
+    if _changed('keywords'):
+        sub_pref['must_contain'] = keywords
+    if _changed('quality') and resolutions:
+        sub_pref['resolutions'] = resolutions
     names = {'115': '115', 'guangya': '光鸭', '123': '123'}
     rules = []
     for k in disks:
         old = next((r for r in (cur.get('rules') or [])
                     if r.get('target_provider') == k), {})
+        kept = bool(old) and _rule_enabled(old) and changed is not None
         rule = {'name': '自动追更 ' + names[k], 'enabled': True,
                 'message_keywords': [], 'must_contain': [],
                 'must_not_contain': []}
         rule.update(old)
-        rule.update({'target_provider': k, 'max_points': points,
-                     'preferences': pref, 'enabled': True})
+        rule['target_provider'] = k
+        pref = dict(old.get('preferences') or {})
+        if not kept or _changed('points'):
+            rule['max_points'] = points
+            pref['max_points'] = points
+        if not kept or _changed('sharer'):
+            pref['sharer'] = sharer
+        if not kept or _changed('keywords'):
+            pref['must_contain'] = keywords
+        if resolutions and (not kept or _changed('quality')):
+            pref['resolutions'] = resolutions
+        rule['preferences'] = pref
+        if not kept:
+            rule['enabled'] = True
         rules.append(rule)
     out = {'metadata': metadata, 'interval_minutes': interval,
-           'target_provider': disks[0],
-           'preferences': {**(cur.get('preferences') or {}), **pref,
-                           'max_points': points},
+           'target_provider': disks[0], 'preferences': sub_pref,
            'rules': rules, 'enabled': bool(payload.get('enabled', True))}
     return out
-
 
 def _get_sub(params, sid):
     subs = _rows(_page_req(params, '/api/media/subscriptions'))
@@ -1759,14 +2072,33 @@ def handle_page_action(action, payload, context):
         return _search_media(params, payload)
     if action == 'providers':
         return _providers(params)
+    if action == 'get_settings':
+        return _get_settings(params, context)
     if action == 'save_settings':
         return _save_settings(params, payload, context)
     if action == 'run_now':
-        # 提交本体插件任务异步跑，不在页面动作 15 秒内等结果
-        r = _page_req(params, '/api/toolbox/plugins/ttd-chase-desk/run',
-                      method='POST',
-                      data={'params': params, 'save_settings': False},
-                      timeout=14)
+        # 手动全量标记：栖影不受间隔限制，且不冒充定时心跳；
+        # 提交失败清标记，免得下轮定时被误当手动
+        import json, time
+        flag = _manual_flag_path(context)
+        try:
+            flag.parent.mkdir(parents=True, exist_ok=True)
+            atomic(flag, json.dumps(
+                {'at': int(time.time())}).encode(), 0o600)
+        except Exception:
+            pass
+        try:
+            # 提交本体插件任务异步跑，不在页面动作 15 秒内等结果
+            r = _page_req(params, '/api/toolbox/plugins/ttd-chase-desk/run',
+                          method='POST',
+                          data={'params': params, 'save_settings': False},
+                          timeout=14)
+        except Exception:
+            try:
+                flag.unlink()
+            except Exception:
+                pass
+            raise
         job = (r.get('data') or {}).get('job') or r.get('job') or {}
         return {'message': '已提交追更，稍后在运行记录看结果',
                 'job_status': job.get('status')}

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "ttd-wheel",
   "name": "随机选片转盘",
-  "version": "0.7.3",
+  "version": "0.7.4",
   "author": "β",
   "entry": "plugin.py",
   "timeout": 60,

@@ -1,7 +1,7 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.10"
-LOGIC_VERSION = "0.3.10-g1g5"  # 判定逻辑版本：变化时旧判定缓存失效重判
-import copy, hashlib, json, os, re, time, urllib.request, urllib.parse
+__version__ = "0.3.11"
+LOGIC_VERSION = "0.3.11-g6g7"  # 判定逻辑版本：变化时旧判定缓存失效重判
+import copy, fcntl, hashlib, json, os, re, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 
@@ -205,13 +205,90 @@ def _work_prefix(name):
     cut = re.sub(r"(?i)\b(cd|part|disc|disk)\s*\d+\b", "", cut)
     return re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", cut.lower())
 
+def _empty_ledger():
+    return {"records":[],"released":{},"last_check":0,"last_trigger":0,
+            "no_video_state":{},"cleaned_local":{},"cleaned_115":{},
+            "judge_cache":{},"pending_moves":{},"pending_deletes":{}}
+
+def _parse_ledger(text):
+    """解析并校验账本结构；不合法抛 ValueError。缺失字段补默认（旧账本兼容）。"""
+    led = json.loads(text)
+    if not isinstance(led, dict):
+        raise ValueError("账本不是对象")
+    for k in ("released","no_video_state","cleaned_local","cleaned_115",
+              "judge_cache","pending_moves","pending_deletes"):
+        if k in led and not isinstance(led[k], dict):
+            raise ValueError("账本字段 %s 不是对象" % k)
+    if "records" in led and not isinstance(led["records"], list):
+        raise ValueError("账本字段 records 不是列表")
+    base = _empty_ledger(); base.update(led)
+    return base
+
 def load_ledger(ctx):
+    """读账本。文件不存在=新账本；损坏先试上一版备份 ledger.json.bak，
+    备份也坏则带 _corrupt 标记返回（调用方停本轮，绝不覆盖损坏文件）。"""
     f = ctx.data_dir/"ledger.json"
-    try: return json.loads(f.read_text(encoding="utf-8"))
-    except Exception: return {"records":[],"released":{},"last_check":0,"last_trigger":0,"no_video_state":{},"cleaned_local":{},"cleaned_115":{},"judge_cache":{}}
+    if not f.exists():
+        return _empty_ledger()
+    try:
+        return _parse_ledger(f.read_text(encoding="utf-8"))
+    except Exception as e:
+        bak = ctx.data_dir/"ledger.json.bak"
+        try:
+            led = _parse_ledger(bak.read_text(encoding="utf-8"))
+            led["_recovered_from_backup"] = str(e)
+            return led
+        except Exception:
+            led = _empty_ledger()
+            led["_corrupt"] = str(e)
+            return led
+
 def save_ledger(ctx, led):
+    """原子写账本：临时文件写满+fsync 后 os.replace；替换前把当前可解析的
+    主账本轮转为 ledger.json.bak（主账本已损坏时不覆盖好备份）。"""
+    led = dict(led)
+    led.pop("_corrupt", None); led.pop("_recovered_from_backup", None)
     led["records"] = led.get("records",[])[-1000:]
-    (ctx.data_dir/"ledger.json").write_text(json.dumps(led,ensure_ascii=False,indent=1),encoding="utf-8")
+    data = json.dumps(led, ensure_ascii=False, indent=1)
+    f = ctx.data_dir/"ledger.json"
+    tmp = ctx.data_dir/("ledger.json.tmp.%s" % os.getpid())
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(data); fh.flush(); os.fsync(fh.fileno())
+    try:
+        if f.exists():
+            _parse_ledger(f.read_text(encoding="utf-8"))  # 只备份可解析的旧账本
+            bak_tmp = ctx.data_dir/("ledger.json.bak.tmp.%s" % os.getpid())
+            bak_tmp.write_bytes(f.read_bytes())
+            os.replace(bak_tmp, ctx.data_dir/"ledger.json.bak")
+    except Exception:
+        pass  # 备份失败不挡主账本原子替换
+    os.replace(tmp, f)
+    try:
+        dfd = os.open(ctx.data_dir, os.O_RDONLY)
+        try: os.fsync(dfd)
+        finally: os.close(dfd)
+    except Exception:
+        pass
+
+class _LedgerLock:
+    """整轮运行互斥锁（非阻塞）：定时与手动撞车时后到的一轮直接跳过，
+    避免两轮同时移动/删除、账本读改写互相覆盖。"""
+    def __init__(self, ctx):
+        self.path = ctx.data_dir/"ledger.lock"
+        self.fd = None
+    def acquire(self):
+        self.fd = os.open(self.path, os.O_CREAT | os.O_RDWR)
+        try:
+            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            os.close(self.fd); self.fd = None
+            return False
+    def release(self):
+        if self.fd is not None:
+            try: fcntl.flock(self.fd, fcntl.LOCK_UN)
+            except Exception: pass
+            os.close(self.fd); self.fd = None
 
 def judge(ctx, top_name, videos, is_root=False):
     """返回 (放行bool, 说明, 识别信息)。仅明确电影直接放行；
@@ -708,6 +785,12 @@ def collect_units(ctx, staging, staging_name, single_item=False, target_id=""):
         """返回 "tmdb"/"unknown"/"none"：该子树是否含 tmdb 片目 / 是否有读取失败。"""
         if not is_root and target_id and str(cid)==str(target_id):
             raise RelationError("中转目录在监控目录内，拒绝本轮（请把中转改到监控目录外）。")
+        if not is_root and TMDB_RE.search(name or ""):
+            # G7 扫描规模：带 {tmdb-} 的片目收集阶段不下钻列目录，
+            # 入选判定/放行复核时才 walk（每轮判定60/放行20封顶）；
+            # 内部含 tmdb 子目录/中转目录由判定阶段 guard 按完整清单拦截。
+            units.append(make_unit(cid,name,path,parent_id,depth,True,item,[]))
+            return "tmdb"
         try:
             children=ctx.list115(cid)
         except RelationError:
@@ -728,9 +811,6 @@ def collect_units(ctx, staging, staging_name, single_item=False, target_id=""):
         if is_root and single_item:
             units.append(make_unit(cid,name,path,parent_id,depth,True,item,subdir_names,True))
             return "tmdb" if TMDB_RE.search(name or "") else "none"
-        if TMDB_RE.search(name or "") and not is_root:
-            units.append(make_unit(cid,name,path,parent_id,depth,True,item,subdir_names))
-            return "tmdb"
         if depth>=MAX_DEPTH:
             if is_root:
                 add_file_units(direct_videos,cid,depth)
@@ -879,14 +959,21 @@ def _find_descendant(ctx, root_id, sought_id, max_depth=6, max_dirs=500):
                 stack.append((sub,depth+1))
     return False, root_items if root_items is not None else []
 
-def _verify_parent(ctx, unit, staging_id):
-    """独立复查：片目仍在记录的父目录下且名称一致。读取失败抛异常。"""
+def _verify_parent(ctx, unit, staging_id, cache=None):
+    """独立复查：片目仍在记录的父目录下且名称一致。读取失败抛异常。
+    cache 为本轮父目录列表缓存（同父多片目只列一次，G7）。"""
     if unit.get("is_root"):
         return str(unit.get("fid"))==str(staging_id)
     parent=str(unit.get("parent_id") or "")
     if not parent:
         return False
-    hits=[it for it in ctx.list115(parent)
+    if cache is not None and parent in cache:
+        items=cache[parent]
+    else:
+        items=ctx.list115(parent)
+        if cache is not None:
+            cache[parent]=items
+    hits=[it for it in items
           if str(it.get("fid") or it.get("cid") or "")==str(unit.get("fid"))]
     return len(hits)==1 and (hits[0].get("n") or "")==unit.get("name")
 
@@ -944,6 +1031,37 @@ def find_share_dir(name):
             if (tag and tag in base) or (not tag and base==name):
                 return dp
     return ""
+
+def share_index():
+    """分享侧目录名/{tmdb-}索引（只读，一轮建一次供多片目确认复用）。"""
+    names=set(); tags=set()
+    for root in share_roots():
+        for dp,dn,fn in os.walk(root):
+            base=os.path.basename(dp)
+            names.add(base)
+            m=TMDB_ID_RE.search(base)
+            if m: tags.add(m.group(1))
+    return {"names":names,"tags":tags}
+
+def share_confirmed(name, index):
+    """分享产物已生成：分享侧存在同 {tmdb-}（优先）或同名片目目录。
+    洗版重复生成不判重：已有任一份分享即算确认。"""
+    m=TMDB_ID_RE.search(name or "")
+    if m:
+        return m.group(1) in index["tags"]
+    return (name or "") in index["names"]
+
+def share_run_result(r):
+    """本体分享扫描触发回执校验。返回 (是否已接受, 说明)。
+    success/state 明确为假、带 error、或响应不是对象一律不算已触发；
+    只有 message 的旧式回执仍接受（本体契约未公开，不误杀）。"""
+    if not isinstance(r, dict):
+        return False, "本体回执不是对象（%r）" % (r,)
+    if r.get("success") is False or r.get("state") is False:
+        return False, str(r.get("message") or r.get("error") or "本体返回失败")
+    if r.get("error"):
+        return False, str(r.get("error"))
+    return True, str(r.get("message") or "已接受")
 
 def emby_post(params, path, body=None):
     cfg=emby_cfg(params); url=cfg["url"]; key=cfg["key"]
@@ -1016,10 +1134,10 @@ def ui_table(records):
 
 def run(params, context):
     ctx = Ctx(params, context)
-    formal = load_ledger(ctx)
-    formal.setdefault("judge_cache",{})
     action = (params or {}).get("action") or "check"
     if action == "status":
+        formal = load_ledger(ctx)
+        formal.setdefault("judge_cache",{})
         queued_ok = sum(1 for c in formal["judge_cache"].values()
                         if c.get("result")=="ok"
                         and c.get("logic_version")==LOGIC_VERSION
@@ -1028,8 +1146,32 @@ def run(params, context):
             len(formal["records"]), len(formal.get("released",{})), queued_ok, len(formal["judge_cache"]),
             len(formal.get("cleaned_local",{})), len(formal.get("cleaned_115",{})), len(formal.get("emby_pending") or []),
             datetime.fromtimestamp(formal["last_check"],TZ).strftime("%Y-%m-%d %H:%M:%S") if formal.get("last_check") else "从未")
+        if formal.get("_corrupt"):
+            msg = "账本损坏且无可用备份，守门已停自动移动/清理，请恢复 ledger.json.bak 或删除损坏账本后重跑。" + msg
+        elif formal.get("_recovered_from_backup"):
+            msg = "账本损坏，已从上一版备份恢复，下轮运行自动修复主账本。" + msg
         return {"message":msg,"ui":[{"type":"heading","text":"完整性守门分享"},
                 {"type":"alert","text":msg,"style":{"tone":"success"}},ui_table(formal["records"])]}
+    lock = _LedgerLock(ctx)
+    if not lock.acquire():
+        msg = "已有守门检查正在运行，本轮跳过（防两轮同时移动/删除）。"
+        return {"message":msg,"ui":[{"type":"alert","text":msg,"style":{"tone":"warning"}}]}
+    try:
+        return _run_check(params, context, ctx)
+    finally:
+        lock.release()
+
+def _run_check(params, context, ctx):
+    action = (params or {}).get("action") or "check"
+    formal = load_ledger(ctx)
+    formal.setdefault("judge_cache",{})
+    if formal.get("_corrupt"):
+        # G7：账本损坏且无可用备份，停自动移动/清理，不覆盖损坏文件
+        msg = ("账本损坏且无可用备份（%s），停本轮不移动不删除；"
+               "请恢复 ledger.json.bak，或删除损坏的 ledger.json 后重跑（已放行记录将丢失）。"
+               % formal["_corrupt"])
+        return {"message":msg,"ui":[{"type":"alert","text":msg,"style":{"tone":"warning"}}]}
+    recovered = formal.pop("_recovered_from_backup", None)
     if not ctx.token:
         raise RuntimeError("请填 OpenAPI 令牌并保存。")
     if params.get("enabled") is False:
@@ -1073,6 +1215,10 @@ def run(params, context):
     led["last_check"] = int(time.time())
     roots, roots_desc = local_strm_roots(ctx, params) if cleanup else ([], "")
     lines, moved = [staging_desc] + ([roots_desc] if cleanup else []), 0
+    if recovered:
+        lines.append("账本损坏已从上一版备份恢复（%s），请核对最近记录" % recovered)
+        led["records"].append({"time":now_str(),"name":"账本","action":"备份恢复",
+                                "detail":"主账本损坏（%s），已从 ledger.json.bak 恢复" % recovered})
     changed=[]  # 本轮变化路径 (路径, Created/Deleted)，批次结束通知Emby
     def note_changed():
         if dry or not changed: return
@@ -1087,6 +1233,12 @@ def run(params, context):
         if _local_index[0] is None:
             _local_index[0]=build_local_index(roots) if roots else {"tag":{},"name":{}}
         return _local_index[0]
+    _share_index=[None]
+    def get_share_index():
+        if _share_index[0] is None:
+            _share_index[0]=share_index()
+        return _share_index[0]
+    _parent_cache={}  # 本轮父目录列表缓存（放行/删除复查复用）
     def stop_round(detail, name="守门检查"):
         lines.append(detail)
         led["records"].append({"time":now_str(),"name":name,"action":"停本轮","detail":detail})
@@ -1109,6 +1261,42 @@ def run(params, context):
         return stop_round(str(e))
     except Exception as e:
         return stop_round("监控目录读取失败，本次未知，停本轮不移动不删除：%s" % e)
+    # G7 意图对账：上轮移动/删除后中断留下的意图，按云端实际状态补记或清除
+    target_names_now={(it.get("n") or "") for it in target_items}
+    unit_fids={u["fid"] for u in units}
+    for fid,info in list(led.get("pending_moves",{}).items()):
+        if fid in unit_fids:
+            led["pending_moves"].pop(fid,None)  # 还在监控目录，移动未发生，正常判定
+        elif info.get("name") in target_names_now:
+            led.setdefault("released",{})[fid]={
+                "name":info.get("name"),"path":info.get("path"),
+                "time":info.get("time") or now_str(),"stage":"moved",
+                "detail":"移动后中断，中转目录对账补记"}
+            led["pending_moves"].pop(fid,None)
+            lines.append("《%s》上轮移动后中断，已在中转目录对账补记，不重复移动" % info.get("name"))
+            led["records"].append({"time":now_str(),"name":info.get("path") or info.get("name"),
+                                    "action":"对账补记","detail":"移动意图与中转目录实际状态一致，补记已移入中转"})
+        elif not target_items and share_confirmed(info.get("name",""), get_share_index()):
+            led.setdefault("released",{})[fid]={
+                "name":info.get("name"),"path":info.get("path"),
+                "time":info.get("time") or now_str(),"stage":"confirmed",
+                "detail":"移动后中断，分享产物已生成，对账补记"}
+            led["pending_moves"].pop(fid,None)
+            lines.append("《%s》上轮移动后中断，分享产物已确认，对账补记" % info.get("name"))
+            led["records"].append({"time":now_str(),"name":info.get("path") or info.get("name"),
+                                    "action":"对账补记","detail":"移动意图与分享产物实际状态一致，补记已确认生成"})
+        else:
+            lines.append("《%s》移动结果未知（监控/中转/分享侧均未找到），保留意图待复核，不重复移动" % info.get("name"))
+    for fid,info in list(led.get("pending_deletes",{}).items()):
+        if fid in unit_fids:
+            led["pending_deletes"].pop(fid,None)  # 还在监控目录，删除未发生
+        else:
+            led.setdefault("cleaned_115",{})[fid]={
+                "name":info.get("name"),"path":info.get("path"),
+                "time":info.get("time") or now_str(),
+                "detail":"删除后中断，监控目录已无此片目，对账补记"}
+            led["pending_deletes"].pop(fid,None)
+            lines.append("《%s》上轮删除后中断，已对账补记清理" % info.get("name"))
     units=[u for u in units if u["fid"] not in led.get("released",{})
            and u["fid"] not in led.get("cleaned_115",{})]
     protected_names={u["name"] for u in units}
@@ -1118,18 +1306,75 @@ def run(params, context):
         if m: protected_tags.add(m.group(1))
     # 本体目录还有未清理项目：说明上轮扫描未完/失败，先等，不叠加移动
     if target_items and not dry:
+        known_names={info.get("name") for info in led.get("released",{}).values()}
+        known_names|={info.get("name") for info in led.get("pending_moves",{}).values()}
+        unknown_in_target=[n for n in target_names_now if n not in known_names]
+        if unknown_in_target:
+            lines.append("中转目录有账本外项目%d个（%s），请复核来源，本轮不移动新片目"
+                         % (len(unknown_in_target),"、".join(sorted(unknown_in_target)[:5])))
+            led["records"].append({"time":now_str(),"name":"本体转存目录","action":"账本外告警",
+                                    "detail":lines[-1]})
         if time.time() - led.get("last_trigger",0) > 900:
-            r = ctx.api("POST","/api/115-self-share-strm/run",{})
-            led["last_trigger"] = int(time.time())
-            lines.append("中转目录还有%d项，已重新触发本体扫描：%s" % (len(target_items), r.get("message","")))
+            try:
+                r = ctx.api("POST","/api/115-self-share-strm/run",{})
+                trig_ok, trig_msg = share_run_result(r)
+            except Exception as e:
+                trig_ok, trig_msg = False, "触发请求异常：%s" % e
+            if trig_ok:
+                led["last_trigger"] = int(time.time())
+                for info in led.get("released",{}).values():
+                    if info.get("name") in target_names_now and info.get("stage") in (None,"moved"):
+                        info["stage"]="submitted"; info["submitted_at"]=now_str()
+                lines.append("中转目录还有%d项，已重新触发本体扫描：%s" % (len(target_items), trig_msg))
+            else:
+                lines.append("中转目录还有%d项，重新触发本体扫描失败（%s），下一轮重试，本轮不移动"
+                             % (len(target_items), trig_msg))
         else:
             lines.append("中转目录还有%d项，扫描中，本轮不移动。" % len(target_items))
         led["records"].append({"time":now_str(),"name":"本体转存目录","action":"等待","detail":lines[-1]})
         save()
         return {"message":"；".join(lines),"ui":[{"type":"alert","text":"；".join(lines),"style":{"tone":"warning"}},ui_table(led["records"])]}
-    # 本体转存目录已空=上轮分享扫描完成，此时联动清已放行片目的本地普通strm
+    # 本体转存目录已空：先确认分享产物已生成，才联动清已放行片目的本地普通strm。
+    # G6：中转为空不等于分享成功；分享缺失时保留普通strm并提示复核。
     if cleanup:
+        pending_confirm=[]
         for fid,info in list(led.get("released",{}).items()):
+            if fid in led.get("cleaned_local",{}): continue
+            if not share_confirmed(info.get("name",""), get_share_index()):
+                local_hits=find_local_dirs(roots, info.get("name",""), local_index()) if roots else [1]
+                if not local_hits:
+                    if not dry:
+                        led.setdefault("cleaned_local",{})[fid]={"name":info.get("name"),"time":now_str(),"detail":"无本地普通strm目录"}
+                    continue
+                pending_confirm.append(info.get("name"))
+                if not dry and time.time()-int(info.get("warned_at_ts") or 0) > 86400:
+                    info["warned_at_ts"]=int(time.time())
+                    led["records"].append({"time":now_str(),"name":info.get("path") or info.get("name"),
+                                            "action":"分享未确认",
+                                            "detail":"中转已空但分享侧未找到产物，普通strm保留待复核（阶段：%s）" % (info.get("stage") or "旧账本")})
+                continue
+            if info.get("stage") in (None,"moved","submitted"):
+                info["stage"]="confirmed"; info["confirmed_at"]=now_str()
+            try:
+                desc = clean_local(roots, info.get("name",""), dry, local_index(), changed,
+                                   protected_names, protected_tags)
+            except Exception as e:
+                desc = "本地清理失败：%s，下一轮重试"%e
+            if desc is None:
+                if not dry:
+                    led.setdefault("cleaned_local",{})[fid]={"name":info.get("name"),"time":now_str(),"detail":"无本地普通strm目录"}
+                    info["stage"]="cleaned"
+                continue
+            lines.append("《%s》%s"%(info.get("name"),desc))
+            led["records"].append({"time":now_str(),"name":info.get("path") or info.get("name"),"action":"演练清理本地" if dry else "清理本地","detail":desc})
+            if not dry and desc.startswith("已删"):
+                led.setdefault("cleaned_local",{})[fid]={"name":info.get("name"),"time":now_str(),"detail":desc}
+                info["stage"]="cleaned"
+        if pending_confirm:
+            lines.append("%d个已放行片目分享产物未确认，普通strm保留待复核（如 %s）"
+                         % (len(pending_confirm),"、".join(str(n) for n in pending_confirm[:3])))
+        # 无视频已删片目的本地清理重试（删除后中断/上轮本地清理失败时补清）
+        for fid,info in list(led.get("cleaned_115",{}).items()):
             if fid in led.get("cleaned_local",{}): continue
             try:
                 desc = clean_local(roots, info.get("name",""), dry, local_index(), changed,
@@ -1277,7 +1522,7 @@ def run(params, context):
                 continue
             # G1 删除前独立复查：父目录ID/名称、完整内容指纹、无视频无未知文件
             try:
-                parent_ok=_verify_parent(ctx,u,staging)
+                parent_ok=_verify_parent(ctx,u,staging,_parent_cache)
                 re_entries=walk_unit(u)
             except Exception as e:
                 parent_ok=False; re_entries=None
@@ -1304,8 +1549,19 @@ def run(params, context):
                 lines.append("《%s》%s"%(path,detail))
                 led["records"].append({"time":now_str(),"name":path,"action":"读取未知","detail":detail})
                 continue
-            r=ctx.api115("POST","https://webapi.115.com/rb/delete",{"pid":u["parent_id"],"fid[]":fid})
+            # G7：危险操作前先保存意图并落账，成功后立即记结果；
+            # 请求异常结果未知时保留意图，下一轮按云端实际状态对账。
+            led.setdefault("pending_deletes",{})[fid]={"name":name,"path":path,"time":now_str()}
+            save()
+            try:
+                r=ctx.api115("POST","https://webapi.115.com/rb/delete",{"pid":u["parent_id"],"fid[]":fid})
+            except Exception as e:
+                detail="无视频片目删除结果未知：%s（%s），保留意图下一轮对账"%(path,e)
+                set_cache(u,"transient",detail,video_count=0,entries_fp=entries_fp)
+                lines.append(detail)
+                led["records"].append({"time":now_str(),"name":path,"action":"清理未知","detail":detail}); continue
             if not r.get("state"):
+                led["pending_deletes"].pop(fid,None)
                 detail="无视频片目删除失败：%s（%s），下一轮重试"%(path,r.get("error") or r)
                 set_cache(u,"transient",detail,video_count=0,entries_fp=entries_fp)
                 lines.append(detail)
@@ -1314,13 +1570,19 @@ def run(params, context):
             lines.append("《%s》%s"%(path,detail))
             led["records"].append({"time":now_str(),"name":path,"action":"清理115","detail":detail})
             led.setdefault("cleaned_115",{})[fid]={"name":name,"path":path,"time":now_str(),"detail":detail}
+            led["pending_deletes"].pop(fid,None)
             led.get("no_video_state",{}).pop(fid,None)
             cache.pop(fid,None)
+            save()
             try:
                 desc=clean_local(roots,name,False,local_index(),changed,
                                  *protected_excluding(fid))
-                if desc:
+                if desc is None:
+                    led.setdefault("cleaned_local",{})[fid]={"name":name,"time":now_str(),"detail":"无本地普通strm目录"}
+                elif desc:
                     lines.append("《%s》%s"%(path,desc)); led["records"].append({"time":now_str(),"name":path,"action":"清理本地","detail":desc})
+                    if desc.startswith("已删"):
+                        led.setdefault("cleaned_local",{})[fid]={"name":name,"time":now_str(),"detail":desc}
             except Exception as e:
                 lines.append("《%s》本地清理失败：%s"%(path,e)); led["records"].append({"time":now_str(),"name":path,"action":"清理失败","detail":str(e)})
             continue
@@ -1339,13 +1601,13 @@ def run(params, context):
     # 放行阶段：已判可放行排队，每轮最多 RELEASE_PER_ROUND 个（判定最早优先）。
     # G5 执行前逐个重新核对父目录、完整文件清单与季集，不沿用失效判定。
     release_queue.sort(key=lambda x:(x[0],x[1]["path"]))
-    release_queued=[]
+    release_queued=[]; moved_fids=[]
     for judged_at,u,detail in release_queue:
         name,path,fid=u["name"],u["path"],u["fid"]
         if moved>=RELEASE_PER_ROUND:
             release_queued.append(u); continue
         try:
-            parent_ok=_verify_parent(ctx,u,staging)
+            parent_ok=_verify_parent(ctx,u,staging,_parent_cache)
             entries=walk_unit(u)
         except Exception as e:
             stats["unknown"]+=1
@@ -1398,25 +1660,53 @@ def run(params, context):
             lines.append("[演练] %s（%s），将移入中转目录"%(detail,path))
             led["records"].append({"time":now_str(),"name":path,"action":"演练放行","detail":detail})
             continue
-        r=ctx.api115("POST","https://webapi.115.com/files/move",{"fid[]":fid,"pid":target})
+        # G7：移动前保存意图并落账；请求异常结果未知保留意图下一轮对账
+        led.setdefault("pending_moves",{})[fid]={"name":name,"path":path,"time":now_str()}
+        save()
+        try:
+            r=ctx.api115("POST","https://webapi.115.com/files/move",{"fid[]":fid,"pid":target})
+        except Exception as e:
+            detail2="移动结果未知：%s（%s），保留意图下一轮对账，不重复移动" % (path, e)
+            lines.append(detail2)
+            led["records"].append({"time":now_str(),"name":path,"action":"移动未知","detail":detail2})
+            continue
         if not r.get("state"):
+            led["pending_moves"].pop(fid,None)
             detail2="移动失败：%s（%s），下一轮重试" % (path, r.get("error") or r)
             lines.append(detail2)
             led["records"].append({"time":now_str(),"name":path,"action":"移动失败","detail":detail2})
             if fid in cache: cache[fid]["judged_at"]=int(time.time())
             release_queued.append(u); continue
-        moved+=1; stats["released"]+=1
-        led.setdefault("released",{})[fid]={"name":name,"path":path,"time":now_str(),"detail":detail}
+        moved+=1; stats["released"]+=1; moved_fids.append(fid)
+        led.setdefault("released",{})[fid]={"name":name,"path":path,"time":now_str(),
+                                            "detail":detail,"stage":"moved"}
+        led["pending_moves"].pop(fid,None)
         pend=led.setdefault("emby_pending",[])
         if not any(e.get("share_name")==name for e in pend):
             pend.append({"share_name":name,"type":"Created","time":now_str()})
         cache.pop(fid,None)
         lines.append("%s（%s），已移入中转目录"%(detail,path))
         led["records"].append({"time":now_str(),"name":path,"action":"放行","detail":detail})
+        save()  # 成功后立即记结果，中断不丢已移动记录
     if moved and not dry:
-        r=ctx.api("POST","/api/115-self-share-strm/run",{})
-        led["last_trigger"]=int(time.time())
-        lines.append("已触发本体分享扫描（%s）：%s" % (target_src, r.get("message","")))
+        # G6：触发回执校验，失败/超时不记已触发、不更新 last_trigger，下一轮重触发
+        try:
+            r=ctx.api("POST","/api/115-self-share-strm/run",{})
+            trig_ok, trig_msg = share_run_result(r)
+        except Exception as e:
+            trig_ok, trig_msg = False, "触发请求异常：%s" % e
+        if trig_ok:
+            led["last_trigger"]=int(time.time())
+            for fid in moved_fids:
+                info=led["released"].get(fid)
+                if info is not None:
+                    info["stage"]="submitted"; info["submitted_at"]=now_str()
+            lines.append("已触发本体分享扫描（%s）：%s" % (target_src, trig_msg))
+        else:
+            lines.append("触发本体分享扫描失败（%s），已移入中转的%d个片目保留待提交，下一轮重新触发"
+                         % (trig_msg, moved))
+            led["records"].append({"time":now_str(),"name":"本体转存目录","action":"触发失败",
+                                    "detail":lines[-1]})
     note_changed()
     # 批次结束=中转已空（本轮能走到这里）且本轮无新放行 → 一次性通知Emby增量刷新
     if moved==0:

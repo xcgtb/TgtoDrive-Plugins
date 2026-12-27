@@ -8,7 +8,7 @@ const STATUS = { running: '检查中', success: '已完成', pending: '待检查
   failed: '检查失败', skipped: '已跳过', partial: '部分完成',
   no_update: '暂无更新', transferred: '已转存' };
 
-const READ_ACTIONS = new Set(['list_subs', 'history', 'search_media', 'providers', 'pending_add']);
+const READ_ACTIONS = new Set(['list_subs', 'history', 'search_media', 'providers', 'pending_add', 'get_settings']);
 // 本体同一插件同时只处理一个操作：页面请求串行排队，撞上心跳/检查
 // 正在跑时自动等它结束再发，不弹红叉报错。
 let callChain = Promise.resolve();
@@ -39,6 +39,7 @@ function call(action, payload) {
 
 let tab = 'subs';
 let data = null;
+let settingsData = null; // 设置页单独读本地配置，不冒充订阅已加载
 let historyData = null;
 // 自动刷新/局部刷新状态：写操作进行中或刚完成时，自动刷新不覆盖本地结果
 let refreshing = false, activeOps = 0, mutationSeq = 0;
@@ -79,7 +80,9 @@ function cardHtml(x) {
   const badges = '<span class="cd-badge' + state[1] + '"><i></i>' + state[0] + '</span>' +
     (x.targets || []).map((t) =>
       '<span class="cd-badge">' + esc(DISKS[t.provider] || t.provider) + ' · ' +
-      (t.have_ep >= 999 ? '全集' : t.have_ep > 0 ? '已到第 ' + t.have_ep + ' 集' : '暂无转存') + '</span>').join('');
+      (t.have_ep >= 999 ? '全集' : t.have_ep > 0
+        ? '已到 ' + (t.have_season ? 'S' + String(t.have_season).padStart(2, '0') + 'E' + t.have_ep : '第 ' + t.have_ep + ' 集')
+        : '暂无转存') + '</span>').join('');
   const meta = x.enabled && x.next_check_at
     ? '<div class="cd-meta">下次检查 ' + esc(fmtTime(x.next_check_at)) + '</div>' : '';
   return '<article class="cd-card' + (x.enabled ? '' : ' off') +
@@ -245,10 +248,12 @@ function renderHistory(h) {
         '<span class="cd-badge' + (e.transferred ? ' on' : ' warn') + '"><i></i>' +
         (e.transferred ? '已转存' : '待转存') + '</span><time>' +
         esc(fmtTime(e.at)) + '</time>' + chev + '</div><p>' +
-        esc(DISKS[e.target] || e.target || '') + ' ' + (e.episode > 0 ? '第 ' + e.episode + ' 集' : '集数未知') +
+        esc(DISKS[e.target] || e.target || '') + ' ' + (e.episode > 0
+          ? (e.season ? 'S' + String(e.season).padStart(2, '0') + 'E' + e.episode : '第 ' + e.episode + ' 集')
+          : '集数未知') +
         ' 集 · ' + (e.points || 0) + ' 分</p>' +
         detail([['时间', fmtTime(e.at)], ['网盘', DISKS[e.target] || e.target || ''],
-          ['集数', e.episode > 0 ? '第 ' + e.episode + ' 集' : '未知'],
+          ['集数', e.episode > 0 ? (e.season ? 'S' + String(e.season).padStart(2, '0') + 'E' + e.episode : '第 ' + e.episode + ' 集') : '未知'],
           ['积分', (e.points || 0) + ' 分'],
           ['状态', e.transferred ? '已转存' : '待转存']]) + '</div>').join('') + '</div>';
   }
@@ -333,7 +338,7 @@ function timerCard(s) {
     '<p class="cd-hint">5 分钟只是心跳，每部剧按自己的检查间隔到期才查。</p></div>';
 }
 function renderSettings() {
-  const s = (data && data.settings) || {};
+  const s = (data && data.settings) || settingsData || {};
   $('#cd-summary').textContent = '插件设置';
   $('#cd-main').innerHTML =
     '<form class="cd-form" id="cd-settings-form">' +
@@ -364,7 +369,9 @@ function renderSettings() {
   });
   $('#cd-settings-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    if (!$('#set-token').value.trim() && !(data && data.settings && data.settings.token_saved)) {
+    if (!$('#set-token').value.trim() &&
+        !((data && data.settings && data.settings.token_saved) ||
+          (settingsData && settingsData.token_saved))) {
       TTD.notify('OpenAPI 令牌必填，请先填写', 'error');
       $('#set-token').focus();
       return;
@@ -377,6 +384,7 @@ function renderSettings() {
         hdhaven_token: $('#set-hd-token').value,
         clear_hdhaven_token: $('#set-hd-clear').checked });
       if (data) data.settings = r.settings;
+      settingsData = r.settings;
       banner(r.settings);
       mutationSeq++;
       // 只清密码框，不整表重渲染（保留滚动/焦点/其他输入）
@@ -434,11 +442,11 @@ function editForm(x, item) {
     esc(x ? (x.must_contain || []).join(',') : '') + '"></label>' +
     '<label>每次自动解锁积分上限（每个网盘单独算）<input type="number" id="ed-points" min="0" step="1" value="' +
     points + '"></label>' +
-    '<p class="cd-hint">保存后下次检查生效。</p></form>';
+    '<p class="cd-hint">保存后下次检查生效；没改的项保留各网盘原设置。</p></form>';
 }
 
-function collectEdit() {
-  return {
+function collectEdit(x) {
+  const v = {
     enabled: $('#ed-enabled').checked,
     season: $('#ed-season') ? Number($('#ed-season').value || 0) : 0,
     disks: Array.from(root.querySelectorAll('[data-disk]:checked'))
@@ -448,6 +456,24 @@ function collectEdit() {
     sharer: $('#ed-sharer').value,
     keywords: $('#ed-keywords').value,
     points: Number($('#ed-points').value || 0) };
+  if (x) {
+    // 只报明确改过的字段，后端据此保留各网盘独立设置
+    const normKw = (t) => String(t || '').replace(/，/g, ',').split(',')
+      .map((a) => a.trim()).filter(Boolean).join(',');
+    const initQuality = x.resolutions && x.resolutions[0] === '1080p' ? '1080p'
+      : x.resolutions && x.resolutions[0] === '2160p' ? '2160p' : 'keep';
+    const initDisks = (x.targets || []).map((t) => t.provider).sort().join(',');
+    v.changed = [];
+    if (v.enabled !== !!x.enabled) v.changed.push('enabled');
+    if (v.season !== (x.season || 0)) v.changed.push('season');
+    if (v.disks.slice().sort().join(',') !== initDisks) v.changed.push('disks');
+    if (v.quality !== initQuality) v.changed.push('quality');
+    if (v.interval !== (x.interval_minutes || 360)) v.changed.push('interval');
+    if (v.sharer.trim() !== (x.sharer || '')) v.changed.push('sharer');
+    if (normKw(v.keywords) !== normKw((x.must_contain || []).join(','))) v.changed.push('keywords');
+    if (v.points !== (x.max_points != null ? x.max_points : 0)) v.changed.push('points');
+  }
+  return v;
 }
 
 async function openEdit(id) {
@@ -459,7 +485,7 @@ async function openEdit(id) {
     '<button type="button" class="cd-btn primary" id="ed-save">保存修改</button>');
   $('#ed-cancel').addEventListener('click', closeModal);
   $('#ed-save').addEventListener('click', async () => {
-    const payload = collectEdit();
+    const payload = collectEdit(x);
     activeOps++;
     try {
       const r = await call('edit_sub', { id: id, ...payload });
@@ -476,10 +502,14 @@ async function openEdit(id) {
           .replace(/，/g, ',').split(',').map((v) => v.trim()).filter(Boolean);
         if (payload.quality !== 'keep') x.resolutions = [payload.quality];
         const have = {};
-        (x.targets || []).forEach((t) => { have[t.provider] = t.have_ep; });
+        (x.targets || []).forEach((t) => { have[t.provider] = t; });
         const disks = (r.disks && r.disks.length) ? r.disks : payload.disks;
+        const pointsChanged = !payload.changed || payload.changed.includes('points');
         x.targets = disks.map((d) => ({ provider: d,
-          have_ep: have[d] || 0, max_points: payload.points }));
+          have_ep: (have[d] || {}).have_ep || 0,
+          have_season: (have[d] || {}).have_season || null,
+          max_points: pointsChanged ? payload.points
+            : ((have[d] || {}).max_points != null ? have[d].max_points : payload.points) }));
         mutationSeq++;
         replaceCard(x);
       }
@@ -682,6 +712,16 @@ async function refreshHistory(opts) {
     return false;
   } finally { refreshing = false; }
 }
+async function loadSettings() {
+  // 设置页只读本地配置：未填令牌/令牌失效/本体离线也能打开
+  try {
+    const r = await call('get_settings');
+    settingsData = r.settings;
+    if (data) data.settings = r.settings;
+  } catch (e) { /* 读不到也用默认表单打开，不挡填令牌 */ }
+  banner((data && data.settings) || settingsData);
+  renderSettings();
+}
 async function load() {
   if (!data) { // 首次加载骨架屏；已有数据时保留现画面只刷局部
     $('#cd-main').innerHTML = skeletonHtml(tab === 'history' ? 'logs' : 'cards');
@@ -701,6 +741,7 @@ async function load() {
       if (data.pending && data.pending.title) openAdd(data.pending);
     }
   } catch (e) {
+    if (tab === 'settings') { await loadSettings(); return; }
     $('#cd-summary').textContent = '加载失败';
     $('#cd-main').innerHTML = '<div class="cd-empty"><strong>加载失败</strong>' +
       esc(e.message || '请检查令牌设置后刷新。') + '</div>';
@@ -713,7 +754,7 @@ root.querySelectorAll('[data-tab]').forEach((b) =>
     root.querySelectorAll('[data-tab]').forEach((x) =>
       x.classList.toggle('on', x === b));
     if (tab === 'subs') { if (data) renderSubs(); else load(); return; }
-    if (tab === 'settings') { if (data) renderSettings(); else load(); return; }
+    if (tab === 'settings') { if (data && data.settings) renderSettings(); else loadSettings(); return; }
     if (historyData) { // 先用缓存秒开，再静默更新（展开着记录时不打扰）
       renderHistory(historyData);
       refreshHistory();
@@ -734,7 +775,7 @@ $('#cd-refresh').addEventListener('click', async () => {
   try {
     if (tab === 'subs') await refreshSubs({ force: true, manual: true });
     else if (tab === 'history') await refreshHistory({ force: true, manual: true });
-    else await load();
+    else await loadSettings();
   } finally {
     btn.disabled = false;
     btn.textContent = old;

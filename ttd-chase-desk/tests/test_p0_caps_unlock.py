@@ -349,6 +349,15 @@ class HavenCase(unittest.TestCase):
         state['last_check'] = {}
         state['cache'] = {}
         state_path.write_text(json.dumps(state))
+        # 同时模拟待转存退避已到期（下一轮已隔检查间隔）
+        try:
+            ledger = json.loads(self.ledger_path.read_text())
+            for ent in ledger.values():
+                if isinstance(ent, dict):
+                    ent.pop('next_retry_at', None)
+            self.ledger_path.write_text(json.dumps(ledger))
+        except Exception:
+            pass
 
 
 class TestC2HavenCaps(HavenCase):

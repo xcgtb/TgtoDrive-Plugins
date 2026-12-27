@@ -1,7 +1,14 @@
-import json, subprocess, zipfile, pathlib, time
+import hashlib, json, subprocess, sys, zipfile, pathlib, time
 # ttd-chase-desk 源码不内置栖影应用凭证（占位符），完整包只在 tgto 群分发，Actions 不打包它。
 # ttd-hdhaven 源码同样占位，完整包 zip 手动传 releases/，Actions 不打包，避免占位包覆盖完整包。
 PLUGINS=["ttd-juying","ttd-wheel","ttd-share-gate","strm-incremental-sync"]
+def validate():
+    # 只校验自动打包的插件（语法/manifest/占位符/zip），结论输出、失败即停，不打包坏包。
+    # 手动完整包（栖影/追更）与 APTV 由 validate-plugins 工作流单独校验，不阻塞自动打包。
+    subprocess.run([sys.executable,"scripts/validate_plugins.py","--scope","auto"],check=True)
+if "--validate-only" in sys.argv:
+    validate(); raise SystemExit(0)
+validate()
 out=pathlib.Path("releases"); out.mkdir(exist_ok=True)
 for pid in PLUGINS:
     d=pathlib.Path(pid); meta=json.loads((d/"plugin.json").read_text())
@@ -16,7 +23,8 @@ for pid in PLUGINS:
                 info.external_attr=0o644<<16
                 info.compress_type=zipfile.ZIP_DEFLATED
                 z.writestr(info,(d/f).read_bytes())
-    print(zname, zname.stat().st_size, files)
+    print(zname, zname.stat().st_size, "sha256="+hashlib.sha256(zname.read_bytes()).hexdigest(), files)
+validate()  # 打包后再查一遍 zip 内容与占位符，过了才提交
 def git(*args,check=True):
     return subprocess.run(["git",*args],check=check)
 git("config","user.name","github-actions[bot]")

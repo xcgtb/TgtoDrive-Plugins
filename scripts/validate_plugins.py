@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""发布前校验：语法 / manifest / 页面与图标文件 / ZIP 内容 / 占位符 / 版本一致性。
+
+只输出校验结论（插件名 + OK/WARN/FAIL + 原因类别），不输出任何文件内容或凭证值。
+用法：
+  python3 scripts/validate_plugins.py            # 全部插件 + APTV（仅校验工作流）
+  python3 scripts/validate_plugins.py --scope auto   # 只查 Actions 自动打包的插件（发布前）
+退出码：有 FAIL 为 1，否则 0。当前版本 zip 尚未生成只记 WARN（待打包/待手动上传）。
+"""
+import argparse
+import base64
+import hashlib
+import json
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+# Actions 自动打包的插件（与 publish_plugins.py 保持一致，校验时会互相核对）
+AUTO_PLUGINS = ["ttd-juying", "ttd-wheel", "ttd-share-gate", "strm-incremental-sync"]
+# 源码含应用凭证占位符、完整包手动上传的插件：源码占位正常，正式 zip 里绝不能有
+MANUAL_PLUGINS = ["ttd-hdhaven", "ttd-chase-desk"]
+PLACEHOLDER = re.compile(r"__[A-Z][A-Z0-9_]+__")
+VERSION = re.compile(r"^\d+\.\d+\.\d+$")
+
+results = []  # (level, scope_name, message)
+
+
+def report(level, name, message):
+    results.append((level, name, message))
+
+
+def js_syntax_ok(source_text):
+    """用 node --check 查 JS 语法；无 node 时返回 None（记 WARN 不误判）。"""
+    node = shutil.which("node")
+    if not node:
+        return None
+    with tempfile.NamedTemporaryFile("w", suffix=".mjs", delete=False) as f:
+        f.write(source_text)
+        path = f.name
+    try:
+        return subprocess.run([node, "--check", path],
+                              capture_output=True).returncode == 0
+    finally:
+        pathlib.Path(path).unlink(missing_ok=True)
+
+
+def local_refs(manifest):
+    """manifest 里引用的本地文件：entry、侧栏 page_*、plugin:// 图标、注入 js。"""
+    refs = set()
+    if manifest.get("entry"):
+        refs.add(manifest["entry"])
+    sidebars = manifest.get("sidebar") or []
+    if isinstance(sidebars, dict):
+        sidebars = [sidebars]
+    for sb in sidebars:
+        if not isinstance(sb, dict):
+            continue
+        for key in ("page_js", "page_html", "page_css"):
+            if sb.get(key):
+                refs.add(sb[key])
+        icon = sb.get("icon") or ""
+        if icon.startswith("plugin://"):
+            refs.add(icon[len("plugin://"):])
+
+    def walk(value):
+        if isinstance(value, str):
+            if value.startswith("plugin://"):
+                refs.add(value[len("plugin://"):])
+            elif re.fullmatch(r"[\w./-]+\.js", value) and "://" not in value:
+                refs.add(value)
+        elif isinstance(value, dict):
+            for v in value.values():
+                walk(v)
+        elif isinstance(value, list):
+            for v in value:
+                walk(v)
+
+    walk(manifest)
+    return sorted(r for r in refs if r and not r.startswith(("http://", "https://")))
+
+
+def check_toolbox(root, pid, root_readme):
+    d = root / pid
+    name = pid
+    manifest_path = d / "plugin.json"
+    if not manifest_path.exists():
+        report("FAIL", name, "缺 plugin.json")
+        return
+    try:
+        manifest = json.loads(manifest_path.read_text())
+    except Exception:
+        report("FAIL", name, "plugin.json 不是合法 JSON")
+        return
+    version = str(manifest.get("version") or "")
+    if manifest.get("id") != pid:
+        report("FAIL", name, "manifest id 与目录名不一致")
+    if not VERSION.match(version):
+        report("FAIL", name, "manifest version 格式异常")
+    refs = local_refs(manifest)
+    for ref in refs:
+        if not (d / ref).exists():
+            report("FAIL", name, "manifest 引用的文件缺失：%s" % ref)
+    # Python 语法（只编译不执行）
+    entry = d / (manifest.get("entry") or "plugin.py")
+    if entry.exists():
+        try:
+            compile(entry.read_text(), str(entry), "exec")
+        except SyntaxError:
+            report("FAIL", name, "plugin.py 语法错误")
+        # 自动打包插件源码不该有占位符（手动插件源码占位是设计，只查 zip）
+        if pid in AUTO_PLUGINS and PLACEHOLDER.search(entry.read_text()):
+            report("FAIL", name, "自动打包插件源码含占位符")
+    # JS 语法：侧栏 page.js 与 manifest 引用的注入 js
+    for ref in refs:
+        if ref.endswith(".js") and (d / ref).exists():
+            ok = js_syntax_ok((d / ref).read_text(errors="ignore"))
+            if ok is None:
+                report("WARN", name, "无 node，未查 JS 语法：%s" % ref)
+            elif not ok:
+                report("FAIL", name, "JS 语法错误：%s" % ref)
+    # README 与根 README 版本一致
+    readme = d / "README.md"
+    if not readme.exists():
+        report("FAIL", name, "缺 README.md")
+    elif version and ("v" + version) not in readme.read_text(errors="ignore"):
+        report("FAIL", name, "README 未写当前版本 v%s" % version)
+    if root_readme and version and ("v" + version) not in root_readme:
+        report("FAIL", name, "根 README 未写当前版本 v%s" % version)
+    # 当前版本 zip：有则查内容，无则 WARN 待打包/待手动上传
+    zpath = root / "releases" / ("%s-v%s.zip" % (pid, version))
+    if not zpath.exists():
+        report("WARN", name, "releases 暂无 v%s zip（待打包/待手动上传）" % version)
+    else:
+        try:
+            with zipfile.ZipFile(zpath) as z:
+                names = z.namelist()
+                required = {"plugin.json", "plugin.py", "README.md"} | set(refs)
+                missing = sorted(required - set(names))
+                if missing:
+                    report("FAIL", name, "zip 缺文件：%s" % ",".join(missing))
+                if "plugin.json" in names:
+                    inner = json.loads(z.read("plugin.json"))
+                    if str(inner.get("version")) != version or inner.get("id") != pid:
+                        report("FAIL", name, "zip 内 manifest 与源码版本不一致")
+                for n in names:
+                    if n.endswith((".py", ".js", ".json", ".md", ".html")):
+                        if PLACEHOLDER.search(z.read(n).decode("utf-8", "ignore")):
+                            report("FAIL", name, "zip 内含占位符：%s" % n)
+        except Exception:
+            report("FAIL", name, "zip 无法读取")
+    if not any(l == "FAIL" and n == name for l, n, _ in results):
+        report("OK", name, "v%s 校验通过" % version)
+
+
+def check_aptv(root, root_readme):
+    name = "tgto-aptv"
+    d = root / name
+    try:
+        sub = json.loads((d / "subscription.json").read_text())
+        pkg = json.loads((d / "packages" / "aptv.idjplugin").read_text())
+    except Exception:
+        report("FAIL", name, "subscription.json 或插件包不是合法 JSON")
+        return
+    desc = (sub.get("plugins") or [{}])[0]
+    manifest = pkg.get("manifest") or {}
+    version = str(manifest.get("version") or "")
+    for key in ("id", "version", "name", "type", "adult", "description"):
+        if desc.get(key) != manifest.get(key):
+            report("FAIL", name, "订阅与插件包 %s 不一致" % key)
+    if "xcgtb/TgtoDrive-Plugins" not in str(desc.get("manifest") or ""):
+        report("FAIL", name, "订阅 manifest 未指向主仓库入口")
+    entry = manifest.get("entry") or "main.js"
+    js = (pkg.get("files") or {}).get(entry)
+    if not js:
+        report("FAIL", name, "插件包缺入口脚本")
+    else:
+        digest = "sha256-" + base64.b64encode(
+            hashlib.sha256(js.encode()).digest()).decode()
+        if (manifest.get("integrity", {}).get("files", {}).get(entry)) != digest:
+            report("FAIL", name, "插件包完整性校验值不一致")
+        if PLACEHOLDER.search(js):
+            report("FAIL", name, "插件包内含构建占位符")
+        ok = js_syntax_ok(js)
+        if ok is False:
+            report("FAIL", name, "插件包 JS 语法错误")
+        elif ok is None:
+            report("WARN", name, "无 node，未查插件包 JS 语法")
+    # 根 README 版本与分组/频道数跟订阅描述对齐
+    m = re.search(r"(\d+) 个分组，(\d+) 个频道", str(manifest.get("description") or ""))
+    if root_readme:
+        if version and ("v" + version) not in root_readme:
+            report("FAIL", name, "根 README 未写当前版本 v%s" % version)
+        if m and ("%s 分组 %s 频道" % m.groups()) not in root_readme:
+            report("FAIL", name, "根 README 分组/频道数与订阅不一致")
+    if not any(l == "FAIL" and n == name for l, n, _ in results):
+        report("OK", name, "v%s 校验通过" % version)
+
+
+def check_publish_wiring(root):
+    """自动打包清单与工作流触发路径互相对齐，手动插件不进发布触发。"""
+    name = "publish"
+    script = root / "scripts" / "publish_plugins.py"
+    workflow = root / ".github" / "workflows" / "publish-plugins.yml"
+    if script.exists():
+        text = script.read_text(errors="ignore")
+        for pid in AUTO_PLUGINS:
+            if pid not in text:
+                report("FAIL", name, "publish_plugins.py 未包含 %s" % pid)
+        for pid in MANUAL_PLUGINS:
+            # 只查 PLUGINS 清单行，注释里提到手动插件是正常的
+            for line in text.splitlines():
+                if line.startswith("PLUGINS") and pid in line:
+                    report("FAIL", name, "手动插件 %s 不应进自动打包清单" % pid)
+    if workflow.exists():
+        text = workflow.read_text(errors="ignore")
+        for pid in AUTO_PLUGINS:
+            if ("%s/**" % pid) not in text:
+                report("FAIL", name, "发布工作流触发路径缺 %s/**" % pid)
+        for pid in MANUAL_PLUGINS:
+            if ("%s/**" % pid) in text:
+                report("FAIL", name, "手动插件 %s 不应触发自动打包" % pid)
+    else:
+        report("WARN", name, "本地无发布工作流文件，未查触发路径")
+    if not any(l == "FAIL" and n == name for l, n, _ in results):
+        report("OK", name, "自动打包清单与触发路径对齐")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--scope", choices=["all", "auto"], default="all")
+    parser.add_argument("--root", default=None, help="仓库根目录（默认脚本上级）")
+    args = parser.parse_args(argv)
+    root = pathlib.Path(args.root) if args.root else pathlib.Path(__file__).resolve().parent.parent
+    root_readme_path = root / "README.md"
+    root_readme = root_readme_path.read_text(errors="ignore") if root_readme_path.exists() else ""
+    if args.scope == "auto":
+        plugins = AUTO_PLUGINS
+    else:
+        plugins = sorted(p.parent.name for p in root.glob("*/plugin.json"))
+    for pid in plugins:
+        check_toolbox(root, pid, root_readme)
+    if args.scope == "all":
+        check_aptv(root, root_readme)
+    check_publish_wiring(root)
+    fails = 0
+    for level, name, message in results:
+        print("%s %s：%s" % (level, name, message))
+        fails += level == "FAIL"
+    print("校验结论：%s（FAIL %d，WARN %d）" % (
+        "不通过" if fails else "通过", fails,
+        sum(1 for l, _, _ in results if l == "WARN")))
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

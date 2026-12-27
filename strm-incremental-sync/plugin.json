@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "strm-incremental-sync",
   "name": "STRM 增量同步触发",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "description": "触发已保存的手动增量组同步 STRM。",
   "author": "β",
   "timeout": 600,
@@ -46,7 +46,7 @@
       "label": "等待同网盘任务结束上限（秒）",
       "type": "number",
       "default": 300,
-      "help": "同网盘有任务时最多等几秒，0=不等待。"
+      "help": "整轮共用：同网盘有任务时最多等几秒，0=不等待，上限420。"
     }
   ],
   "entry": "plugin.py",

@@ -1,4 +1,4 @@
-/* ttd-wheel v0.7.3：数据走 TTD.call('pool') */
+/* ttd-wheel v0.7.4：数据走 TTD.call('pool') */
 'use strict';
 const stage=TTD.root.querySelector('#tw-stage');
 const esc=x=>String(x??'').replace(/[&<>"]/g,k=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[k]));
@@ -108,7 +108,7 @@ async function load(){
  picks=[];spun=false;rotation=0;
  render('🎡 抽片中…',true);
  try{
-  const data=await TTD.call('pool',{exclude:excludeSeen?history.map(x=>x.title):[]});
+  const data=await TTD.call('pool',{exclude:excludeSeen?history.map(x=>x.key?{key:x.key}:x.tmdb_id?{key:(x.media_type||'movie')+':'+x.tmdb_id}:{title:x.title}):[]});
   if(seq!==loadSeq)return;
   picks=(data&&data.picks)||[];
   if(!picks.length)throw Error('暂无带海报的新片，先入库几部');
@@ -124,8 +124,9 @@ function render(msg,skeleton){
   return '<i class="tw-bulb" style="left:'+x+'%;top:'+y+'%;background:'+c+';box-shadow:0 0 12px '+c+';animation-delay:'+(i%2*.35)+'s"></i>';
  }).join('');
  const list=skeleton?Array.from({length:8},()=>({title:'抽片中…'})):picks;
+ const step=list.length?360/list.length:45;
  const cards=list.map((w,i)=>{
-  const a=i*45;
+  const a=i*step;
   // 风车式：海报顶部朝外、底部朝圆心，停下时八张统一径向朝外
   const tr='translate(-50%,-50%) rotate('+a+'deg) translateY(-138%)';
   const img=w.poster?'<img class="tw-in" decoding="async" src="'+esc(w.poster)+'" alt="">':'';
@@ -133,7 +134,7 @@ function render(msg,skeleton){
    +'<div class="tw-pic"><span>'+esc(w.title||'影视')+'</span>'+img+'</div>'
    +'<div class="tw-name">'+esc(w.title||'未命名')+'</div></article>';
  }).join('');
- stage.innerHTML='<div class="tw-head"><h2>🎡 随机选片转盘</h2><p>最近入库 50 部抽 8 部</p></div>'
+ stage.innerHTML='<div class="tw-head"><h2>🎡 随机选片转盘</h2><p>最近入库 50 部抽 '+(skeleton?8:picks.length)+' 部</p></div>'
   +'<div class="tw-msg" id="tw-msg">'+esc(msg)+'</div>'
   +'<div class="tw-wrap"><div class="tw-pointer"></div><div class="tw-ring"></div>'+bulbs
   +'<div class="tw-wheel" id="tw-wheel" style="transform:rotate('+rotation+'deg)">'+cards+'</div>'
@@ -187,7 +188,7 @@ function spin(){
  };
  setTimeout(tickLoop,120);
  const base=Math.ceil(rotation/360)*360;
- rotation=base+360*6-win*45;
+ rotation=base+360*6-win*(picks.length?360/picks.length:45);
  wheel.style.transition='transform 5.2s cubic-bezier(.1,.75,.08,1)';
  wheel.style.transform='rotate('+rotation+'deg)';
  setTimeout(()=>{
@@ -198,7 +199,7 @@ function spin(){
   });
   msg.textContent='🎉 《'+(picks[win].title||'')+'》今晚就看它';
   winSound();celebrate();showDetail(picks[win]);
-  history.unshift({title:picks[win].title||'',date:new Date().toLocaleDateString('zh-CN')});
+  history.unshift({title:picks[win].title||'',key:picks[win].key||'',media_type:picks[win].media_type||'',tmdb_id:picks[win].tmdb_id||'',year:picks[win].year||'',date:new Date().toLocaleDateString('zh-CN')});
   history=history.slice(0,30);saveState();renderHist();
  },5350);
 }
