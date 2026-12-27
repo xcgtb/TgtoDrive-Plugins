@@ -1,6 +1,6 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.11"
-LOGIC_VERSION = "0.3.11-g6g7"  # 判定逻辑版本：变化时旧判定缓存失效重判
+__version__ = "0.3.12"
+LOGIC_VERSION = "0.3.12-complete-skip"  # 判定逻辑版本：变化时旧判定缓存失效重判
 import copy, fcntl, hashlib, json, os, re, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -208,7 +208,8 @@ def _work_prefix(name):
 def _empty_ledger():
     return {"records":[],"released":{},"last_check":0,"last_trigger":0,
             "no_video_state":{},"cleaned_local":{},"cleaned_115":{},
-            "judge_cache":{},"pending_moves":{},"pending_deletes":{}}
+            "judge_cache":{},"pending_moves":{},"pending_deletes":{},
+            "skipped_complete":{}}
 
 def _parse_ledger(text):
     """解析并校验账本结构；不合法抛 ValueError。缺失字段补默认（旧账本兼容）。"""
@@ -1051,6 +1052,94 @@ def share_confirmed(name, index):
         return m.group(1) in index["tags"]
     return (name or "") in index["names"]
 
+def share_library_state():
+    """分享库现有 strm 状态（只读）：{roots, by_tag, by_name}，
+    每项 {eps:{(季,集)}, strm:个数}。扫描出错抛异常（调用方保守跳过）。
+    分享库尚不存在时 roots 为空：无已有 strm 可重复，首个片目照常放行。"""
+    roots = share_roots()
+    by_tag, by_name = {}, {}
+    def entry(store, key):
+        return store.setdefault(key, {"eps": set(), "strm": 0})
+    for root in roots:
+        tag_of = {}  # 目录路径 -> 所属 tmdb 编号（自身或祖先目录名带 {tmdb-}）
+        def _onerror(e):
+            raise e
+        for dp, dn, fn in os.walk(root, onerror=_onerror):
+            base = os.path.basename(dp)
+            m = TMDB_ID_RE.search(base)
+            tag = m.group(1) if m else tag_of.get(os.path.dirname(dp))
+            if tag:
+                tag_of[dp] = tag
+            strms = [f for f in fn if f.lower().endswith(".strm")]
+            if not strms:
+                continue
+            targets = []
+            if tag:
+                targets.append(entry(by_tag, tag))
+            # 同名兜底：片目目录名（带 tmdb 的目录本身或无编号目录）
+            if m or not tag:
+                targets.append(entry(by_name, base))
+            for f in strms:
+                ep = ep_of(f)
+                season = None
+                if ep:
+                    season = ep[0] if ep[0] is not None else season_of_path(
+                        os.path.join(os.path.relpath(dp, root), f))
+                for t in targets:
+                    t["strm"] += 1
+                    if ep and season:
+                        t["eps"].add((season, ep[1]))
+    return {"roots": roots, "by_tag": by_tag, "by_name": by_name}
+
+def complete_skip_reason(name, info, state, led, fid):
+    """已完结/库里已集齐判定（v0.3.12 用户定版）：候选季集已被分享库
+    现有 strm 全部覆盖（或电影已在分享库）时返回跳过原因，不再移动、
+    不再生成新分享，防重复分享被判违规。未集齐（分享库缺集/缺季）
+    返回空串照常放行补集。账本已确认/生成中的同片目同样拦截，
+    防同轮两份拷贝重复生成；旧账本无集数信息时只拦电影类，
+    剧集以分享库实际 strm 为准，不误拦新季。"""
+    info = info or {}
+    m = TMDB_ID_RE.search(name or "")
+    tmdb_id = str(info.get("tmdb_id") or (m.group(1) if m else ""))
+    cand_eps = {(int(s), int(e)) for s, e in (info.get("eps") or []) if s}
+    entry = None
+    if tmdb_id:
+        entry = state["by_tag"].get(tmdb_id)
+    if entry is None:
+        entry = state["by_name"].get(name or "")
+    if entry:
+        if cand_eps and cand_eps <= entry["eps"]:
+            seasons = sorted({s for s, _ in cand_eps})
+            return "分享库已集齐（%s，共%d集 strm 已在库），不再生成新分享" % (
+                "、".join("S%02d" % s for s in seasons), len(cand_eps))
+        if not cand_eps and entry["strm"] > 0:
+            return "分享库已有该片 strm，不再生成新分享"
+    # 账本兜底：分享库扫描未命中（如目录改名）时看已放行记录
+    for other_fid, rec in (led.get("released") or {}).items():
+        if other_fid == fid or not isinstance(rec, dict):
+            continue
+        rm = TMDB_ID_RE.search(rec.get("name") or "")
+        rec_tmdb = str((rec.get("info") or {}).get("tmdb_id")
+                       or (rm.group(1) if rm else ""))
+        if tmdb_id and rec_tmdb != tmdb_id:
+            continue
+        if not tmdb_id and rec.get("name") != name:
+            continue
+        stage = rec.get("stage")
+        if stage in ("moved", "submitted"):
+            # 生成中：24 小时内拦截防重复；超时未确认视为失败，允许候选补救放行
+            if time.time() - int(rec.get("ts") or 0) > 86400:
+                continue
+        elif stage not in ("confirmed", "cleaned", None):
+            continue
+        rec_eps = {(int(s), int(e)) for s, e in
+                   ((rec.get("info") or {}).get("eps") or []) if s}
+        if cand_eps and rec_eps and cand_eps <= rec_eps:
+            return "账本已有同片目集齐放行记录（阶段 %s），不再生成新分享" % (stage or "旧账本")
+        if not cand_eps and not rec_eps:
+            return "账本已有同片目放行记录（阶段 %s），不再生成新分享" % (stage or "旧账本")
+    return ""
+
 def share_run_result(r):
     """本体分享扫描触发回执校验。返回 (是否已接受, 说明)。
     success/state 明确为假、带 error、或响应不是对象一律不算已触发；
@@ -1418,7 +1507,15 @@ def _run_check(params, context, ctx):
     release_queue=[]   # (judged_at, unit, detail) 已判可放行，含本轮新判
     candidates=[]      # (judged_at, unit) 本轮待判定
     cache_skipped=0
-    stats={"judged":0,"stay":0,"novideo":0,"guard":0,"new_ok":0,"released":0,"dry_released":0,"unknown":0}
+    stats={"judged":0,"stay":0,"novideo":0,"guard":0,"new_ok":0,"released":0,"dry_released":0,"unknown":0,"dup_complete":0}
+    _share_state=[None]; _share_state_err=[None]
+    def get_share_state():
+        if _share_state[0] is None and _share_state_err[0] is None:
+            try:
+                _share_state[0]=share_library_state()
+            except Exception as e:
+                _share_state_err[0]=e
+        return _share_state[0], _share_state_err[0]
     def set_cache(u,result,detail,info=None,video_count=0,entries_fp=""):
         cache[u["fid"]]={"name":u["name"],"path":u["path"],"fp":u["fp"],"result":result,
                          "detail":detail,"info":info or {},"video_count":video_count,
@@ -1649,6 +1746,26 @@ def _run_check(params, context, ctx):
             lines.append("《%s》放行前复查未通过：%s"%(path,detail))
             led["records"].append({"time":now_str(),"name":path,"action":"留监控目录","detail":detail})
             continue
+        # v0.3.12 已集齐不再生成：分享库已有完整 strm 的跳过移动/新分享；
+        # 分享库扫描失败判定不确定时保守跳过，下一轮重试。
+        state, state_err = get_share_state()
+        if state_err is not None:
+            stats["unknown"]+=1
+            detail2="分享库状态读取失败（%s），判定不确定，保守不生成新分享，下一轮重试" % state_err
+            set_cache(u,"transient",detail2,info,len(videos),entries_fp)
+            lines.append("《%s》%s"%(path,detail2))
+            led["records"].append({"time":now_str(),"name":path,"action":"保守跳过","detail":detail2})
+            continue
+        skip_reason = complete_skip_reason(name, info, state, led, fid)
+        if skip_reason:
+            stats["dup_complete"]+=1
+            detail2="《%s》%s，留监控目录不移动" % (info.get("title") or name, skip_reason)
+            set_cache(u,"stay",detail2,info,len(videos),entries_fp)
+            led.setdefault("skipped_complete",{})[fid]={
+                "name":name,"path":path,"time":now_str(),"detail":detail2}
+            lines.append(detail2)
+            led["records"].append({"time":now_str(),"name":path,"action":"已集齐跳过","detail":detail2})
+            continue
         set_cache(u,"ok",detail,info,len(videos),entries_fp)
         if name in target_names:
             detail2="《%s》中转目录已有同名，留监控防冲突" % path
@@ -1679,7 +1796,8 @@ def _run_check(params, context, ctx):
             release_queued.append(u); continue
         moved+=1; stats["released"]+=1; moved_fids.append(fid)
         led.setdefault("released",{})[fid]={"name":name,"path":path,"time":now_str(),
-                                            "detail":detail,"stage":"moved"}
+                                            "detail":detail,"stage":"moved",
+                                            "info":info,"ts":int(time.time())}
         led["pending_moves"].pop(fid,None)
         pend=led.setdefault("emby_pending",[])
         if not any(e.get("share_name")==name for e in pend):
@@ -1720,9 +1838,10 @@ def _run_check(params, context, ctx):
     elif led.get("emby_pending"):
         lines.append("Emby 已累积%d个变化路径，批次结束时刷新" % len(led["emby_pending"]))
     summary=("本轮片目%d（中间层%d未判定），判定%d，缓存跳过%d，排队判定%d，"
-             "留监控%d，无视频%d，护栏跳过%d，读取未知%d，%s%d，排队放行%d" % (
+             "留监控%d，无视频%d，护栏跳过%d，读取未知%d，已集齐跳过%d，%s%d，排队放行%d" % (
              len(units),collect_stats.get("intermediate",0),stats["judged"],cache_skipped,
              judge_queued,stats["stay"],stats["novideo"],stats["guard"],stats["unknown"],
+             stats["dup_complete"],
              "演练放行" if dry else "放行",moved,len(release_queued)))
     if release_queued:
         summary+="（如 %s）" % "、".join(u["path"] for u in release_queued[:3])

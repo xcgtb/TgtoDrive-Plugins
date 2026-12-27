@@ -635,14 +635,14 @@ class TestG5DryIsolationAndRecheck(GateTest):
         self.assertEqual([m["fid[]"] for m in FakeCtx.moves], ["101"])
         self.assertTrue(FakeCtx.detail_calls)  # 过期后确实重新判定
 
-    def test_duplicate_share_allowed_no_dedup_skip(self):
-        # 同 tmdb 两份拷贝同轮都放行（洗版），不再判重跳过
+    def test_duplicate_complete_second_copy_skips(self):
+        # v0.3.12：已集齐不再重复生成，同轮第二份同片跳过（防重复分享违规）
         for cid in ("101", "102"):
             FakeCtx.tree["100"].append(dir_item("某片 {tmdb-7}", cid))
             FakeCtx.tree[cid] = [file_item("Movie.mkv", cid + "1")]
         FakeCtx.details[("movie", "7")] = {"title": "某片"}
         self.run_gate()
-        self.assertEqual(sorted(m["fid[]"] for m in FakeCtx.moves), ["101", "102"])
+        self.assertEqual([m["fid[]"] for m in FakeCtx.moves], ["101"])
 
     def test_release_batch_limit_20(self):
         for i in range(25):
