@@ -1985,7 +1985,7 @@ def _page_status(params, context):
     lines.append("定时自检 ①运行动作：" + ("定时签到 ✓" if act_ok
                  else "✗ 当前为「%s」，未能自动纠正，请手动改回定时签到保存"
                       % params.get("action")))
-    lines.append("定时自检 ②自动签到：" + ("开 ✓" if params.get("auto_checkin", True) else "关 ✗ 打开下方开关保存"))
+    lines.append("定时自检 ②自动签到：" + ("开 ✓" if params.get("auto_checkin", True) else "关 ✗ 去「我的插件→栖影」设置打开保存"))
     hb = _load_json(_data_dir(context) / "heartbeat.json", {})
     at = hb.get("at") if isinstance(hb, dict) else None
     if at and time.time() - at < 660:

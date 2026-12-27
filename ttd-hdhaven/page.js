@@ -21,6 +21,11 @@ async function load() {
   } catch (e) { banner('加载失败：' + ((e && e.message) || e), 'err'); }
 }
 load();
+const openBtn = $('#sp-open-settings');
+if (openBtn) openBtn.addEventListener('click', () => {
+  if (typeof TTD.openSettings === 'function') TTD.openSettings();
+  else banner('请到「实用工具 → 我的插件 → 栖影」改签到设置。', 'err');
+});
 $('#sp-copy-cron').addEventListener('click', async (ev) => {
   const btn = ev.currentTarget;
   try { await navigator.clipboard.writeText('*/5 * * * *'); }

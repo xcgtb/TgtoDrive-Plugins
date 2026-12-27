@@ -1,14 +1,15 @@
 <div class="sp">
-  <header class="sp-head"><h1>栖影资源</h1><p>设置在基础设置改：资源开关、签到、通知、授权都在那里。</p></header>
+  <header class="sp-head"><h1>栖影资源</h1><p>签到/资源设置在「实用工具 → 我的插件 → 栖影」改（签到区置顶）；基础配置只有登录。</p>
+  <p><button type="button" id="sp-open-settings" class="sp-btn">打开栖影设置（签到在这里）</button></p></header>
   <div id="sp-status" class="sp-status" hidden></div>
   <div class="sp-timer">
     <b>定时签到 · 三步搞定</b>
     <ol>
-      <li>基础设置里开「每日自动签到」，选方式、填签到时间，保存</li>
+      <li>「我的插件 → 栖影」设置里开「每日自动签到」，选方式、填签到时间，保存</li>
       <li>复制心跳：<code>*/5 * * * *</code> <button type="button" id="sp-copy-cron" class="sp-btn small">复制</button></li>
       <li>本体「我的插件 → 定时执行」新建：选栖影、粘贴上面、勾「复用已保存设置」、保存启用</li>
     </ol>
-    <p>建好后上方自检③变 ✓。没建也能签：当天用插件时自动补签。立即签到在基础设置点按钮。</p>
+    <p>建好后上方自检③变 ✓。没建也能签：当天用插件时自动补签。立即签到在「我的插件 → 栖影」设置顶部点按钮。</p>
   </div>
   <div id="sp-banner" class="sp-banner" hidden></div>
 </div>

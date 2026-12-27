@@ -5,29 +5,48 @@
   "id": "ttd-hdhaven",
   "inputs": [
     {
-      "default": "scheduled",
-      "help": "日常保持「定时签到」。",
-      "label": "运行动作",
-      "name": "action",
+      "default": true,
+      "help": "到签到时间自动签，没建心跳时用插件顺带补签。",
+      "label": "每日自动签到",
+      "name": "auto_checkin",
+      "type": "boolean"
+    },
+    {
+      "default": "normal",
+      "help": "普通稳得积分，赌狗随机倍数可能扣分。",
+      "label": "签到方式",
+      "name": "checkin_mode",
       "options": [
         {
-          "label": "测试连接",
-          "value": "test"
+          "label": "普通签到（稳得积分）",
+          "value": "normal"
         },
         {
-          "label": "立即签到",
-          "value": "checkin"
-        },
-        {
-          "label": "定时签到（给定时执行用）",
-          "value": "scheduled"
-        },
-        {
-          "label": "发送签到通知测试",
-          "value": "notify_test"
+          "label": "赌狗签到（可能扣分）",
+          "value": "gamble"
         }
       ],
       "type": "select"
+    },
+    {
+      "default": "00:05",
+      "help": "HH:MM，心跳计划 */5 * * * *。",
+      "label": "签到时间（北京时间）",
+      "name": "checkin_time",
+      "type": "text"
+    },
+    {
+      "default": true,
+      "help": "签到后机器人推送，需填下方令牌。",
+      "label": "签到机器人通知",
+      "name": "notify_checkin",
+      "type": "boolean"
+    },
+    {
+      "help": "仅签到通知用，勿分享。",
+      "label": "TTD OpenAPI 令牌（仅签到通知用，可选）",
+      "name": "ttd_token",
+      "type": "password"
     },
     {
       "default": true,
@@ -73,48 +92,29 @@
       "type": "select"
     },
     {
-      "default": true,
-      "help": "到签到时间自动签，没建心跳时用插件顺带补签。",
-      "label": "每日自动签到",
-      "name": "auto_checkin",
-      "type": "boolean"
-    },
-    {
-      "default": "normal",
-      "help": "普通稳得积分，赌狗随机倍数可能扣分。",
-      "label": "签到方式",
-      "name": "checkin_mode",
+      "default": "scheduled",
+      "help": "日常保持「定时签到」。",
+      "label": "运行动作",
+      "name": "action",
       "options": [
         {
-          "label": "普通签到（稳得积分）",
-          "value": "normal"
+          "label": "测试连接",
+          "value": "test"
         },
         {
-          "label": "赌狗签到（可能扣分）",
-          "value": "gamble"
+          "label": "立即签到",
+          "value": "checkin"
+        },
+        {
+          "label": "定时签到（给定时执行用）",
+          "value": "scheduled"
+        },
+        {
+          "label": "发送签到通知测试",
+          "value": "notify_test"
         }
       ],
       "type": "select"
-    },
-    {
-      "default": "00:05",
-      "help": "HH:MM，心跳计划 */5 * * * *。",
-      "label": "签到时间（北京时间）",
-      "name": "checkin_time",
-      "type": "text"
-    },
-    {
-      "default": true,
-      "help": "签到后机器人推送，需填下方令牌。",
-      "label": "签到机器人通知",
-      "name": "notify_checkin",
-      "type": "boolean"
-    },
-    {
-      "help": "仅签到通知用，勿分享。",
-      "label": "TTD OpenAPI 令牌（仅签到通知用，可选）",
-      "name": "ttd_token",
-      "type": "password"
     }
   ],
   "media_sources": [
@@ -153,32 +153,11 @@
         "style": {
           "tone": "warning"
         },
-        "text": "登录授权和全部设置都在基础配置：资源开关、离线目标、签到、通知、令牌都在这里改，侧边栏只看状态。内网/域名都自动跳回。",
+        "text": "签到设置在这里（实用工具→我的插件→栖影），打开即见签到区；影视探索「基础配置」只有栖影登录/账号卡，没有签到设置。",
         "type": "alert"
-      },
-      {
-        "type": "divider"
-      },
-      {
-        "style": {
-          "tone": "warning"
-        },
-        "text": "转发限额预填单次10分/每日500分，勾选机器人/频道保存开启。",
-        "type": "alert"
-      },
-      {
-        "type": "divider"
       },
       {
         "children": [
-          {
-            "action": "run",
-            "label": "测试连接",
-            "params": {
-              "action": "test"
-            },
-            "type": "button"
-          },
           {
             "action": "run",
             "label": "立即签到",
@@ -186,30 +165,18 @@
               "action": "checkin"
             },
             "type": "button"
+          },
+          {
+            "action": "run",
+            "label": "测试连接",
+            "params": {
+              "action": "test"
+            },
+            "type": "button"
           }
         ],
         "columns": 2,
         "type": "grid"
-      },
-      {
-        "name": "enable_115",
-        "type": "field"
-      },
-      {
-        "name": "enable_guangya",
-        "type": "field"
-      },
-      {
-        "name": "enable_ed2k",
-        "type": "field"
-      },
-      {
-        "name": "enable_magnet",
-        "type": "field"
-      },
-      {
-        "name": "ed2k_target",
-        "type": "field"
       },
       {
         "name": "auto_checkin",
@@ -240,6 +207,36 @@
         "type": "button"
       },
       {
+        "type": "divider"
+      },
+      {
+        "name": "enable_115",
+        "type": "field"
+      },
+      {
+        "name": "enable_guangya",
+        "type": "field"
+      },
+      {
+        "name": "enable_ed2k",
+        "type": "field"
+      },
+      {
+        "name": "enable_magnet",
+        "type": "field"
+      },
+      {
+        "name": "ed2k_target",
+        "type": "field"
+      },
+      {
+        "style": {
+          "tone": "warning"
+        },
+        "text": "转发限额预填单次10分/每日500分，勾选机器人/频道保存开启。",
+        "type": "alert"
+      },
+      {
         "name": "action",
         "type": "field"
       },
@@ -250,17 +247,17 @@
     ],
     "layout": "stack"
   },
-  "version": "0.7.14",
+  "version": "0.7.15",
   "sidebar": {
-    "label": "栖影资源",
-    "icon": "🔍",
-    "group": "影视发现",
-    "order": 12,
-    "page_js": "page.js",
-    "page_html": "page.html",
-    "page_css": "page.css",
     "actions": [
       "get_settings"
-    ]
+    ],
+    "group": "影视发现",
+    "icon": "🔍",
+    "label": "栖影资源",
+    "order": 12,
+    "page_css": "page.css",
+    "page_html": "page.html",
+    "page_js": "page.js"
   }
 }
