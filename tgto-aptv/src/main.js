@@ -1,5 +1,5 @@
 // Preordered channel directory. Playback refreshes stream tokens from the public subscription.
-const SUB_URL='https://caonima.898757.xyz/sub/tQBENyz6nyAt/playlist.m3u?profile=aptv';
+const SUB_URL='https://caonima.898757.xyz/sub/BDe6Mmqkwotc/playlist.m3u?profile=aptv';
 const FRESH_TTL_MS=30*60*1000, REFRESH_TIMEOUT_MS=8000, REFRESH_COOLDOWN_MS=60*1000;
 let freshCache=null, freshAt=0, freshPromise=null, failUntil=0;
 async function fetchFresh() {
