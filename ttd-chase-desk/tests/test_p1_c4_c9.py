@@ -204,11 +204,20 @@ class HavenCase(unittest.TestCase):
         self.ledger_path = self.data_dir / 'hdhaven_ledger.json'
 
     def write_state(self, **kw):
-        state = {'quota_date': plugin._today_cst(), 'quota_used': 0,
-                 'last_check': {}, 'cache': {}}
-        state.update(kw)
+        acct = {'quota_date': plugin._today_cst(), 'quota_used': 0,
+                'last_check': {}, 'cache': {}, 'detail_cache': {}}
+        acct.update(kw)
+        state = {'accounts': {plugin._haven_account_scope('tok'): acct}}
         (self.data_dir / 'hdhaven_state.json').write_text(
             json.dumps(state))
+
+    def ledger_entry(self, slug):
+        doc = json.loads(self.ledger_path.read_text())
+        for key, ent in doc.items():
+            if ent.get('slug') == slug or key == slug \
+                    or key.endswith(':' + slug):
+                return ent
+        raise KeyError(slug)
 
     def run_haven(self, harness, subs, have=None, ledger=None,
                   params_extra=None):
@@ -234,9 +243,9 @@ class TestC4CrossSeasonHaven(HavenCase):
         harness = HavenHarness({101: [haven_row('s2e1', 2, 1)]})
         text = self.run_haven(harness, {1: sub()},
                               have={(1, '115', 1): 24})
-        self.assertEqual([('s2e1', {'max_points': 10})],
+        self.assertEqual([('s2e1', {'max_points': 5})],
                          harness.unlock_calls, text)
-        ent = json.loads(self.ledger_path.read_text())['s2e1']
+        ent = self.ledger_entry('s2e1')
         self.assertEqual(2, ent['season'])
         self.assertTrue(ent['transferred'])
 
@@ -272,7 +281,9 @@ class TestC4ListDisplay(HavenCase):
         self.assertEqual(2, target['have_season'], out)
 
 
-PENDING = {'slugx': {'subscription_id': 1, 'target': '115', 'season': 2,
+PENDING = {'slugx': {'slug': 'slugx',
+                     'account_scope': plugin._haven_account_scope('tok'),
+                     'subscription_id': 1, 'target': '115', 'season': 2,
                      'episode': 5, 'points': 5,
                      'share_url': 'https://115.com/s/slugx',
                      'access_code': '1234', 'transferred': False,
@@ -291,15 +302,16 @@ class TestC5PendingRetry(HavenCase):
         self.assertEqual(1, len(harness.transfer_calls), text)
         self.assertEqual([], harness.search_calls, text)
         self.assertEqual([], harness.unlock_calls, text)
-        ent = json.loads(self.ledger_path.read_text())['slugx']
+        ent = self.ledger_entry('slugx')
         self.assertTrue(ent['transferred'])
 
-    def test_retry_without_haven_token_or_credential(self):
+    def test_retry_without_credential_but_known_account(self):
+        # 待转存只走本体：无应用凭证也能重试，但须有 Token 确认
+        # 账本归属当前账号（归属不明暂停，见 R6 回归）
         self.seed_pending()
         plugin.HDHAVEN_APP_KEY = '__placeholder__'
         harness = HavenHarness({101: []})
-        text = self.run_haven(harness, {1: sub()},
-                              params_extra={'hdhaven_token': ''})
+        text = self.run_haven(harness, {1: sub()})
         self.assertEqual(1, len(harness.transfer_calls), text)
         self.assertEqual([], harness.unlock_calls, text)
 
@@ -312,7 +324,7 @@ class TestC5PendingRetry(HavenCase):
                 harness = HavenHarness({101: []})
                 text = self.run_haven(harness, subs)
                 self.assertEqual([], harness.transfer_calls, text)
-                ent = json.loads(self.ledger_path.read_text())['slugx']
+                ent = self.ledger_entry('slugx')
                 self.assertFalse(ent['transferred'])
 
     def test_backoff_then_retry_after_due(self):
@@ -320,7 +332,7 @@ class TestC5PendingRetry(HavenCase):
         harness = HavenHarness({101: []}, transfer_fail=True)
         text = self.run_haven(harness, {1: sub()})
         self.assertEqual(1, len(harness.transfer_calls), text)
-        ent = json.loads(self.ledger_path.read_text())['slugx']
+        ent = self.ledger_entry('slugx')
         self.assertGreater(ent.get('next_retry_at') or 0, time.time())
         # 退避期内不重试（心跳 5 分钟后才到期）；候选再出现也不绕退避
         self.write_state()
@@ -460,7 +472,7 @@ class TestC8ManualVsDue(HavenCase):
         text = self.run_haven(harness, {1: sub()},
                               params_extra={'manual_force': True})
         self.assertEqual(1, len(harness.search_calls), text)
-        self.assertEqual([('new', {'max_points': 10})],
+        self.assertEqual([('new', {'max_points': 5})],
                          harness.unlock_calls, text)
 
     def test_manual_force_still_respects_pause_and_cap(self):
@@ -527,7 +539,7 @@ class TestC9LatestOverCap(HavenCase):
                                       haven_row('e19', 1, 19, price=0)]})
         text = self.run_haven(harness, {1: sub()},
                               have={(1, '115', 1): 18})
-        self.assertEqual([('e19', {'max_points': 10})],
+        self.assertEqual([('e19', {'max_points': 0})],
                          harness.unlock_calls, text)
         self.assertEqual(1, len(harness.transfer_calls), text)
         self.assertIn('改选', text)
@@ -539,7 +551,7 @@ class TestC9LatestOverCap(HavenCase):
                                       haven_row('e19', 1, 19, price=5)]})
         text = self.run_haven(harness, {1: sub()},
                               have={(1, '115', 1): 18})
-        self.assertEqual([('e19', {'max_points': 10})],
+        self.assertEqual([('e19', {'max_points': 5})],
                          harness.unlock_calls, text)
 
     def test_haven_balance_picks_cheaper_earlier(self):
@@ -548,7 +560,7 @@ class TestC9LatestOverCap(HavenCase):
                    haven_row('e19', 1, 19, price=5)]}, balance=7)
         text = self.run_haven(harness, {1: sub()},
                               have={(1, '115', 1): 18})
-        self.assertEqual([('e19', {'max_points': 10})],
+        self.assertEqual([('e19', {'max_points': 5})],
                          harness.unlock_calls, text)
 
     def test_quality_preference_before_price_same_episode(self):
@@ -558,7 +570,7 @@ class TestC9LatestOverCap(HavenCase):
             haven_row('hd', 1, 20, price=0, resolution=['1080p']),
             haven_row('uhd', 1, 20, price=5, resolution=['2160p'])]})
         text = self.run_haven(harness, {1: s})
-        self.assertEqual([('uhd', {'max_points': 10})],
+        self.assertEqual([('uhd', {'max_points': 5})],
                          harness.unlock_calls, text)
 
 

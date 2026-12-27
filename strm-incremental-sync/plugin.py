@@ -12,7 +12,7 @@ PLUGIN_MANIFEST = {
     "schema_version": 1,
     "id": "strm-incremental-sync",
     "name": "STRM 增量同步触发",
-    "version": "1.2.5",
+    "version": "1.2.6",
     "description": "触发已保存的手动增量组同步 STRM。",
     "author": "β",
     "timeout": 600,
@@ -60,8 +60,9 @@ PLUGIN_MANIFEST = {
 POLL_INTERVAL = 3
 DEFAULT_WAIT_SECONDS = 300
 MAX_WAIT_SECONDS = 420      # 等待上限（整轮共用）：插件超时600秒，留触发与返回余量
-RUN_BUDGET_SECONDS = 540    # 整轮软预算：超限后未触发组列为待续，不再新发请求
+RUN_BUDGET_SECONDS = 540    # 整轮软预算：首轮+合并补跑共享，超限后未触发组列为待续
 REQUEST_TIMEOUT = (5, 30)   # 单次请求超时（连接, 读取）
+BUDGET_RESERVE_SECONDS = REQUEST_TIMEOUT[1]  # 剩余预算不足一次请求上限就不再新发
 _monotonic = time.monotonic
 _sleep = time.sleep
 
@@ -82,17 +83,66 @@ def _call(method, path, base_url, token, payload=None):
     return resp.status_code, data, resp.text
 
 
+_FAIL_WORDS = {"error", "fail", "failed", "failure", "denied", "rejected"}
+_SUCCESS_CODES = {0, 200, 201, 202, "0", "200", "201", "202",
+                  "ok", "success", "succeeded", "true"}
+
+
+def _explicit_failure(data):
+    """R10：回执里的明确失败（success/ok/state=false、error 非空、
+    code/status>=400 或失败词）返回失败说明，否则 None。
+    明确失败优先于同时出现的 message/task_id/success=true。"""
+    if not isinstance(data, dict):
+        return None
+    failed = any(data.get(k) is False for k in ("success", "ok", "state"))
+    err = data.get("error")
+    if err:
+        failed = True
+    for k in ("code", "status"):
+        v = data.get(k)
+        if isinstance(v, bool) or v is None:
+            continue
+        if isinstance(v, (int, float)) and v >= 400:
+            failed = True
+        elif isinstance(v, str) and (v.strip().lower() in _FAIL_WORDS
+                                     or (v.strip().isdigit()
+                                         and int(v) >= 400)):
+            failed = True
+    if not failed:
+        return None
+    msg = data.get("message") or data.get("msg") or err
+    if isinstance(msg, dict):
+        msg = msg.get("message") or json.dumps(msg, ensure_ascii=False)
+    return str(msg or json.dumps(data, ensure_ascii=False))[:200]
+
+
+def _confirmed_success(data):
+    """明确成功确认：success/ok/state=true、task_id、成功 code/status。
+    仅 message 非空不算确认（结果不明，不盲目重发）。"""
+    if not isinstance(data, dict):
+        return False
+    if any(data.get(k) is True for k in ("success", "ok", "state")):
+        return True
+    if data.get("task_id"):
+        return True
+    for k in ("code", "status"):
+        v = data.get(k)
+        if isinstance(v, str):
+            v = v.strip().lower()
+        if v in _SUCCESS_CODES:
+            return True
+    return False
+
+
 def _request(method, path, base_url, token, payload=None):
     status, data, text = _call(method, path, base_url, token, payload)
     if not (200 <= status < 300):
         raise RuntimeError("TTD 接口调用失败：HTTP %s %s" % (status, text[:300]))
     if data is None:
         raise RuntimeError("TTD 返回非 JSON：%s" % text[:300])
-    if isinstance(data, dict) and data.get("success") is False:
-        raise RuntimeError(
-            "TTD 接口返回失败：%s"
-            % (data.get("message") or data.get("error") or json.dumps(data, ensure_ascii=False))
-        )
+    failure = _explicit_failure(data)
+    if failure:
+        raise RuntimeError("TTD 接口返回失败：%s" % failure)
     return data
 
 
@@ -102,7 +152,7 @@ def _running_tasks(base_url, token, provider):
     status, data, _ = _call("GET", "/api/manual-strm-groups?provider=" + provider, base_url, token)
     if not (200 <= status < 300) or not isinstance(data, dict):
         return None
-    if data.get("success") is False or data.get("state") is False or data.get("error"):
+    if _explicit_failure(data):
         return None
     tasks = data.get("tasks") or {}
     if isinstance(tasks, dict):
@@ -112,23 +162,30 @@ def _running_tasks(base_url, token, provider):
     return [t for t in tasks if isinstance(t, dict) and str(t.get("status") or "").lower() == "running"]
 
 
-def _trigger(base_url, token, provider, group_id, deadline):
+def _trigger(base_url, token, provider, group_id, deadline,
+             budget_deadline=None):
     """触发一个组的同步；遇到 409（同网盘已有任务）就等任务结束再重试。
-    deadline 为单调时钟的整轮等待截止。返回 (状态, 说明, task_id)，
-    状态 ok=已确认接受 / fail=明确失败 / unknown=无有效确认。"""
+    deadline 为等待截止，budget_deadline 为首轮+补跑共享的总预算截止
+    （均为单调时钟）。返回 (状态, 说明, task_id)，状态 ok=已确认接受 /
+    fail=明确失败 / unknown=无有效确认（不盲目重发）/
+    pending=预算不足未发出（或 409 未被接受），下一轮优先续跑。"""
     waited = 0.0
     while True:
+        if budget_deadline is not None and \
+                budget_deadline - _monotonic() < BUDGET_RESERVE_SECONDS:
+            return "pending", "整轮预算不足，未触发，下一轮优先续跑", ""
         status, data, text = _call("POST", "/api/manual-strm-groups/run", base_url, token,
                                    {"provider": provider, "id": group_id})
         if 200 <= status < 300:
-            # S1：HTTP 成功不等于任务提交成功，必须有业务确认
+            # S1/R10：HTTP 成功不等于任务提交成功；明确失败优先，
+            # 仅 message 非空不算确认，结果不明不盲目重发本组。
             if not isinstance(data, dict):
-                return "unknown", "本体返回非 JSON，结果未知，未计成功：%s" % text[:200], ""
-            if data.get("success") is False or data.get("state") is False or data.get("error"):
-                return "fail", "本体拒绝触发：%s" % (
-                    data.get("message") or data.get("error") or json.dumps(data, ensure_ascii=False))[:200], ""
-            if not (data.get("success") is True or data.get("task_id") or data.get("message")):
-                return "unknown", "本体回执无确认字段，结果未知，未计成功：%s" % text[:200], ""
+                return "unknown", "本体返回非 JSON，结果未知，未计成功、未重发：%s" % text[:200], ""
+            failure = _explicit_failure(data)
+            if failure:
+                return "fail", "本体拒绝触发：%s" % failure, ""
+            if not _confirmed_success(data):
+                return "unknown", "本体回执无明确确认，结果未知，未计成功、未重发：%s" % text[:200], ""
             msg = data.get("message") or "已触发"
             if waited:
                 msg = "等待 %d 秒后触发：%s" % (waited, msg)
@@ -136,12 +193,20 @@ def _trigger(base_url, token, provider, group_id, deadline):
         if status != 409:
             msg = ""
             if isinstance(data, dict):
-                msg = data.get("message") or data.get("error") or ""
+                msg = _explicit_failure(data) or data.get("message") or ""
             return "fail", "HTTP %s %s" % (status, (msg or text)[:200]), ""
-        # 409：该配置或同网盘已有任务在跑，轮询等它结束再重试
+        # 409：该配置或同网盘已有任务在跑，轮询等它结束再重试；
+        # 等待同时受等待上限与共享总预算约束（留一次请求余量）。
+        wait_deadline = deadline
+        if budget_deadline is not None:
+            wait_deadline = min(wait_deadline,
+                                budget_deadline - BUDGET_RESERVE_SECONDS)
         while True:
-            remaining = deadline - _monotonic()
+            remaining = wait_deadline - _monotonic()
             if remaining <= 0:
+                if budget_deadline is not None and \
+                        budget_deadline - _monotonic() < BUDGET_RESERVE_SECONDS:
+                    return "pending", "整轮预算不足，未触发，下一轮优先续跑", ""
                 return "fail", "等待同网盘已有任务结束超时（已等 %d 秒），未触发" % waited, ""
             step = min(POLL_INTERVAL, remaining)
             _sleep(step)
@@ -155,12 +220,82 @@ def _trigger(base_url, token, provider, group_id, deadline):
             if not running:
                 break
 
-
 # S3 同网盘+同过滤条件的高频重复触发合并：运行中收到新请求只记一次补跑，
 # 结束后补跑一轮；不同网盘互不影响。跨进程重复靠本体 409 等待串行化，
 # 增量同步本身幂等，最多顺序多跑一轮。
+# R11：首轮与合并补跑共享外层统一截止时间（总预算 RUN_BUDGET_SECONDS，
+# 等待上限同样整轮共用），不再各轮重置；预算不足未触发的组持久化，
+# 下一轮排在最前优先续跑，避免末尾组反复被跳过。
 _run_registry = {}
 _run_registry_lock = threading.Lock()
+_pending_memory = {}          # 无 data_dir 时的进程内兜底
+_pending_lock = threading.Lock()
+
+
+def _wait_seconds(params):
+    try:
+        raw = (params or {}).get("wait_seconds")
+        wait = DEFAULT_WAIT_SECONDS if raw in (None, "") else int(float(raw))
+    except (TypeError, ValueError):
+        wait = DEFAULT_WAIT_SECONDS
+    # 等待为整轮共用预算，钳制在插件超时内并留触发/返回余量
+    return max(0, min(wait, MAX_WAIT_SECONDS))
+
+
+def _pending_path(context):
+    data_dir = (context or {}).get("data_dir")
+    return Path(data_dir) / "pending_groups.json" if data_dir else None
+
+
+def _load_pending(context, key):
+    """读上轮预算不足未触发的组 ID（按网盘+过滤条件隔离）。"""
+    path = _pending_path(context)
+    if path is None:
+        with _pending_lock:
+            return list(_pending_memory.get(key) or [])
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    entry = doc.get("%s\x00%s" % key) if isinstance(doc, dict) else None
+    ids = entry.get("group_ids") if isinstance(entry, dict) else None
+    return [str(i) for i in ids] if isinstance(ids, list) else []
+
+
+def _save_pending(context, key, group_ids):
+    """持久化未完成组（仅预算不足未发出/409 未被接受的组；
+    明确失败与结果未知的组不写入，不自动重发）。空列表清除记录。"""
+    path = _pending_path(context)
+    if path is None:
+        with _pending_lock:
+            if group_ids:
+                _pending_memory[key] = list(group_ids)
+            else:
+                _pending_memory.pop(key, None)
+        return
+    with _pending_lock:
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            doc = {}
+        if not isinstance(doc, dict):
+            doc = {}
+        doc_key = "%s\x00%s" % key
+        if group_ids:
+            doc[doc_key] = {"provider": key[0], "only": key[1],
+                            "group_ids": list(group_ids),
+                            "updated_at": int(time.time())}
+        else:
+            doc.pop(doc_key, None)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp.%s" % os.getpid())
+            tmp.write_text(json.dumps(doc, ensure_ascii=False),
+                           encoding="utf-8")
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+        except OSError:
+            pass  # 持久化失败不影响本轮结果，下轮仍按全部组触发
 
 
 def run(params, context):
@@ -175,16 +310,24 @@ def run(params, context):
                     "message": "同网盘已有增量同步正在运行，本次已合并，结束后补跑一次。"}
         entry = {"pending": False}
         _run_registry[key] = entry
+    # R11：外层统一截止，首轮与补跑共享总预算与等待预算
+    started = _monotonic()
+    budget_deadline = started + RUN_BUDGET_SECONDS
+    wait_deadline = started + _wait_seconds(params)
     try:
-        out = _run_once(params, context)
+        out = _run_once(params, context, budget_deadline, wait_deadline)
         reruns = 0
         while reruns < 2:
             with _run_registry_lock:
                 if not entry["pending"]:
                     break
                 entry["pending"] = False
+            if budget_deadline - _monotonic() < BUDGET_RESERVE_SECONDS:
+                out["message"] = (out.get("message") or "") + \
+                    "合并补跑因整轮预算已用完未执行，未完成组已记录，下一轮优先续跑。"
+                break
             reruns += 1
-            out = _run_once(params, context)
+            out = _run_once(params, context, budget_deadline, wait_deadline)
             out["message"] = "合并补跑第%d轮完成。" % reruns + (out.get("message") or "")
         return out
     finally:
@@ -192,22 +335,19 @@ def run(params, context):
             _run_registry.pop(key, None)
 
 
-def _run_once(params, context):
+def _run_once(params, context, budget_deadline=None, wait_deadline=None):
     token = (params.get("token") or "").strip()
     if not token:
         raise ValueError("OpenAPI 令牌必填：请在插件设置里填写并保存。")
 
     provider = (params.get("provider") or "115").strip()
     only = (params.get("only") or "").strip()
-    try:
-        raw_wait = params.get("wait_seconds")
-        wait_seconds = DEFAULT_WAIT_SECONDS if raw_wait in (None, "") else int(float(raw_wait))
-    except (TypeError, ValueError):
-        wait_seconds = DEFAULT_WAIT_SECONDS
-    # S3：等待为整轮共用预算，钳制在插件超时内并留触发/返回余量
-    wait_seconds = max(0, min(wait_seconds, MAX_WAIT_SECONDS))
-    base_url = (os.environ.get("TGTO_OPENAPI_BASE_URL") or "").strip() or "http://127.0.0.1:12366"
     started = _monotonic()
+    if budget_deadline is None:
+        budget_deadline = started + RUN_BUDGET_SECONDS
+    if wait_deadline is None:
+        wait_deadline = started + _wait_seconds(params)
+    base_url = (os.environ.get("TGTO_OPENAPI_BASE_URL") or "").strip() or "http://127.0.0.1:12366"
 
     # 1) 自动发现该网盘已保存的手动增量组
     data = _request("GET", "/api/manual-strm-groups?provider=" + provider, base_url, token)
@@ -234,12 +374,21 @@ def _run_once(params, context):
             return {"success": False, "message": "没有名字/ID/路径里含「%s」的组。当前已有的组：%s" % (only, names)}
         groups = matched
 
+    # R11：上轮未完成组排最前优先续跑，其余保持原顺序
+    key = (provider, only)
+    pending_before = _load_pending(context, key)
+    if pending_before:
+        rank = {gid: i for i, gid in enumerate(pending_before)}
+        groups = sorted(groups,
+                        key=lambda g: rank.get(str(g.get("id")),
+                                               len(rank)))
+
     # 3) 逐个触发（同网盘同一时间只能跑一个任务，遇到 409 等它结束再继续）。
     # S2：逐组隔离异常，单组失败/超时不中断后续组，汇总覆盖全部组。
-    deadline = started + wait_seconds
     results = []
     ok_count = 0
     unknown_count = 0
+    pending_ids = []
     for g in groups:
         gid = g.get("id")
         name = g.get("folder_name") or str(g.get("folder_id") or "")
@@ -247,12 +396,16 @@ def _run_once(params, context):
             results.append({"目录": name, "组ID": gid, "状态": "失败",
                             "结果": "组缺少 ID，未触发", "task_id": ""})
             continue
-        if _monotonic() - started > RUN_BUDGET_SECONDS:
+        if budget_deadline - _monotonic() < BUDGET_RESERVE_SECONDS:
+            pending_ids.append(str(gid))
             results.append({"目录": name, "组ID": gid, "状态": "待续",
-                            "结果": "整轮预算已用完，未触发，下一轮继续", "task_id": ""})
+                            "结果": "整轮预算不足，未触发，下一轮优先续跑",
+                            "task_id": ""})
             continue
         try:
-            state, msg, task_id = _trigger(base_url, token, provider, gid, deadline)
+            state, msg, task_id = _trigger(
+                base_url, token, provider, gid, wait_deadline,
+                budget_deadline=budget_deadline)
         except Exception as e:
             # 提交请求异常：可能已到达本体，按结果未知处理，不盲目重发本组
             state, task_id = "unknown", ""
@@ -267,25 +420,31 @@ def _run_once(params, context):
             ok_count += 1
         elif state == "unknown":
             unknown_count += 1
+        elif state == "pending":
+            pending_ids.append(str(gid))
         results.append({
             "目录": name,
             "组ID": gid,
-            "状态": {"ok": "已触发", "fail": "失败", "unknown": "未知"}[state],
+            "状态": {"ok": "已触发", "fail": "失败", "unknown": "未知",
+                     "pending": "待续"}[state],
             "结果": msg,
             "task_id": task_id,
         })
 
+    _save_pending(context, key, pending_ids)
     success = ok_count == len(groups)
     out = {
         "success": success,
         "已触发组数": ok_count,
         "未知组数": unknown_count,
+        "待续组数": len(pending_ids),
         "总组数": len(groups),
         "结果": results,
     }
     if not success:
-        out["message"] = "有 %s 个组未确认触发（成功 %s/%s，未知 %s），详见「结果」。" % (
-            len(groups) - ok_count, ok_count, len(groups), unknown_count)
+        out["message"] = "有 %s 个组未确认触发（成功 %s/%s，未知 %s，待续 %s），详见「结果」。" % (
+            len(groups) - ok_count, ok_count, len(groups), unknown_count,
+            len(pending_ids))
     return out
 
 

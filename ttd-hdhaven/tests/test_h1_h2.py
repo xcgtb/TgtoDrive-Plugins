@@ -254,6 +254,25 @@ class TestH2Quote(Base):
         self.assertEqual(item["unlock_points"], 0)
         self.assertIn("已解锁", item["remark"])
 
+    def test_unknown_quote_omits_unlock_points(self):
+        # 未知价不序列化成可误读的 0：字段直接不写，标志+备注标未知
+        r = row()
+        del r["unlock_points"]
+        item = plugin._quote_item(r, dict(PARAMS))
+        self.assertNotIn("unlock_points", item)
+        self.assertEqual(item["price_state"], "unknown")
+        self.assertFalse(item["points_known"])
+
+    def test_trimmed_flags_zero_still_unknown(self):
+        # 本体裁剪 points_known/price_state、只剩 unlock_points=0
+        # 与备注「价格未知」时，仍按未知处理不标免费
+        state, points = plugin._price_state(
+            {"unlock_points": 0, "remark": "价格未知，确认前需复查 · 115"})
+        self.assertEqual((state, points), ("unknown", None))
+        state, points = plugin._price_state(
+            {"unlock_points": 0, "points_known": False})
+        self.assertEqual((state, points), ("unknown", None))
+
     def test_search_lists_unknown_without_unlock(self):
         r = row()
         del r["unlock_points"]
@@ -263,7 +282,8 @@ class TestH2Quote(Base):
             dict(PARAMS), self.ctx)
         self.assertEqual(len(out["items"]), 1)
         self.assertFalse(out["items"][0]["points_known"])
-        self.assertEqual(self.unlock_calls, [])
+        self.assertNotIn("unlock_points", out["items"][0])
+        self.assertEqual(self.unlock_calls, [])  # 检索不自动扣分
 
 
 class TestH2Resolve(Base):

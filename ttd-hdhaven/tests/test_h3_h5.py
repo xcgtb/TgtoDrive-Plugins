@@ -387,11 +387,18 @@ class TestVersion(unittest.TestCase):
     def test_version_aligned(self):
         manifest = json.loads((ROOT / "plugin.json").read_text(
             encoding="utf-8"))
-        self.assertEqual(manifest["version"], "0.7.10")
+        self.assertEqual(manifest["version"], "0.7.11")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("v0.7.10", readme)
+        self.assertIn("v0.7.11", readme)
         self.assertIn("__HDHAVEN_CLIENT_ID__",
                       (ROOT / "plugin.py").read_text(encoding="utf-8"))
+
+    def test_checkin_mode_default_normal(self):
+        manifest = json.loads((ROOT / "plugin.json").read_text(
+            encoding="utf-8"))
+        mode = [i for i in manifest["inputs"]
+                if i["name"] == "checkin_mode"][0]
+        self.assertEqual(mode["default"], "normal")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.12"
-LOGIC_VERSION = "0.3.12-complete-skip"  # 判定逻辑版本：变化时旧判定缓存失效重判
+__version__ = "0.3.13"
+LOGIC_VERSION = "0.3.13-r1r2r4r8"  # 判定逻辑版本：变化时旧判定缓存失效重判
 import copy, fcntl, hashlib, json, os, re, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -198,12 +198,123 @@ def video_eps(videos):
         out.append((season, num))
     return out
 
-def _work_prefix(name):
-    """集号标记前的作品名归一化（判混合目录用），认不出返回空串。"""
+# R4 预告/花絮/特别篇明确规则：这些不算主视频、不计集齐；
+# 归属只认同目录主视频作品名（或通用名/随片目位置），作品名冲突留复核。
+EXTRA_DIR_RE = re.compile(
+    r"^(trailers?|teasers?|featurettes?|extras?|behind[ ._-]*the[ ._-]*scenes|"
+    r"deleted[ ._-]*scenes|预告|预告片|花絮|特辑|幕后|幕后花絮|删减片段)$", re.I)
+EXTRA_NAME_RE = re.compile(
+    r"(?i)(?<![a-z])(trailer|teaser|featurette)(?![a-z])|预告片?|花絮|特辑|幕后花絮|删减片段")
+SPECIAL_NAME_RE = re.compile(
+    r"(?i)(?<![a-z])(ova|oad)(?![a-z])|剧场版|特别篇|番外篇?|特典映像?")
+_GENERIC_TOKENS = {
+    "movie", "video", "film", "main", "index", "episode", "ep", "part", "cd",
+    "disc", "disk", "season", "complete", "trailer", "teaser", "featurette",
+    "ova", "oad", "web", "dl", "webdl", "bluray", "bdrip", "hdrip", "dvdrip",
+    "hdtv", "remux", "proper", "repack", "x264", "x265", "h264", "h265",
+    "hevc", "avc", "aac", "dts", "truehd", "atmos", "预告", "预告片", "花絮",
+    "特辑", "幕后", "剧场版", "特别篇", "番外", "番外篇", "特典",
+}
+
+def _prefix_of(name):
+    """作品名归一化：集号/预告等标记前部分，去年份/画质/来源/通用词。
+    认不出（纯集号、Movie.mkv、S01E01.mkv）返回空串=通用名，靠位置归属。"""
     base = re.sub(r"\.[^.]+$", "", name or "")
+    base = TMDB_ID_RE.sub(" ", base)
     cut = re.split(r"[Ss]\d{1,2}[Ee]\d{1,3}|第\s*\d+\s*集|\b[Ee][Pp]?\d{1,3}\b", base)[0]
-    cut = re.sub(r"(?i)\b(cd|part|disc|disk)\s*\d+\b", "", cut)
-    return re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", cut.lower())
+    cut = re.sub(r"(?i)第\s*\d+\s*季|season\s*\d+", " ", cut)
+    cut = EXTRA_NAME_RE.split(cut)[0]
+    cut = SPECIAL_NAME_RE.split(cut)[0]
+    raw = [t for t in re.split(r"[^0-9a-z\u4e00-\u9fff]+", cut.lower())
+           if t and t not in _GENERIC_TOKENS
+           and not re.fullmatch(r"(2160|1080|720|480|360)p|4k|8k|s\d{1,2}", t)
+           and not re.fullmatch(r"(cd|part|disc|disk)\d+", t)]
+    # 年份只在还有其他作品名时才去掉（《2046》这类纯年份片名保留）
+    has_title = any(not re.fullmatch(r"(19|20)\d{2}", t) for t in raw)
+    tokens = []
+    for tok in raw:
+        if has_title and re.fullmatch(r"(19|20)\d{2}", tok):
+            continue
+        tok = re.sub(r"(2160|1080|720|480)p$", "", tok)
+        stripped = re.sub(r"(19|20)\d{2}$", "", tok)
+        if stripped:
+            tok = stripped
+        if tok and tok not in _GENERIC_TOKENS:
+            tokens.append(tok)
+    return "".join(tokens)
+
+def _work_prefix(name):
+    return _prefix_of(name)
+
+def _video_kind(v):
+    """主视频/特别篇/预告花絮分类（R4 明确规则，见 EXTRA/SPECIAL 正则）。"""
+    path = v.get("path") or v.get("name") or ""
+    dirs = [p for p in path.split("/") if p][:-1]
+    name = v.get("name") or ""
+    if any(EXTRA_DIR_RE.match(d.strip()) for d in dirs) or EXTRA_NAME_RE.search(name):
+        return "extra"
+    ep = ep_of(name)
+    if (ep and ep[0] == 0) or any(re.match(r"(?i)specials?$", d.strip()) for d in dirs) \
+            or SPECIAL_NAME_RE.search(name):
+        return "special"
+    return "main"
+
+def _attribution(videos, top_name):
+    """R4 每个主视频验归属。返回 (冲突说明或空串, 主视频, 特别篇, 预告花絮, 视频内tmdb编号集)。
+    规则：①视频路径/文件名 tmdb 编号与片目编号冲突、或多个编号混放→留复核；
+    ②主视频作品名（去年份画质）不一致→疑似混片留复核（中英文名无法字面核对，
+    以同目录主视频彼此一致为准，通用名靠位置归属）；③已有带集号主视频时，
+    无集号主视频无法归属→留复核（预告/花絮/特别篇按标记豁免，见 _video_kind）；
+    ④文件名季号与所在季目录冲突→留复核；⑤预告/花絮/特别篇作品名与主视频
+    不一致→留复核，主视频为通用名时随片目位置归属；⑥只有预告/花絮/特别篇
+    无主视频→不放行。整目录移动不能只看抽出的集号集合。"""
+    top_m = TMDB_ID_RE.search(top_name or "")
+    top_tag = top_m.group(1) if top_m else ""
+    video_tags = set()
+    for v in videos:
+        for seg in (v.get("path") or v.get("name") or "").split("/"):
+            video_tags.update(TMDB_ID_RE.findall(seg))
+    if top_tag and video_tags - {top_tag}:
+        return ("目录内视频含其他tmdb编号（%s），与片目编号%s冲突，疑似混片留监控待复核"
+                % ("、".join(sorted(video_tags - {top_tag})[:5]), top_tag),
+                [], [], [], video_tags)
+    if len(video_tags) > 1:
+        return ("目录内视频含多个tmdb编号（%s），疑似混合目录，留监控待复核"
+                % "、".join(sorted(video_tags)[:5]), [], [], [], video_tags)
+    main = [v for v in videos if _video_kind(v) == "main"]
+    specials = [v for v in videos if _video_kind(v) == "special"]
+    extras = [v for v in videos if _video_kind(v) == "extra"]
+    if not main:
+        what = "特别篇" if specials and not extras else "预告/花絮/特别篇"
+        return ("只有%s、没有主视频，不放行留监控待复核" % what,
+                main, specials, extras, video_tags)
+    for v in main + specials:
+        ep = ep_of(v.get("name") or "")
+        dir_season = season_of_path(v.get("path") or "")
+        if ep and ep[0] is not None and dir_season is not None and ep[0] != dir_season:
+            return ("视频「%s」文件名季号S%02d与所在季目录S%02d冲突，无法归属留监控待复核"
+                    % (v.get("name"), ep[0], dir_season),
+                    main, specials, extras, video_tags)
+    ep_main = [v for v in main if ep_of(v.get("name") or "")]
+    noep_main = [v for v in main if not ep_of(v.get("name") or "")]
+    if ep_main and noep_main:
+        return ("目录内有无集号主视频（%s），无法归属到本剧集号，疑似混入其他作品，留监控待复核"
+                % "、".join(v.get("name") or "?" for v in noep_main[:3]),
+                main, specials, extras, video_tags)
+    main_prefixes = {_prefix_of(v.get("name") or "") for v in main}
+    main_prefixes.discard("")
+    if len(main_prefixes) > 1:
+        return ("目录内主视频作品名不一致（%s），疑似混合目录，留监控待复核"
+                % "、".join(sorted(main_prefixes)[:5]),
+                main, specials, extras, video_tags)
+    folder_prefix = _prefix_of(TMDB_ID_RE.sub("", top_name or ""))
+    for v in specials + extras:
+        p = _prefix_of(v.get("name") or "")
+        if p and main_prefixes and p not in main_prefixes and p != folder_prefix:
+            return ("%s「%s」作品名与主视频不一致，无法归属留监控待复核"
+                    % ("特别篇" if v in specials else "预告/花絮", v.get("name")),
+                    main, specials, extras, video_tags)
+    return "", main, specials, extras, video_tags
 
 def _empty_ledger():
     return {"records":[],"released":{},"last_check":0,"last_trigger":0,
@@ -296,18 +407,15 @@ def judge(ctx, top_name, videos, is_root=False):
     剧集按季核对期望集号集合，季号不明/元数据不足/混合目录留监控待复核。"""
     if not videos:
         return False, "没有视频文件，等待", {}
-    sample = videos[0]["name"]
-    eps = video_eps(videos)
+    # R4：带 tmdb 编号的子目录同样逐个主视频验归属，不再跳过作品名检查；
+    # 预告/花絮/特别篇不计集号，归属冲突同样留复核。
+    conflict, main_videos, specials, _extras, video_tags = _attribution(videos, top_name)
+    if conflict:
+        return False, conflict, {}
+    sample = main_videos[0]["name"]
+    eps = video_eps(main_videos + specials)
     has_season_eps = any(s is not None and s > 0 for s, _ in eps)
-    # 混合目录护栏：多个视频集号前作品名不一致，疑似多部作品混放，不整体放行
-    # （文件夹带 tmdb 编号时以编号为准，单片目根目录除外仍查）
     m = TMDB_ID_RE.search(top_name or "")
-    if len(videos) > 1 and (not m or is_root):
-        prefixes = {_work_prefix(v["name"]) for v in videos}
-        prefixes.discard("")
-        if len(prefixes) > 1:
-            return False, "目录内视频作品名不一致（%s），疑似混合目录，留监控待复核" % (
-                "、".join(sorted(prefixes)[:5])), {}
     # 文件夹名带 tmdb 编号优先：按编号查详情判电影/剧集，不依赖文件名识别
     # （文件名带间隔号等特殊字符时本体识别会失败，如《熊出没·重返地球》）
     if m:
@@ -356,6 +464,9 @@ def judge(ctx, top_name, videos, is_root=False):
         return False, "未识别，留监控（改标准命名后自动再判）", {}
     tmdb_id, mtype = str(rec.get("tmdb_id") or ""), (rec.get("media_type") or "").upper()
     title = rec.get("standard_title") or top_name
+    if tmdb_id and video_tags and video_tags != {tmdb_id}:
+        return False, "视频内tmdb编号（%s）与识别结果%s冲突，疑似混片留监控待复核" % (
+            "、".join(sorted(video_tags)[:5]), tmdb_id), {"title": title}
     if mtype == "MOVIE":
         if eps:
             return False, "识别为电影但文件带集号标记，类型冲突留监控待复核", {"title":title}
@@ -1033,88 +1144,271 @@ def find_share_dir(name):
                 return dp
     return ""
 
-def share_index():
-    """分享侧目录名/{tmdb-}索引（只读，一轮建一次供多片目确认复用）。"""
-    names=set(); tags=set()
-    for root in share_roots():
-        for dp,dn,fn in os.walk(root):
-            base=os.path.basename(dp)
-            names.add(base)
-            m=TMDB_ID_RE.search(base)
-            if m: tags.add(m.group(1))
-    return {"names":names,"tags":tags}
+def _stripped_name(name):
+    return re.sub(r"\s+", " ", TMDB_ID_RE.sub("", name or "")).strip()
 
-def share_confirmed(name, index):
-    """分享产物已生成：分享侧存在同 {tmdb-}（优先）或同名片目目录。
-    洗版重复生成不判重：已有任一份分享即算确认。"""
-    m=TMDB_ID_RE.search(name or "")
-    if m:
-        return m.group(1) in index["tags"]
-    return (name or "") in index["names"]
+def _share_entry_new(tag, name):
+    return {"eps": set(), "eps_unknown_season": set(), "strm": 0,
+            "movie_strm": 0, "extra_strm": 0, "invalid": 0, "unreadable": 0,
+            "tag": tag or "", "name": name or ""}
 
 def share_library_state():
-    """分享库现有 strm 状态（只读）：{roots, by_tag, by_name}，
-    每项 {eps:{(季,集)}, strm:个数}。扫描出错抛异常（调用方保守跳过）。
-    分享库尚不存在时 roots 为空：无已有 strm 可重复，首个片目照常放行。"""
+    """分享库现有 strm 状态（只读）：{roots, by_tag, by_name, by_stripped}。
+    R1/R8：只数实际分享 STRM（内容含 play115share）；空目录、普通 strm、
+    文件名编号与片目目录编号冲突、文件名季号与季目录冲突的都不计入；
+    无编号 Season/Extras 目录向上定位片目目录，不以通用季目录为键；
+    分享根目录直属 strm 无片目归属不计。扫描/读取出错抛异常，
+    调用方区分「扫描失败」与「扫描成功确实缺集」；分享库尚不存在时
+    roots 为空（状态不明，首个片目照常放行、旧账本拦截保留）。"""
     roots = share_roots()
-    by_tag, by_name = {}, {}
-    def entry(store, key):
-        return store.setdefault(key, {"eps": set(), "strm": 0})
+    by_tag, by_name, by_stripped = {}, {}, {}
+    registry = {}
+    def entry_for(tag, item_name):
+        key = ("tag", tag) if tag else ("name", item_name)
+        entry = registry.get(key)
+        if entry is None:
+            entry = _share_entry_new(tag, item_name)
+            registry[key] = entry
+        if tag:
+            by_tag[tag] = entry
+        if item_name:
+            prev = by_name.get(item_name)
+            by_name[item_name] = entry if prev is None or prev is entry else None
+            stripped = _stripped_name(item_name)
+            if stripped:
+                prev = by_stripped.get(stripped)
+                # 同名去编号后对应多个不同片目：歧义，不作归属依据
+                by_stripped[stripped] = entry if prev is None or prev is entry else None
+        return entry
     for root in roots:
-        tag_of = {}  # 目录路径 -> 所属 tmdb 编号（自身或祖先目录名带 {tmdb-}）
         def _onerror(e):
             raise e
         for dp, dn, fn in os.walk(root, onerror=_onerror):
-            base = os.path.basename(dp)
-            m = TMDB_ID_RE.search(base)
-            tag = m.group(1) if m else tag_of.get(os.path.dirname(dp))
-            if tag:
-                tag_of[dp] = tag
             strms = [f for f in fn if f.lower().endswith(".strm")]
             if not strms:
                 continue
-            targets = []
-            if tag:
-                targets.append(entry(by_tag, tag))
-            # 同名兜底：片目目录名（带 tmdb 的目录本身或无编号目录）
-            if m or not tag:
-                targets.append(entry(by_name, base))
+            rel = os.path.relpath(dp, root)
+            parts = [] if rel == "." else rel.split(os.sep)
+            if not parts:
+                continue  # 分享根直属 strm：无片目归属，不计
+            # 向上定位片目：剥掉尾部季目录/预告花絮目录（R8）
+            idx = len(parts) - 1
+            while idx >= 0 and (SEASON_RE.match(parts[idx].strip())
+                                or EXTRA_DIR_RE.match(parts[idx].strip())):
+                idx -= 1
+            if idx < 0:
+                continue  # 只有 Season 1 这类通用目录在根下：无片目归属
+            item_name = parts[idx]
+            m = TMDB_ID_RE.search(item_name)
+            tag = m.group(1) if m else ""
+            entry = entry_for(tag, item_name)
             for f in strms:
+                kind = _video_kind({"name": f, "path": os.path.join(rel, f)})
+                # 实际分享 STRM 才算产物；单个主文件读不到只记该片目不可读，
+                # 不拖全库扫描失败（目录级读取失败仍抛异常区分，R8）；
+                # 预告/花絮读不到不影响主片覆盖判定。
+                try:
+                    txt = (Path(dp) / f).read_text(encoding="utf-8", errors="strict")
+                except Exception:
+                    if kind != "extra":
+                        entry["unreadable"] += 1
+                    continue
+                file_tags = set(TMDB_ID_RE.findall(f))
                 ep = ep_of(f)
-                season = None
-                if ep:
-                    season = ep[0] if ep[0] is not None else season_of_path(
-                        os.path.join(os.path.relpath(dp, root), f))
-                for t in targets:
-                    t["strm"] += 1
-                    if ep and season:
-                        t["eps"].add((season, ep[1]))
-    return {"roots": roots, "by_tag": by_tag, "by_name": by_name}
+                dir_season = season_of_path(os.path.join(rel, f))
+                season_conflict = (ep and ep[0] is not None and dir_season is not None
+                                   and ep[0] != dir_season)
+                if "play115share" not in txt or season_conflict \
+                        or (file_tags and file_tags != {tag}):
+                    if kind != "extra":
+                        entry["invalid"] += 1
+                    continue
+                entry["strm"] += 1
+                if kind == "extra":
+                    entry["extra_strm"] += 1
+                elif ep:
+                    season = ep[0] if ep[0] is not None else dir_season
+                    if season is None:
+                        entry["eps_unknown_season"].add(ep[1])
+                    else:
+                        entry["eps"].add((season, ep[1]))
+                else:
+                    entry["movie_strm"] += 1
+    return {"roots": roots, "by_tag": by_tag, "by_name": by_name,
+            "by_stripped": by_stripped}
 
-def complete_skip_reason(name, info, state, led, fid):
-    """已完结/库里已集齐判定（v0.3.12 用户定版）：候选季集已被分享库
-    现有 strm 全部覆盖（或电影已在分享库）时返回跳过原因，不再移动、
-    不再生成新分享，防重复分享被判违规。未集齐（分享库缺集/缺季）
-    返回空串照常放行补集。账本已确认/生成中的同片目同样拦截，
-    防同轮两份拷贝重复生成；旧账本无集数信息时只拦电影类，
-    剧集以分享库实际 strm 为准，不误拦新季。"""
+def _share_entry_for(name, info, state):
+    """按归属找分享条目：tmdb 编号优先，其次同名，其次去编号同名
+    （分享目录无编号、候选带编号时，如 片名/Season 1/）；编号冲突不用。"""
     info = info or {}
     m = TMDB_ID_RE.search(name or "")
     tmdb_id = str(info.get("tmdb_id") or (m.group(1) if m else ""))
-    cand_eps = {(int(s), int(e)) for s, e in (info.get("eps") or []) if s}
-    entry = None
     if tmdb_id:
         entry = state["by_tag"].get(tmdb_id)
+        if entry is not None:
+            return entry
+    entry = state["by_name"].get(name or "")
+    if entry is not None and (not tmdb_id or not entry.get("tag")
+                               or entry.get("tag") == tmdb_id):
+        return entry
+    entry = state.get("by_stripped", {}).get(_stripped_name(name))
+    if entry is not None and (not tmdb_id or not entry.get("tag")
+                               or entry.get("tag") == tmdb_id):
+        return entry
+    return None
+
+def local_strm_info(roots, name, index=None):
+    """本地普通 strm 目录现状（R1 目标集号来源之一，旧账本无季集信息时
+    以将被清理的本地集号为目标核对分享覆盖）。只读不删。"""
+    out = {"exists": False, "eps": set(), "eps_unknown_season": set(),
+           "movie_strm": 0, "extra_strm": 0, "strm": 0, "invalid": ""}
+    if not roots:
+        out["invalid"] = "无本地普通strm库映射，无法核对本地集号"
+        return out
+    hits = find_local_dirs(roots, name, index)
+    if not hits:
+        return out
+    out["exists"] = True
+    if len(hits) > 1:
+        out["invalid"] = "本地普通strm匹配到%d个目录不确定，跳过不删" % len(hits)
+        return out
+    d = hits[0]
+    for dp, dn, fn in os.walk(d):
+        for f in fn:
+            if not f.lower().endswith(".strm"):
+                continue
+            p = Path(dp) / f
+            if p.is_symlink():
+                out["invalid"] = "本地目录含链接strm，整目录跳过不删：%s" % p
+                return out
+            try:
+                txt = p.read_text(encoding="utf-8", errors="strict")
+            except Exception:
+                out["invalid"] = "本地strm不可读，整目录跳过不删：%s" % p
+                return out
+            if "play115share" in txt or "play115" not in txt:
+                out["invalid"] = "本地strm无法确认是普通play115，整目录跳过不删：%s" % p
+                return out
+            rel = os.path.relpath(p, d)
+            kind = _video_kind({"name": f, "path": rel})
+            out["strm"] += 1
+            ep = ep_of(f)
+            if kind == "extra":
+                out["extra_strm"] += 1
+            elif ep:
+                season = ep[0] if ep[0] is not None else season_of_path(rel)
+                if season is None:
+                    out["eps_unknown_season"].add(ep[1])
+                else:
+                    out["eps"].add((season, ep[1]))
+            else:
+                out["movie_strm"] += 1
+    if out["strm"] == 0:
+        out["invalid"] = "本地目录无已确认的普通115 STRM，整目录跳过不删：%s" % d
+    return out
+
+def _fmt_eps(eps):
+    return "、".join("S%02dE%02d" % (s, e) for s, e in sorted(eps)[:20])
+
+def share_confirm_detail(name, info, state, local=None):
+    """R1 分享确认：验媒体类型、归属、实际分享 STRM、本次目标集号覆盖。
+    目标集号=账本本次放行集号 ∪ 本地普通 strm 集号（旧账本无季集信息时
+    只剩本地集号，单独覆盖）；空目录/旧季/缺集/类型不符/归属不符一律
+    不确认，本地普通 strm 保留。返回 (是否确认, 说明)。"""
+    info = info or {}
+    entry = _share_entry_for(name, info, state)
     if entry is None:
-        entry = state["by_name"].get(name or "")
+        if not state.get("roots"):
+            return False, "分享库尚不存在/未定位到分享目录，产物未确认"
+        return False, "分享侧未找到同编号/同名片目（空目录或尚未生成），产物未确认"
+    if entry["strm"] == 0:
+        if entry.get("unreadable"):
+            return False, "分享侧STRM不可读（%d个），产物未确认" % entry["unreadable"]
+        return False, "分享侧目录无实际分享STRM（空目录或内容不是play115share），产物未确认"
+    if local and local.get("invalid"):
+        return False, local["invalid"]
+    target_eps = set()
+    for pair in info.get("eps") or []:
+        try:
+            s, e = int(pair[0]), int(pair[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if s >= 0 and e >= 1:
+            target_eps.add((s, e))
+    if local:
+        target_eps |= local.get("eps") or set()
+    unknown_eps = (local or {}).get("eps_unknown_season") or set()
+    for num in sorted(unknown_eps):
+        seasons = {s for s, e in entry["eps"] if e == num}
+        if len(seasons) != 1:
+            return False, ("本地集号E%02d无季号，分享侧无法唯一对应"
+                           "（对应季%s），产物未确认"
+                           % (num, "、".join("S%02d" % s for s in sorted(seasons)) or "无"))
+    media_type = info.get("type") or ""
+    if target_eps:
+        if media_type == "电影":
+            return False, "账本记为电影但目标含集号（%s），类型冲突产物未确认" % _fmt_eps(target_eps)
+        missing = target_eps - entry["eps"]
+        if missing:
+            return False, ("分享STRM未覆盖本次目标集号，缺%s"
+                           "（分享侧已有%s%s），旧季/缺集/不可读不算本次完成"
+                           % (_fmt_eps(missing),
+                              _fmt_eps(entry["eps"]) or "无集号STRM",
+                              "，另有%d个不可读" % entry["unreadable"]
+                              if entry.get("unreadable") else ""))
+        local_movie = (local or {}).get("movie_strm") or 0
+        if local_movie > entry["movie_strm"]:
+            return False, ("本地还有%d个无集号主STRM，分享侧只有%d个，"
+                           "未覆盖不清理" % (local_movie, entry["movie_strm"]))
+        return True, "分享STRM已覆盖本次目标集号（%s）" % _fmt_eps(target_eps)
+    if unknown_eps:
+        return True, "分享STRM已覆盖本地无季号集号（%s）" % (
+            "、".join("E%02d" % n for n in sorted(unknown_eps)))
+    if media_type == "剧集":
+        if not entry["eps"]:
+            return False, "账本记为剧集但分享侧无集号STRM，类型不符产物未确认"
+        local_count = (local or {}).get("strm") or 0
+        if entry["strm"] < local_count:
+            return False, ("分享STRM个数%d少于本地普通STRM个数%d，"
+                           "覆盖不足不清理" % (entry["strm"], local_count))
+        return True, "分享侧已有剧集STRM（%s）" % _fmt_eps(entry["eps"])
+    # 电影，或旧账本无类型/季集信息且本地也无集号：须有无集号分享STRM，
+    # 分享侧只有旧季集号STRM不算电影/本次产物。
+    if entry["movie_strm"] == 0:
+        return False, ("分享侧只有集号STRM（%s）、无电影STRM，"
+                       "与本次无集号目标类型不符，产物未确认"
+                       % (_fmt_eps(entry["eps"]) or "无"))
+    local_movie = (local or {}).get("movie_strm") or 0
+    if local_movie > entry["movie_strm"]:
+        return False, ("本地无集号主STRM%d个，分享侧只有%d个，覆盖不足不清理"
+                       % (local_movie, entry["movie_strm"]))
+    return True, "分享侧已有实际分享STRM（无集号%d个）" % entry["movie_strm"]
+
+def complete_skip_reason(name, info, state, led, fid):
+    """已完结/库里已集齐判定：候选季集已被分享库现有实际分享 strm
+    全部覆盖（或电影已在库）时返回跳过原因，不再移动、不再生成新分享，
+    防重复分享被判违规。未集齐返回空串照常放行补集。
+    R8：分享库扫描成功（roots 存在）时以当前库为准，旧 confirmed/cleaned
+    账本与当前库缺集冲突不再永久拦补集；只有生成中（moved/submitted，
+    24 小时内）仍拦防同轮重复。扫描状态不明（分享库不存在）时保留
+    旧账本拦截；扫描失败由调用方保守跳过，与确实缺集区分。"""
+    info = info or {}
+    cand_eps = {(int(s), int(e)) for s, e in (info.get("eps") or []) if s}
+    entry = _share_entry_for(name, info, state)
     if entry:
         if cand_eps and cand_eps <= entry["eps"]:
             seasons = sorted({s for s, _ in cand_eps})
             return "分享库已集齐（%s，共%d集 strm 已在库），不再生成新分享" % (
                 "、".join("S%02d" % s for s in seasons), len(cand_eps))
-        if not cand_eps and entry["strm"] > 0:
+        if not cand_eps and info.get("type") != "剧集" and entry["movie_strm"] > 0:
             return "分享库已有该片 strm，不再生成新分享"
-    # 账本兜底：分享库扫描未命中（如目录改名）时看已放行记录
+        if entry.get("unreadable"):
+            # 该片目分享状态读不全：与确实缺集区分，保守不生成防重复分享
+            return ("分享库该片有%d个STRM不可读，判定不确定，"
+                    "保守不生成新分享，修复后下一轮重试" % entry["unreadable"])
+    scan_ok = bool(state.get("roots"))
+    m = TMDB_ID_RE.search(name or "")
+    tmdb_id = str(info.get("tmdb_id") or (m.group(1) if m else ""))
     for other_fid, rec in (led.get("released") or {}).items():
         if other_fid == fid or not isinstance(rec, dict):
             continue
@@ -1123,14 +1417,17 @@ def complete_skip_reason(name, info, state, led, fid):
                        or (rm.group(1) if rm else ""))
         if tmdb_id and rec_tmdb != tmdb_id:
             continue
-        if not tmdb_id and rec.get("name") != name:
+        if not tmdb_id and rec.get("name") != name \
+                and _stripped_name(rec.get("name")) != _stripped_name(name):
             continue
         stage = rec.get("stage")
         if stage in ("moved", "submitted"):
-            # 生成中：24 小时内拦截防重复；超时未确认视为失败，允许候选补救放行
             if time.time() - int(rec.get("ts") or 0) > 86400:
                 continue
-        elif stage not in ("confirmed", "cleaned", None):
+        elif stage in ("confirmed", "cleaned", None):
+            if scan_ok:
+                continue  # R8：当前库扫描成功且确实缺集，旧记录不拦补集
+        else:
             continue
         rec_eps = {(int(s), int(e)) for s, e in
                    ((rec.get("info") or {}).get("eps") or []) if s}
@@ -1322,11 +1619,16 @@ def _run_check(params, context, ctx):
         if _local_index[0] is None:
             _local_index[0]=build_local_index(roots) if roots else {"tag":{},"name":{}}
         return _local_index[0]
-    _share_index=[None]
-    def get_share_index():
-        if _share_index[0] is None:
-            _share_index[0]=share_index()
-        return _share_index[0]
+    _share_state=[None]; _share_state_err=[None]
+    def get_share_state():
+        # 本轮只扫一次分享库，清理确认与已集齐判定共用；
+        # 扫描失败与确实缺集分开报（R8）。
+        if _share_state[0] is None and _share_state_err[0] is None:
+            try:
+                _share_state[0]=share_library_state()
+            except Exception as e:
+                _share_state_err[0]=e
+        return _share_state[0], _share_state_err[0]
     _parent_cache={}  # 本轮父目录列表缓存（放行/删除复查复用）
     def stop_round(detail, name="守门检查"):
         lines.append(detail)
@@ -1350,32 +1652,68 @@ def _run_check(params, context, ctx):
         return stop_round(str(e))
     except Exception as e:
         return stop_round("监控目录读取失败，本次未知，停本轮不移动不删除：%s" % e)
-    # G7 意图对账：上轮移动/删除后中断留下的意图，按云端实际状态补记或清除
+    # R2：中转有账本外项目（按云端ID核对归属，不凭同名认领）就告警退出，
+    # 零触发、零移动、零删除；首次启动/超900秒/已知未知混合都一样，
+    # 演练也停（不误报将放行）。已知项目不因未知项目被触发扫描。
+    target_ids=[str(it.get("fid") or it.get("cid") or "") for it in target_items]
+    target_id_set=set(target_ids)
+    known_target_ids={str(k) for k in led.get("released",{})}
+    known_target_ids|={str(k) for k in led.get("pending_moves",{})}
+    unknown_in_target=[it for it,tid in zip(target_items,target_ids)
+                       if tid not in known_target_ids]
+    if unknown_in_target:
+        desc="、".join("%s（ID尾号%s）" % (it.get("n") or "?", str(it.get("fid") or it.get("cid") or "")[-4:])
+                       for it in unknown_in_target[:5])
+        detail=("中转目录有账本外项目%d个（%s），请复核来源；"
+                "本轮零触发、零移动、零删除%s"
+                % (len(unknown_in_target),desc,"（演练同样停）" if dry else ""))
+        lines.append(detail)
+        led["records"].append({"time":now_str(),"name":"本体中转目录",
+                                "action":"账本外告警","detail":detail})
+        save()
+        msg="守门检查停本轮："+"；".join(lines)
+        return {"message":msg,"ui":[{"type":"alert","text":msg,"style":{"tone":"warning"}},ui_table(led["records"])]}
+    # G7 意图对账：上轮移动/删除后中断留下的意图，按云端实际状态补记或清除。
+    # 归属按云端ID核对（R2），同名不同ID不认领；分享补记按 R1 确认口径。
     target_names_now={(it.get("n") or "") for it in target_items}
     unit_fids={u["fid"] for u in units}
     for fid,info in list(led.get("pending_moves",{}).items()):
         if fid in unit_fids:
             led["pending_moves"].pop(fid,None)  # 还在监控目录，移动未发生，正常判定
-        elif info.get("name") in target_names_now:
+        elif str(fid) in target_id_set:
             led.setdefault("released",{})[fid]={
                 "name":info.get("name"),"path":info.get("path"),
                 "time":info.get("time") or now_str(),"stage":"moved",
+                "info":info.get("info") or {},
                 "detail":"移动后中断，中转目录对账补记"}
             led["pending_moves"].pop(fid,None)
             lines.append("《%s》上轮移动后中断，已在中转目录对账补记，不重复移动" % info.get("name"))
             led["records"].append({"time":now_str(),"name":info.get("path") or info.get("name"),
-                                    "action":"对账补记","detail":"移动意图与中转目录实际状态一致，补记已移入中转"})
-        elif not target_items and share_confirmed(info.get("name",""), get_share_index()):
-            led.setdefault("released",{})[fid]={
-                "name":info.get("name"),"path":info.get("path"),
-                "time":info.get("time") or now_str(),"stage":"confirmed",
-                "detail":"移动后中断，分享产物已生成，对账补记"}
-            led["pending_moves"].pop(fid,None)
-            lines.append("《%s》上轮移动后中断，分享产物已确认，对账补记" % info.get("name"))
-            led["records"].append({"time":now_str(),"name":info.get("path") or info.get("name"),
-                                    "action":"对账补记","detail":"移动意图与分享产物实际状态一致，补记已确认生成"})
+                                    "action":"对账补记","detail":"移动意图与中转目录实际状态一致（按ID核对），补记已移入中转"})
+        elif not target_items:
+            state,state_err=get_share_state()
+            if state_err is not None:
+                lines.append("《%s》分享库读取失败（%s），移动结果未知，保留意图待复核"
+                             % (info.get("name"),state_err))
+                continue
+            local=local_strm_info(roots,info.get("name",""),local_index()) if cleanup else None
+            confirmed,confirm_desc=share_confirm_detail(
+                info.get("name",""),info.get("info") or {},state,local)
+            if confirmed:
+                led.setdefault("released",{})[fid]={
+                    "name":info.get("name"),"path":info.get("path"),
+                    "time":info.get("time") or now_str(),"stage":"confirmed",
+                    "info":info.get("info") or {},
+                    "detail":"移动后中断，分享产物已确认，对账补记"}
+                led["pending_moves"].pop(fid,None)
+                lines.append("《%s》上轮移动后中断，分享产物已确认，对账补记" % info.get("name"))
+                led["records"].append({"time":now_str(),"name":info.get("path") or info.get("name"),
+                                        "action":"对账补记","detail":"移动意图与分享产物实际状态一致（%s），补记已确认生成" % confirm_desc})
+            else:
+                lines.append("《%s》移动结果未知（%s），保留意图待复核，不重复移动"
+                             % (info.get("name"),confirm_desc))
         else:
-            lines.append("《%s》移动结果未知（监控/中转/分享侧均未找到），保留意图待复核，不重复移动" % info.get("name"))
+            lines.append("《%s》移动结果未知（监控/中转均未找到该ID），保留意图待复核，不重复移动" % info.get("name"))
     for fid,info in list(led.get("pending_deletes",{}).items()):
         if fid in unit_fids:
             led["pending_deletes"].pop(fid,None)  # 还在监控目录，删除未发生
@@ -1393,16 +1731,9 @@ def _run_check(params, context, ctx):
     for u in units:
         m=TMDB_ID_RE.search(u["name"] or "")
         if m: protected_tags.add(m.group(1))
-    # 本体目录还有未清理项目：说明上轮扫描未完/失败，先等，不叠加移动
+    # 中转还有已知项目：说明上轮扫描未完/失败，先等，不叠加移动；
+    # 超900秒未触发才重新触发（账本外项目已在上面零触发退出）。
     if target_items and not dry:
-        known_names={info.get("name") for info in led.get("released",{}).values()}
-        known_names|={info.get("name") for info in led.get("pending_moves",{}).values()}
-        unknown_in_target=[n for n in target_names_now if n not in known_names]
-        if unknown_in_target:
-            lines.append("中转目录有账本外项目%d个（%s），请复核来源，本轮不移动新片目"
-                         % (len(unknown_in_target),"、".join(sorted(unknown_in_target)[:5])))
-            led["records"].append({"time":now_str(),"name":"本体转存目录","action":"账本外告警",
-                                    "detail":lines[-1]})
         if time.time() - led.get("last_trigger",0) > 900:
             try:
                 r = ctx.api("POST","/api/115-self-share-strm/run",{})
@@ -1411,8 +1742,8 @@ def _run_check(params, context, ctx):
                 trig_ok, trig_msg = False, "触发请求异常：%s" % e
             if trig_ok:
                 led["last_trigger"] = int(time.time())
-                for info in led.get("released",{}).values():
-                    if info.get("name") in target_names_now and info.get("stage") in (None,"moved"):
+                for fid,info in led.get("released",{}).items():
+                    if str(fid) in target_id_set and info.get("stage") in (None,"moved"):
                         info["stage"]="submitted"; info["submitted_at"]=now_str()
                 lines.append("中转目录还有%d项，已重新触发本体扫描：%s" % (len(target_items), trig_msg))
             else:
@@ -1420,27 +1751,44 @@ def _run_check(params, context, ctx):
                              % (len(target_items), trig_msg))
         else:
             lines.append("中转目录还有%d项，扫描中，本轮不移动。" % len(target_items))
-        led["records"].append({"time":now_str(),"name":"本体转存目录","action":"等待","detail":lines[-1]})
+        led["records"].append({"time":now_str(),"name":"本体中转目录","action":"等待","detail":lines[-1]})
         save()
         return {"message":"；".join(lines),"ui":[{"type":"alert","text":"；".join(lines),"style":{"tone":"warning"}},ui_table(led["records"])]}
-    # 本体转存目录已空：先确认分享产物已生成，才联动清已放行片目的本地普通strm。
-    # G6：中转为空不等于分享成功；分享缺失时保留普通strm并提示复核。
+    # 中转已空（或演练）：先按 R1 确认分享产物（类型/归属/实际分享STRM/
+    # 本次目标集号覆盖），才联动清已放行片目的本地普通strm。
+    # 空目录/旧季/缺集/读不到一律保留本地普通strm。
     if cleanup:
         pending_confirm=[]
         for fid,info in list(led.get("released",{}).items()):
             if fid in led.get("cleaned_local",{}): continue
-            if not share_confirmed(info.get("name",""), get_share_index()):
-                local_hits=find_local_dirs(roots, info.get("name",""), local_index()) if roots else [1]
-                if not local_hits:
-                    if not dry:
-                        led.setdefault("cleaned_local",{})[fid]={"name":info.get("name"),"time":now_str(),"detail":"无本地普通strm目录"}
-                    continue
+            local_hits=find_local_dirs(roots, info.get("name",""), local_index()) if roots else [1]
+            if roots and not local_hits:
+                # 无本地目录可保护：标记本地已清不每轮卡住（旧账本同理）；
+                # 但生成中阶段不降级，仍按分享确认推进，防同轮重复生成被放行
+                if not dry:
+                    led.setdefault("cleaned_local",{})[fid]={"name":info.get("name"),"time":now_str(),"detail":"无本地普通strm目录"}
+                state,state_err=get_share_state()
+                if state_err is None:
+                    confirmed,_desc=share_confirm_detail(
+                        info.get("name",""),info.get("info") or {},state,None)
+                    if confirmed:
+                        info["stage"]="cleaned"
+                continue
+            state,state_err=get_share_state()
+            if state_err is not None:
+                confirmed=False
+                confirm_desc="分享库读取失败（%s），与确实缺集区分，普通strm保留下轮重试" % state_err
+            else:
+                local=local_strm_info(roots,info.get("name",""),local_index()) if roots else None
+                confirmed,confirm_desc=share_confirm_detail(
+                    info.get("name",""),info.get("info") or {},state,local)
+            if not confirmed:
                 pending_confirm.append(info.get("name"))
                 if not dry and time.time()-int(info.get("warned_at_ts") or 0) > 86400:
                     info["warned_at_ts"]=int(time.time())
                     led["records"].append({"time":now_str(),"name":info.get("path") or info.get("name"),
                                             "action":"分享未确认",
-                                            "detail":"中转已空但分享侧未找到产物，普通strm保留待复核（阶段：%s）" % (info.get("stage") or "旧账本")})
+                                            "detail":"中转已空但%s，普通strm保留待复核（阶段：%s）" % (confirm_desc,info.get("stage") or "旧账本")})
                 continue
             if info.get("stage") in (None,"moved","submitted"):
                 info["stage"]="confirmed"; info["confirmed_at"]=now_str()
@@ -1508,14 +1856,6 @@ def _run_check(params, context, ctx):
     candidates=[]      # (judged_at, unit) 本轮待判定
     cache_skipped=0
     stats={"judged":0,"stay":0,"novideo":0,"guard":0,"new_ok":0,"released":0,"dry_released":0,"unknown":0,"dup_complete":0}
-    _share_state=[None]; _share_state_err=[None]
-    def get_share_state():
-        if _share_state[0] is None and _share_state_err[0] is None:
-            try:
-                _share_state[0]=share_library_state()
-            except Exception as e:
-                _share_state_err[0]=e
-        return _share_state[0], _share_state_err[0]
     def set_cache(u,result,detail,info=None,video_count=0,entries_fp=""):
         cache[u["fid"]]={"name":u["name"],"path":u["path"],"fp":u["fp"],"result":result,
                          "detail":detail,"info":info or {},"video_count":video_count,
@@ -1552,11 +1892,16 @@ def _run_check(params, context, ctx):
     judge_queued=len(candidates)-len(judge_now)
     def judge_videos(u, videos):
         if videos and not check_comp:
+            # 关完整性只免集齐检查，R4 主视频归属护栏照常
+            conflict,main_videos,specials,_extras,_tags=_attribution(videos,u["name"])
+            if conflict:
+                return False, conflict, {}
             _m=TMDB_ID_RE.search(u["name"] or "")
-            _eps=sorted({e for e in video_eps(videos) if e[0]})
-            return True, "《%s》未检查完整性，有视频%d个直接放行" % (u["name"], len(videos)), {
+            _eps=sorted({e for e in video_eps(main_videos+specials) if e[0] is not None})
+            return True, "《%s》未检查完整性，有主视频%d个直接放行" % (u["name"], len(main_videos)), {
                 "title":u["name"],"tmdb_id":_m.group(1) if _m else "",
-                "type":"剧集" if _eps else "电影","eps":[[s,e] for s,e in _eps]}
+                "type":"剧集" if any(s for s,_ in _eps) else "电影",
+                "eps":[[s,e] for s,e in _eps]}
         return judge(ctx, u["name"], videos, is_root=bool(u.get("is_root")))
     def walk_unit(u):
         if u["is_dir"]:
@@ -1764,7 +2109,9 @@ def _run_check(params, context, ctx):
             led.setdefault("skipped_complete",{})[fid]={
                 "name":name,"path":path,"time":now_str(),"detail":detail2}
             lines.append(detail2)
-            led["records"].append({"time":now_str(),"name":path,"action":"已集齐跳过","detail":detail2})
+            led["records"].append({"time":now_str(),"name":path,
+                                    "action":"保守跳过" if "保守" in skip_reason else "已集齐跳过",
+                                    "detail":detail2})
             continue
         set_cache(u,"ok",detail,info,len(videos),entries_fp)
         if name in target_names:
@@ -1778,7 +2125,7 @@ def _run_check(params, context, ctx):
             led["records"].append({"time":now_str(),"name":path,"action":"演练放行","detail":detail})
             continue
         # G7：移动前保存意图并落账；请求异常结果未知保留意图下一轮对账
-        led.setdefault("pending_moves",{})[fid]={"name":name,"path":path,"time":now_str()}
+        led.setdefault("pending_moves",{})[fid]={"name":name,"path":path,"time":now_str(),"info":info}
         save()
         try:
             r=ctx.api115("POST","https://webapi.115.com/files/move",{"fid[]":fid,"pid":target})

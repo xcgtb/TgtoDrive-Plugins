@@ -326,7 +326,9 @@ function timerCard(s) {
   const check = [
     '①运行动作：' + (!s.action || s.action === 'fix' ? '追更检查 ✓' : '保存时自动纠正 ✓'),
     '②令牌：' + (s.token_saved ? '已保存 ✓' : '未填 ✗ 先填上方令牌保存'),
-    '③心跳计划：' + (hb === null ? '还没建 ✗ 按下面三步建'
+    '③心跳计划：' + (s.enabled === false
+      ? '总开关已关闭，心跳只确认定时在跑、不查不转'
+      : hb === null ? '还没建 ✗ 按下面三步建'
       : hb < 660 ? '正常 ✓（' + Math.max(0, Math.floor(hb / 60)) + ' 分钟前跑过）'
       : Math.floor(hb / 60) + ' 分钟没跑 ✗ 检查本体「定时执行」计划是否启用')];
   return '<div class="cd-timer"><b>定时追更 · 三步搞定</b>' +
@@ -345,6 +347,9 @@ function renderSettings() {
     '<label>OpenAPI 令牌（追更必填）<input type="password" id="set-token" ' +
     'placeholder="' + (s.token_saved ? '已保存，填新令牌可更换' : '必填：系统工具 → 实用工具 → OpenAPI 创建后填这里') +
     '" autocomplete="off"></label>' +
+    '<div class="cd-checks"><label><input type="checkbox" id="set-enabled"' +
+    (s.enabled === false ? '' : ' checked') +
+    '> 追更总开关（关掉后心跳和立即追更都不查不转）</label></div>' +
     '<div class="cd-checks"><label><input type="checkbox" id="set-hd-enabled"' +
     (s.hdhaven_enabled ? ' checked' : '') + '> 栖影联动</label></div>' +
     '<label>栖影全局积分上限<input type="number" id="set-hd-points" min="0" step="1" value="' +
@@ -369,7 +374,7 @@ function renderSettings() {
   });
   $('#cd-settings-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    if (!$('#set-token').value.trim() &&
+    if ($('#set-enabled').checked && !$('#set-token').value.trim() &&
         !((data && data.settings && data.settings.token_saved) ||
           (settingsData && settingsData.token_saved))) {
       TTD.notify('OpenAPI 令牌必填，请先填写', 'error');
@@ -379,6 +384,7 @@ function renderSettings() {
     try {
       const r = await call('save_settings', {
         token: $('#set-token').value,
+        enabled: $('#set-enabled').checked,
         hdhaven_enabled: $('#set-hd-enabled').checked,
         hdhaven_global_max_points: ($('#set-hd-points').value === '' ? 10 : Number($('#set-hd-points').value)),
         hdhaven_token: $('#set-hd-token').value,

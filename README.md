@@ -4,12 +4,12 @@ TgtoDrive（TTD）插件合集，作者 β（电视直播原仓库 xcgtb/tgto-ap
 
 | 插件 | 版本 | 干什么的 | 下载 |
 |---|---|---|---|
-| [栖影 HDHaven](ttd-hdhaven/) | v0.7.10 | 栖影资源站适配：影视探索搜 115/光鸭/ED2K/磁力并转存或离线，含每日签到。 | [ttd-hdhaven-v0.7.10.zip](releases/ttd-hdhaven-v0.7.10.zip) |
-| [追更订阅](ttd-chase-desk/) | v1.10.13 | 追剧自动搜新集转存，115/光鸭/123 可多选、集数最新优先不重复解锁，可联动栖影。 | [ttd-chase-desk-v1.10.13.zip](releases/ttd-chase-desk-v1.10.13.zip) |
-| [聚影 Juying](ttd-juying/) | v1.1.1 | 聚影资源站适配（作者 G od、执风）：影视探索搜 115/光鸭/磁力/电驴，含每日签到与通知，填自己的聚影 API Key。 | [ttd-juying-v1.1.1.zip](releases/ttd-juying-v1.1.1.zip) |
+| [栖影 HDHaven](ttd-hdhaven/) | v0.7.11 | 栖影资源站适配：影视探索搜 115/光鸭/ED2K/磁力并转存或离线，含每日签到。 | [ttd-hdhaven-v0.7.11.zip](releases/ttd-hdhaven-v0.7.11.zip) |
+| [追更订阅](ttd-chase-desk/) | v1.10.14 | 追剧自动搜新集转存，115/光鸭/123 可多选、集数最新优先不重复解锁，可联动栖影。 | [ttd-chase-desk-v1.10.14.zip](releases/ttd-chase-desk-v1.10.14.zip) |
+| [聚影 Juying](ttd-juying/) | v1.1.2 | 聚影资源站适配（作者 G od、执风）：影视探索搜 115/光鸭/磁力/电驴，含每日签到与通知，填自己的聚影 API Key。 | [ttd-juying-v1.1.2.zip](releases/ttd-juying-v1.1.2.zip) |
 | [随机选片转盘](ttd-wheel/) | v0.7.4 | 最近入库 50 部抽 8 部上海报转盘，停哪部看哪部，只读不转存、无需令牌。 | [ttd-wheel-v0.7.4.zip](releases/ttd-wheel-v0.7.4.zip) |
-| [完整性守门分享](ttd-share-gate/) | v0.3.12 | 115 剧集按季/整部集齐才生成免转存分享 strm 并清理空壳，分享侧不碰。 | [ttd-share-gate-v0.3.12.zip](releases/ttd-share-gate-v0.3.12.zip) |
-| [STRM 增量同步触发](strm-incremental-sync/) | v1.2.5 | 一键/定时/mdc webhook 触发全部手动增量组，任务冲突自动等待重试。 | [strm-incremental-sync-v1.2.5.zip](releases/strm-incremental-sync-v1.2.5.zip) |
+| [完整性守门分享](ttd-share-gate/) | v0.3.13 | 115 剧集按季/整部集齐才生成免转存分享 strm 并清理空壳，分享侧不碰。 | [ttd-share-gate-v0.3.13.zip](releases/ttd-share-gate-v0.3.13.zip) |
+| [STRM 增量同步触发](strm-incremental-sync/) | v1.2.6 | 一键/定时/mdc webhook 触发全部手动增量组，任务冲突自动等待重试。 | [strm-incremental-sync-v1.2.6.zip](releases/strm-incremental-sync-v1.2.6.zip) |
 | [APTV 电视直播](tgto-aptv/) | v1.3.1 | 电视直播虚拟库，31 分组 1994 频道，支持搜索与订阅更新，播放时自动刷新令牌。 | 虚拟库订阅，见下 |
 
 ## 安装

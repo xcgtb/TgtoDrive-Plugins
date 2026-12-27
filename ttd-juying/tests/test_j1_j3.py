@@ -53,14 +53,14 @@ class Base(unittest.TestCase):
                  context=None, deadline=None):
         self.calls.append((method, path, key, timeout))
         if path.startswith(plugin.READ_MOVIES):
-            return {"results": list(self.movies_by_key.get(key,
-                                                            self.movies))}
+            val = self.movies_by_key.get(key, self.movies)
+            return val if isinstance(val, dict) else {"results": list(val)}
         if "/resources/" in path:
             mid = path.split("/movie/")[1].split("/")[0]
             val = self.resources.get(mid, [])
             if isinstance(val, Exception):
                 raise val
-            return {"resources": list(val)}
+            return val if isinstance(val, dict) else {"resources": list(val)}
         if path == plugin.KEY_CHECKIN_STATS:
             return {"checked_today": False, "my_total_days": 3,
                     "reward_points": 5}
@@ -394,16 +394,104 @@ class TestJ3UnifiedDeadline(Base):
         self.assertTrue(all(c[3] <= 2.01 for c in self.calls), self.calls)
 
 
+class TestR9BusinessFailure(Base):
+    """R9：业务失败对象/缺字段不负缓存，仅合法空列表负缓存。"""
+    Q = {"title": "同名片", "year": 2020, "media_type": "movie"}
+
+    def test_resource_business_failure_not_cached_recovers(self):
+        self.movies = [movie(2, "2020")]
+        self.resources = {"2": {"success": False, "message": "上游异常"}}
+        self.assertEqual(self.search(self.Q)["items"], [])
+        self.resources = {"2": [resource("https://115.com/s/ok")]}
+        out2 = self.search(self.Q)
+        self.assertEqual([i["url"] for i in out2["items"]],
+                         ["https://115.com/s/ok"], out2)
+        self.assertEqual(len(self.movie_calls), 2)
+        self.assertEqual(len(self.resource_calls), 2)
+
+    def test_resource_failure_variants_not_cached(self):
+        for payload in ({"ok": False, "message": "上游异常"},
+                        {"code": 500, "message": "上游异常"},
+                        {"error": "上游异常"},
+                        {"unexpected": 1},
+                        {"success": False,
+                         "resources": [resource("https://115.com/s/x")]}):
+            with self.subTest(payload=payload):
+                tmp = tempfile.TemporaryDirectory()
+                self.addCleanup(tmp.cleanup)
+                self.tmp = tmp
+                self.calls = []
+                self.movies = [movie(2, "2020")]
+                self.resources = {"2": payload}
+                self.assertEqual(self.search(self.Q)["items"], [])
+                self.resources = {"2": [resource("https://115.com/s/ok")]}
+                out2 = self.search(self.Q)
+                self.assertEqual([i["url"] for i in out2["items"]],
+                                 ["https://115.com/s/ok"], out2)
+                self.assertEqual(len(self.movie_calls), 2)
+
+    def test_movies_business_failure_not_cached_recovers(self):
+        self.movies = {"success": False, "message": "上游异常"}
+        with self.assertRaises(plugin.JuyingError):
+            self.search(self.Q)
+        self.movies = [movie(2, "2020")]
+        self.resources = {"2": [resource("https://115.com/s/ok")]}
+        out2 = self.search(self.Q)
+        self.assertEqual([i["url"] for i in out2["items"]],
+                         ["https://115.com/s/ok"], out2)
+        self.assertEqual(len(self.movie_calls), 2)
+
+    def test_movies_missing_field_not_cached_recovers(self):
+        self.movies = {"unexpected": []}
+        with self.assertRaises(plugin.JuyingError):
+            self.search(self.Q)
+        self.movies = [movie(2, "2020")]
+        self.resources = {"2": []}
+        self.assertEqual(self.search(self.Q)["items"], [])
+        self.assertEqual(len(self.movie_calls), 2)
+
+    def test_legit_empty_movies_negative_cached(self):
+        self.movies = {"success": True, "results": []}
+        self.assertEqual(self.search(self.Q)["items"], [])
+        self.assertEqual(self.search(self.Q)["items"], [])
+        self.assertEqual(len(self.movie_calls), 1)
+
+    def test_legit_empty_resources_nested_negative_cached(self):
+        self.movies = [movie(2, "2020")]
+        self.resources = {"2": {"success": True,
+                                "data": {"resources": []}}}
+        self.assertEqual(self.search(self.Q)["items"], [])
+        self.assertEqual(self.search(self.Q)["items"], [])
+        self.assertEqual(len(self.movie_calls), 1)
+        self.assertEqual(len(self.resource_calls), 1)
+
+    def test_stale_fallback_on_business_failure(self):
+        self.movies = [movie(2, "2020")]
+        self.resources = {"2": [resource("https://115.com/s/old")]}
+        self.assertEqual(len(self.search(self.Q)["items"]), 1)
+        cpath = plugin._scoped_path(self.ctx, "search_cache.json",
+                                    api_key=PARAMS["api_key"])
+        cache = json.loads(cpath.read_text(encoding="utf-8"))
+        for v in cache.values():
+            v["at"] = time.time() - 400
+        cpath.write_text(json.dumps(cache), encoding="utf-8")
+        self.resources = {"2": {"success": False, "message": "上游异常"}}
+        out = self.search(self.Q)
+        self.assertEqual([i["url"] for i in out["items"]],
+                         ["https://115.com/s/old"], out)
+        self.assertTrue(out.get("stale"), out)
+
+
 class TestVersion(unittest.TestCase):
     def test_version_and_cache_doc_aligned(self):
         manifest = json.loads((ROOT / "plugin.json").read_text(
             encoding="utf-8"))
-        self.assertEqual(manifest["version"], "1.1.1")
+        self.assertEqual(manifest["version"], "1.1.2")
         self.assertIn("G od", manifest["author"])
         self.assertIn("执风", manifest["author"])
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("v1.1.1", readme)
-        self.assertIn("ttd-juying-v1.1.1.zip", readme)
+        self.assertIn("v1.1.2", readme)
+        self.assertIn("ttd-juying-v1.1.2.zip", readme)
         self.assertIn("5 分钟缓存", readme)
         self.assertIn("15 分钟", readme)
         self.assertNotIn("2 分钟缓存", readme)

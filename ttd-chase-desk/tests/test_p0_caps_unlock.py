@@ -339,6 +339,14 @@ class HavenCase(unittest.TestCase):
                 self.ledger_path)
         return lines, ledger
 
+    def ledger_entry(self, slug):
+        doc = json.loads(self.ledger_path.read_text())
+        for key, ent in doc.items():
+            if ent.get('slug') == slug or key == slug \
+                    or key.endswith(':' + slug):
+                return ent
+        raise KeyError(slug)
+
     def reset_due(self):
         """清掉检查间隔与检索缓存，模拟下一轮到期（账本保留）。"""
         state_path = self.data_dir / 'hdhaven_state.json'
@@ -348,6 +356,11 @@ class HavenCase(unittest.TestCase):
             state = {}
         state['last_check'] = {}
         state['cache'] = {}
+        for acct in (state.get('accounts') or {}).values():
+            if isinstance(acct, dict):
+                acct['last_check'] = {}
+                acct['cache'] = {}
+                acct['detail_cache'] = {}
         state_path.write_text(json.dumps(state))
         # 同时模拟待转存退避已到期（下一轮已隔检查间隔）
         try:
@@ -412,7 +425,8 @@ class TestC2HavenCaps(HavenCase):
                 else:
                     self.assertEqual(1, len(harness.unlock_calls), text)
                     slug, body = harness.unlock_calls[0]
-                    self.assertEqual({'max_points': cap}, body, text)
+                    # 授权 = min(有效上限, 已确认价 5)
+                    self.assertEqual({'max_points': min(cap, 5)}, body, text)
                     self.assertIn('上限%d分' % cap, text)
                     self.assertEqual(1, len(harness.transfer_calls), text)
 
@@ -457,7 +471,7 @@ class TestC2HavenCaps(HavenCase):
         sub = haven_sub(rules=MISSING)
         del sub['rules']
         lines, _ = self.run_haven(harness, {1: sub}, global_cap=10)
-        self.assertEqual([('s1', {'max_points': 10})],
+        self.assertEqual([('s1', {'max_points': 5})],
                          harness.unlock_calls, '\n'.join(lines))
 
 
@@ -507,7 +521,9 @@ class TestC3UnlockAccounting(HavenCase):
 
     def test_reused_link_no_unlock_no_quota(self):
         subs, rows = self.many_subs(11)
-        ledger = {'s1': {'subscription_id': 1, 'target': '115',
+        ledger = {'s1': {'slug': 's1',
+                         'account_scope': plugin._haven_account_scope('tok'),
+                         'subscription_id': 1, 'target': '115',
                          'episode': 5, 'points': 5,
                          'share_url': 'https://115.com/s/s1',
                          'access_code': '1234', 'transferred': False,
@@ -541,7 +557,7 @@ class TestC3UnlockAccounting(HavenCase):
         # 实际余额 90 < 第二部 95 分，不得再解锁
         self.assertEqual(1, len(harness.unlock_calls), text)
         self.assertIn('栖影积分余额90', text)
-        ent = json.loads(self.ledger_path.read_text())['s1']
+        ent = self.ledger_entry('s1')
         self.assertEqual(7, ent['points_charged'])
         self.assertTrue(ent['charge_confirmed'])
         self.assertEqual(90, ent['balance_after'])
@@ -560,7 +576,7 @@ class TestC3UnlockAccounting(HavenCase):
         text = '\n'.join(lines)
         self.assertEqual(1, len(harness.unlock_calls), text)
         self.assertIn('栖影积分余额90', text)
-        ent = json.loads(self.ledger_path.read_text())['s1']
+        ent = self.ledger_entry('s1')
         self.assertEqual(90, ent['balance_after'])
         self.assertTrue(ent['share_url'])
 
@@ -571,7 +587,7 @@ class TestC3UnlockAccounting(HavenCase):
         text = '\n'.join(lines)
         self.assertEqual(1, len(harness.unlock_calls), text)
         self.assertEqual([], harness.transfer_calls, text)
-        ent = json.loads(self.ledger_path.read_text())['s1']
+        ent = self.ledger_entry('s1')
         self.assertEqual('unknown', ent['unlock_state'])
         self.assertFalse(ent.get('share_url'))
         # 下一轮：检索仍显示未解锁 -> 先核对，禁止盲目重解锁
@@ -607,7 +623,7 @@ class TestC3UnlockAccounting(HavenCase):
                 text = '\n'.join(lines)
                 self.assertEqual(1, len(harness.unlock_calls), text)
                 self.assertEqual([], harness.transfer_calls, text)
-                ent = json.loads(self.ledger_path.read_text())['s1']
+                ent = self.ledger_entry('s1')
                 self.assertEqual('unknown', ent['unlock_state'])
                 self.reset_due()
                 harness2 = HavenHarness(rows)
@@ -621,7 +637,7 @@ class TestC3UnlockAccounting(HavenCase):
             's1': http_error('u', 400, {'message': '积分超上限'})})
         lines, _ = self.run_haven(harness, subs, global_cap=10)
         self.assertEqual(1, len(harness.unlock_calls), '\n'.join(lines))
-        ent = json.loads(self.ledger_path.read_text())['s1']
+        ent = self.ledger_entry('s1')
         self.assertEqual('failed', ent['unlock_state'])
         self.reset_due()
         harness2 = HavenHarness(rows)
@@ -635,7 +651,7 @@ class TestC3UnlockAccounting(HavenCase):
                                me_balances=[100, 95])
         lines, _ = self.run_haven(harness, subs, global_cap=10)
         text = '\n'.join(lines)
-        ent = json.loads(self.ledger_path.read_text())['s1']
+        ent = self.ledger_entry('s1')
         self.assertTrue(ent['share_url'])
         self.assertFalse(ent['transferred'])
         self.assertEqual(95, ent['balance_after'])
@@ -647,7 +663,7 @@ class TestC3UnlockAccounting(HavenCase):
         text = '\n'.join(lines)
         self.assertEqual([], harness2.unlock_calls, text)
         self.assertEqual(1, len(harness2.transfer_calls), text)
-        ent = json.loads(self.ledger_path.read_text())['s1']
+        ent = self.ledger_entry('s1')
         self.assertTrue(ent['transferred'])
 
 

@@ -5,6 +5,7 @@
 """
 import importlib.util
 import json
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -72,12 +73,12 @@ class IncrementalTest(unittest.TestCase):
         if self._orig_mono is not None:
             plugin._monotonic = self._orig_mono
 
-    def run_plugin(self, handler, **kw):
+    def run_plugin(self, handler, context=None, **kw):
         fake = FakeRequests(handler)
         plugin.requests = fake
         params = {"provider": "115", "only": "", "token": "t", "wait_seconds": 300}
         params.update(kw)
-        return plugin.run(params, {}), fake
+        return plugin.run(params, context or {}), fake
 
 
 class TestS1BusinessValidation(IncrementalTest):
@@ -298,6 +299,181 @@ class TestS3BudgetAndMerge(IncrementalTest):
         release.set()
         t.join(5)
         self.assertFalse(t.is_alive())
+
+
+class TestR10ExplicitFailure(IncrementalTest):
+    """R10：明确失败优先于 message/task_id；结果不明不盲目重发。"""
+
+    def _one_group(self, payload):
+        def h(method, path, body):
+            if method == "GET":
+                return groups_resp(("US",))
+            return FakeResp(200, payload)
+        with tempfile.TemporaryDirectory() as td:
+            return self.run_plugin(h, context={"data_dir": td})
+
+    def test_ok_false_with_failure_message_is_fail(self):
+        out, fake = self._one_group({"ok": False, "message": "触发失败"})
+        self.assertFalse(out["success"])
+        self.assertEqual(out["已触发组数"], 0)
+        self.assertEqual(out["结果"][0]["状态"], "失败")
+        self.assertEqual(len(fake.posts()), 1)  # 不重发
+
+    def test_code_500_with_failure_message_is_fail(self):
+        for code in (500, "500"):
+            with self.subTest(code=code):
+                out, fake = self._one_group(
+                    {"code": code, "message": "触发失败"})
+                self.assertEqual(out["已触发组数"], 0)
+                self.assertEqual(out["结果"][0]["状态"], "失败")
+                self.assertEqual(len(fake.posts()), 1)
+
+    def test_explicit_failure_beats_success_and_task_id(self):
+        for payload in (
+                {"success": True, "ok": False, "task_id": "t1",
+                 "message": "已触发"},
+                {"success": True, "code": 500, "task_id": "t1",
+                 "message": "已触发"},
+                {"success": True, "error": "boom", "task_id": "t1"},
+                {"status": "error", "task_id": "t1", "message": "已触发"}):
+            with self.subTest(payload=payload):
+                out, fake = self._one_group(payload)
+                self.assertEqual(out["已触发组数"], 0)
+                self.assertEqual(out["结果"][0]["状态"], "失败")
+                self.assertEqual(len(fake.posts()), 1)
+
+    def test_message_only_is_unknown_no_resend(self):
+        for payload in ({"message": "已触发"}, {"message": "触发失败"}):
+            with self.subTest(payload=payload):
+                out, fake = self._one_group(payload)
+                self.assertEqual(out["已触发组数"], 0)
+                self.assertEqual(out["未知组数"], 1)
+                self.assertEqual(out["结果"][0]["状态"], "未知")
+                self.assertEqual(len(fake.posts()), 1)  # 不盲目重发
+
+    def test_success_code_variants_counted(self):
+        for payload in ({"code": 200, "message": "已触发"},
+                        {"code": 0, "task_id": "t1"},
+                        {"ok": True},
+                        {"success": True, "code": 200, "task_id": "t1"}):
+            with self.subTest(payload=payload):
+                out, _ = self._one_group(payload)
+                self.assertTrue(out["success"], out)
+                self.assertEqual(out["已触发组数"], 1)
+
+    def test_groups_explicit_failure_raises_no_trigger(self):
+        for payload in ({"ok": False, "groups": groups_resp()._data["groups"]},
+                        {"code": 500,
+                         "groups": groups_resp()._data["groups"]}):
+            with self.subTest(payload=payload):
+                def h(method, path, body):
+                    return FakeResp(200, payload)
+                with tempfile.TemporaryDirectory() as td:
+                    with self.assertRaises(Exception):
+                        self.run_plugin(h, context={"data_dir": td})
+
+    def test_unknown_group_not_persisted_for_auto_resend(self):
+        with tempfile.TemporaryDirectory() as td:
+            def h(method, path, body):
+                if method == "GET":
+                    return groups_resp(("US",))
+                return FakeResp(200, {"message": "已触发"})
+            out, _ = self.run_plugin(h, context={"data_dir": td})
+            self.assertEqual(out["未知组数"], 1)
+            pending = Path(td) / "pending_groups.json"
+            if pending.exists():
+                self.assertNotIn("g0", pending.read_text(encoding="utf-8"))
+
+
+class TestR11SharedBudget(IncrementalTest):
+    """R11：补跑共享总预算，未完成组持久化、下一轮优先续跑。"""
+
+    def _sim_clock(self):
+        now = [0.0]
+        plugin._monotonic = lambda: now[0]
+        plugin._sleep = lambda s: now.__setitem__(0, now[0] + s)
+        return now
+
+    def test_25_groups_total_within_budget_and_pending_priority(self):
+        now = self._sim_clock()
+        names = tuple("组%d" % i for i in range(25))
+
+        def slow(method, path, body):
+            now[0] += 30  # 每次请求耗时 30 秒
+            if method == "GET":
+                return groups_resp(names)
+            return FakeResp(200, {"success": True, "task_id": "t"})
+        with tempfile.TemporaryDirectory() as td:
+            ctx = {"data_dir": td}
+            out, fake = self.run_plugin(slow, context=ctx)
+            self.assertLessEqual(now[0], plugin.RUN_BUDGET_SECONDS,
+                                 "总模拟时长超预算：%s" % now[0])
+            self.assertFalse(out["success"])
+            pending_ids = [r["组ID"] for r in out["结果"]
+                           if r["状态"] == "待续"]
+            self.assertTrue(pending_ids, out)
+            self.assertEqual(out["已触发组数"] + len(pending_ids), 25)
+            saved = (Path(td) / "pending_groups.json").read_text(
+                encoding="utf-8")
+            for gid in pending_ids:
+                self.assertIn(gid, saved)
+            # 下一轮（新预算、请求变快）：待续组优先，其余随后，全部触发
+            def fast(method, path, body):
+                if method == "GET":
+                    return groups_resp(names)
+                return FakeResp(200, {"success": True, "task_id": "t"})
+            out2, fake2 = self.run_plugin(fast, context=ctx)
+            self.assertTrue(out2["success"], out2)
+            posted = [c[2]["id"] for c in fake2.posts()]
+            self.assertEqual(posted[:len(pending_ids)], pending_ids)
+            self.assertEqual(len(posted), 25)
+            saved2 = (Path(td) / "pending_groups.json").read_text(
+                encoding="utf-8")
+            for gid in pending_ids:
+                self.assertNotIn(gid, saved2)
+
+    def test_merged_rerun_shares_budget(self):
+        now = self._sim_clock()
+        names = tuple("组%d" % i for i in range(25))
+        entered = threading.Event()
+        release = threading.Event()
+        state = {"posts": 0}
+        lock = threading.Lock()
+
+        def slow(method, path, body):
+            if method == "GET":
+                now[0] += 30
+                return groups_resp(names)
+            with lock:
+                state["posts"] += 1
+                first = state["posts"] == 1
+            if first:
+                entered.set()
+                release.wait(5)
+            now[0] += 30
+            return FakeResp(200, {"success": True, "task_id": "t"})
+        fake = FakeRequests(slow)
+        plugin.requests = fake
+        params = {"provider": "115", "only": "", "token": "t",
+                  "wait_seconds": 300}
+        with tempfile.TemporaryDirectory() as td:
+            ctx = {"data_dir": td}
+            result = {}
+            t = threading.Thread(target=lambda: result.__setitem__(
+                "out", plugin.run(dict(params), ctx)))
+            t.start()
+            self.assertTrue(entered.wait(5))
+            merged = plugin.run(dict(params), ctx)  # 合并补跑请求
+            self.assertIn("合并", merged.get("message", ""))
+            release.set()
+            t.join(5)
+            self.assertFalse(t.is_alive())
+            self.assertLessEqual(now[0], plugin.RUN_BUDGET_SECONDS,
+                                 "首轮+补跑总模拟时长超预算：%s" % now[0])
+            out = result["out"]
+            self.assertFalse(out["success"])
+            self.assertTrue(any(r["状态"] == "待续" for r in out["结果"]),
+                            out)
 
 
 if __name__ == "__main__":

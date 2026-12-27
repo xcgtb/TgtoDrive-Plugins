@@ -328,6 +328,8 @@ def _retry_api(method, path, key, body=None, timeout=7, context=None,
 # ---------- 资源识别与映射 ----------
 
 def _pick(response, *keys):
+    if not isinstance(response, dict):
+        return None
     for k in keys:
         v = response.get(k)
         if v is not None:
@@ -339,6 +341,68 @@ def _pick(response, *keys):
             if v is not None:
                 return v
     return None
+
+
+_FAIL_WORDS = {"error", "fail", "failed", "failure", "denied", "rejected"}
+
+
+def _business_failure(response):
+    """HTTP 200 里的业务失败对象（success/ok/state=false、error、
+    code/status>=400 或失败词）返回失败说明，否则 None。
+    外层与 data 内层都查，明确失败优先于同时出现的列表字段。"""
+    if not isinstance(response, dict):
+        return None
+    layers = [response]
+    if isinstance(response.get("data"), dict):
+        layers.append(response["data"])
+    for layer in layers:
+        failed = any(layer.get(k) is False
+                     for k in ("success", "ok", "state"))
+        err = layer.get("error")
+        if err:
+            failed = True
+        for k in ("code", "status"):
+            v = layer.get(k)
+            if isinstance(v, bool) or v is None:
+                continue
+            if isinstance(v, (int, float)) and v >= 400:
+                failed = True
+            elif isinstance(v, str) and (v.strip().lower() in _FAIL_WORDS
+                                         or (v.strip().isdigit()
+                                             and int(v) >= 400)):
+                failed = True
+        if failed:
+            msg = layer.get("message") or layer.get("msg") or err
+            if isinstance(msg, dict):
+                msg = msg.get("message") or json.dumps(msg,
+                                                       ensure_ascii=False)
+            return str(msg or "上游返回业务失败")[:200]
+    return None
+
+
+def _extract_list(response, *keys):
+    """取期望的列表字段，返回 (list, None) 或 (None, 失败说明)。
+
+    R9：业务失败对象、缺期望字段、字段非列表都算失败（不负缓存）；
+    只有明确返回合法列表（包括空列表）才算可信结果。"""
+    if isinstance(response, list):
+        return response, None
+    if not isinstance(response, dict):
+        return None, "响应格式异常"
+    failure = _business_failure(response)
+    if failure:
+        return None, failure
+    layers = [response]
+    if isinstance(response.get("data"), dict):
+        layers.append(response["data"])
+    for layer in layers:
+        for k in keys:
+            if k in layer:
+                v = layer[k]
+                if isinstance(v, list):
+                    return v, None
+                return None, "字段 %s 不是列表" % k
+    return None, "响应缺少 %s 字段" % "/".join(keys)
 
 
 def _host_of(url):
@@ -728,7 +792,8 @@ def search_resources(query, params, context):
     缓存键含片名/年份/类型/别名/网盘/开关并按 Key 隔离；正常缓存
     5 分钟，异常时 15 分钟内旧缓存兜底（stale 标注）。部分失败
     （某部资源接口失败/预算内没查完）不写缓存，空结果只在全部
-    查完确认无资源时才缓存。补签/请求/重试共用统一截止时间。
+    查完确认无资源时才缓存（业务失败对象/缺字段不负缓存，
+    仅合法空列表负缓存）。补签/请求/重试共用统一截止时间。
     """
     params = _ctx_params(params, context)
     key = _require_key(params, context)
@@ -779,9 +844,14 @@ def search_resources(query, params, context):
         if stale is not None:
             return {"items": stale, "stale": True}
         raise
-    rows = _pick(data, "results", "items") or []
-    if not isinstance(rows, list):
-        rows = []
+    rows, failure = _extract_list(data, "results", "items")
+    if failure:
+        # R9：业务失败/缺字段不是可信空结果，不写负缓存；
+        # 有旧缓存兜底，否则按接口失败抛出，下次重搜能恢复。
+        if stale is not None:
+            return {"items": stale, "stale": True}
+        raise JuyingError("business_error",
+                          "聚影影片列表返回失败：%s" % failure)
     rows = _conflict_filtered(rows, query)
     ranked = sorted(enumerate(rows),
                     key=lambda pair: _rank_movie(pair[1], query, pair[0]),
@@ -811,8 +881,10 @@ def search_resources(query, params, context):
                 raise
             failures += 1  # 单部失败不影响剩余候选，但结果不完整
             continue
-        resources = _pick(res, "resources", "results", "items") or []
-        if not isinstance(resources, list):
+        resources, failure = _extract_list(
+            res, "resources", "results", "items")
+        if failure:
+            # R9：业务失败/缺字段按单部失败计，不负缓存空结果
             failures += 1
             continue
         for r in resources:
@@ -884,10 +956,13 @@ def handle_message(message, context):
     except JuyingError as e:
         return {"claimed": True,
                 "summary": "已识别聚影影片链接，查询资源失败（%s），未转存。" % e}
-    resources = _pick(res, "resources", "results", "items") or []
+    resources, failure = _extract_list(res, "resources", "results",
+                                       "items")
     want = _canonical_provider((message or {}).get("provider"))
-    if not isinstance(resources, list):
-        return None
+    if failure:
+        return {"claimed": True,
+                "summary": "已识别聚影影片链接，查询资源失败（%s），未转存。"
+                           % failure}
     for r in resources:
         if not isinstance(r, dict):
             continue

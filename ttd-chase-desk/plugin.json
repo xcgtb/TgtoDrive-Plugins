@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "ttd-chase-desk",
   "name": "追更订阅",
-  "version": "1.10.13",
+  "version": "1.10.14",
   "entry": "plugin.py",
   "timeout": 300,
   "description": "有新集自动转存到所选网盘。",
@@ -27,6 +27,13 @@
         }
       ],
       "help": "平时选「追更检查转存」保存。"
+    },
+    {
+      "name": "enabled",
+      "label": "追更总开关",
+      "type": "boolean",
+      "default": true,
+      "help": "关掉后心跳和立即追更都不查不转。"
     },
     {
       "name": "token",

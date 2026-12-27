@@ -963,10 +963,25 @@ def _price_state(r):
     """报价四态：(owned/free/paid/unknown, 积分或 None)。
 
     已解锁与明确 0 分才可按 0 分处理；缺失/非法/负数价格是未知，
-    不得标免费，解锁前须查详情、仍未知停止自动解锁。"""
-    if _is_owned(r):
+    不得标免费，解锁前须查详情、仍未知停止自动解锁。未知标记
+    （points_known=false、price_state=unknown、备注「价格未知」）
+    优先于数值占位：标志被本体裁剪、unlock_points 误读成 0 时
+    仍按未知处理。明确免费/付费标记与数值矛盾同样按未知。"""
+    r = r or {}
+    state = str(r.get("price_state") or "").strip().lower()
+    if _is_owned(r) or state == "owned":
         return "owned", 0
-    points = _parse_points_value((r or {}).get("unlock_points"))
+    known = r.get("points_known")
+    if known is False or (isinstance(known, str)
+                          and known.strip().lower() in ("false", "0", "no")) \
+            or state == "unknown" \
+            or "价格未知" in str(r.get("remark") or ""):
+        return "unknown", None
+    points = _parse_points_value(r.get("unlock_points"))
+    if state == "free":
+        return ("free", 0) if points in (None, 0) else ("unknown", None)
+    if state == "paid":
+        return ("paid", points) if points else ("unknown", None)
     if points is None:
         return "unknown", None
     return ("free", 0) if points == 0 else ("paid", points)
@@ -1025,7 +1040,6 @@ def _quote_item(r, params=None, target_override=None):
         remark_bits.append(upstream_remark[:300])
     item = {"title": _title_of(r), "link_type": "resolve", "slug": slug,
             "provider": provider,
-            "unlock_points": points if points is not None else 0,
             "points_known": price_state != "unknown",
             "price_state": price_state, "is_unlocked": owned,
             "url": "https://hdhaven.com/media/%s/%s" % (
@@ -1033,6 +1047,10 @@ def _quote_item(r, params=None, target_override=None):
             "remark": " · ".join(remark_bits),
             "sharer": ((r.get("user") or {}).get("nickname") or ""),
             "published_at": r.get("created_at") or ""}
+    if points is not None:
+        # 价格未知不序列化 unlock_points，免得本体裁剪价格标志后
+        # 被下游误读成 0 分免费；明确免费/已解锁才写 0
+        item["unlock_points"] = points
     if validate:
         item["validate_status"] = validate
     if r.get("share_size"):

@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.13"
+__version__ = "1.10.14"
 import contextlib
 import fcntl
 import hashlib
@@ -236,6 +236,26 @@ def _consume_manual(context):
     return manual
 
 
+def _resolve_manual(params, context):
+    """任务入口只消费一次手动标记，返回 (是否手动, 传给 chase_fix 的 params)。
+
+    任务级 manual_force 参数优先于标记；无论用哪边，标记都在入口
+    消费掉，不留给下一轮定时。run() 消费后带 _manual_flag_consumed
+    内部标记调 chase_fix，chase_fix 不再二次消费（期间新点的
+    「立即追更」留给下一轮）；直接调 chase_fix 时由它消费一次。"""
+    params = dict(params or {})
+    if params.get('_manual_flag_consumed'):
+        return bool(params.get('manual_force')), params
+    consumed = _consume_manual(context)
+    if params.get('manual_force') is not None:
+        manual = bool(params.get('manual_force'))
+    else:
+        manual = consumed
+    params['manual_force'] = manual
+    params['_manual_flag_consumed'] = True
+    return manual, params
+
+
 def _nonneg_int(value):
     """非负整数解析：合法返回 int，缺失/非法/负数/布尔/小数返回 None。"""
     if isinstance(value, bool) or value is None:
@@ -328,16 +348,100 @@ def _cap_for(sub, rule, global_cap=None):
         _pref_cap(rule)])
 
 
+def _truthy_flag(value):
+    return value is True or value == 1 and not isinstance(value, bool) \
+        or (isinstance(value, str)
+            and value.strip().lower() in ('true', '1', 'yes'))
+
+
+def _falsy_flag(value):
+    return value is False or value == 0 and not isinstance(value, bool) \
+        or (isinstance(value, str)
+            and value.strip().lower() in ('false', '0', 'no'))
+
+
 def _price_of(obj):
     """候选价格：返回 (标价或 None, 是否已解锁, 实际成本或 None)。
 
-    只有显式 unlock_points=0 才算已确认免费，is_unlocked 才算已解锁；
-    价格缺失/非法/负数一律未知（成本 None），未知不自动付费转存/解锁。"""
+    价格未知标记优先于数值占位：points_known=false、price_state=unknown
+    或备注「价格未知」时，哪怕 unlock_points 被序列化/裁剪成 0 也算未知
+    （成本 None），须先查详情确认、仍未知不自动解锁。明确免费/付费
+    标记与数值矛盾同样按未知处理。只有显式 unlock_points=0（且无未知
+    标记）才算已确认免费，is_unlocked/price_state=owned 才算已解锁。"""
     obj = obj if isinstance(obj, dict) else {}
-    owned = obj.get('is_unlocked') in (True, 1, 'true', 'True')
+    state = str(obj.get('price_state') or '').strip().lower()
+    owned = _truthy_flag(obj.get('is_unlocked')) or state == 'owned'
     price = _nonneg_int(obj.get('unlock_points')) \
         if 'unlock_points' in obj else None
-    return price, owned, (0 if owned else price)
+    if owned:
+        return price, True, 0
+    remark = str(obj.get('remark') or '')
+    if _falsy_flag(obj.get('points_known')) or state == 'unknown' \
+            or '价格未知' in remark:
+        return None, False, None
+    if state == 'free':
+        return (0, False, 0) if price in (None, 0) else (None, False, None)
+    if state == 'paid':
+        return (price, False, price) if price else (None, False, None)
+    return price, False, price
+
+
+def _haven_account_scope(token):
+    """栖影账号隔离标识：与栖影插件 _account_scope 同算法
+    （有效 Token 的 sha256 前 16 位，不落明文）。无 Token 返回 ''，
+    表示无法确认账号，旧账本/队列一律不自动复用。"""
+    token = str(token or '').strip()
+    if not token:
+        return ''
+    return hashlib.sha256(token.encode()).hexdigest()[:16]
+
+
+def _ledger_key(scope, slug):
+    return '%s:%s' % (scope, slug) if scope else str(slug)
+
+
+def _ledger_entry_scope(key, ent):
+    """账本条目归属：条目 account_scope 优先，其次 scoped 键前缀；
+    都没有是旧账本，归属不明返回 ''。"""
+    if isinstance(ent, dict):
+        scope = str(ent.get('account_scope') or '').strip()
+        if scope:
+            return scope
+    prefix, sep, _rest = str(key or '').partition(':')
+    if sep and re.fullmatch(r'[0-9a-f]{16}', prefix):
+        return prefix
+    return ''
+
+
+def _ledger_entry_slug(key, ent):
+    if isinstance(ent, dict) and ent.get('slug'):
+        return str(ent['slug'])
+    prefix, sep, rest = str(key or '').partition(':')
+    if sep and re.fullmatch(r'[0-9a-f]{16}', prefix):
+        return rest
+    return str(key or '')
+
+
+def _find_ledger(ledger, scope, slug):
+    """按账号找账本条目：返回 (mine_key, mine_ent, foreign_ent)。
+
+    mine 是当前账号条目（scoped 键或条目带当前 account_scope）；
+    foreign 是同 slug 的归属不明旧条目或其它账号条目，只用于
+    暂停自动复用/防重复扣分判断，绝不复用其链接。"""
+    mine_key, mine_ent = None, None
+    foreign_ent, foreign_scope = None, ''
+    for key, ent in (ledger or {}).items():
+        if not isinstance(ent, dict):
+            continue
+        if _ledger_entry_slug(key, ent) != str(slug):
+            continue
+        ent_scope = _ledger_entry_scope(key, ent)
+        if scope and ent_scope == scope:
+            mine_key, mine_ent = key, ent
+        elif foreign_ent is None or (foreign_scope and not ent_scope):
+            # 归属不明旧条目优先于已知其它账号，防重复扣分判断更严
+            foreign_ent, foreign_scope = ent, ent_scope
+    return mine_key, mine_ent, foreign_ent, foreign_scope
 
 
 def _first_nonneg(payload, keys, nested_user=False):
@@ -464,18 +568,48 @@ def _today_cst():
     return datetime.now(timezone(timedelta(hours=8))).strftime('%Y-%m-%d')
 
 
-def _sibling_quota_exceeded(context):
-    """读栖影插件 quota.json 熔断标记：今天额度满就整轮跳过联动。"""
-    import json
+def _sibling_haven_data_dirs(context):
     data_dir = Path((context or {}).get('data_dir') or '.')
-    for cand in (data_dir.parent.parent / 'ttd-hdhaven' / 'data' / 'quota.json',
-                 data_dir.parent / 'ttd-hdhaven' / 'data' / 'quota.json'):
+    return (data_dir.parent.parent / 'ttd-hdhaven' / 'data',
+            data_dir.parent / 'ttd-hdhaven' / 'data')
+
+
+def _sibling_quota_exceeded(context, token=None, scope=None):
+    """读栖影插件按账号额度熔断标记 quota.<scope>.json（与栖影
+    _scoped_path 同一状态）：同账号今天额度满就整轮停计费接口；
+    换号读新账号自己的标记，互不影响；旧无 scope 的 quota.json
+    归属不明不复用。次日 date 不符自动恢复。"""
+    import json
+    if scope is None:
+        scope = _haven_account_scope(token)
+    if not scope:
+        return False
+    for haven_dir in _sibling_haven_data_dirs(context):
+        cand = haven_dir / ('quota.%s.json' % scope)
         try:
-            if json.loads(cand.read_text(encoding='utf-8')).get('date') == _today_cst():
+            if json.loads(cand.read_text(
+                    encoding='utf-8')).get('date') == _today_cst():
                 return True
         except Exception:
             pass
     return False
+
+
+def _mark_sibling_quota(context, scope):
+    """追更撞到日额度时回写同一份按账号标记，栖影插件同账号
+    随后也停计费。只写已存在的栖影 data 目录，不凭空建目录。"""
+    import json, time
+    if not scope:
+        return
+    for haven_dir in _sibling_haven_data_dirs(context):
+        if haven_dir.is_dir():
+            try:
+                _save_json_locked(
+                    haven_dir / ('quota.%s.json' % scope),
+                    {'date': _today_cst(), 'at': int(time.time())})
+            except Exception:
+                pass
+            return
 
 
 def install_detail(app, package, data, remove):
@@ -585,6 +719,31 @@ def _reset_saved_action(context):
         pass
 
 
+def _plugin_enabled(params):
+    """追更总开关：默认开；只有明确关（false/0/no/off）才停。
+
+    关掉后心跳与手动都不查不转：不调本体检索/栖影/解锁/转存。
+    旧设置没有 enabled 字段按开处理，升级不改变原行为。"""
+    value = (params or {}).get('enabled', True)
+    if value is None:
+        return True
+    return not _falsy_flag(value) and not (
+        isinstance(value, str)
+        and value.strip().lower() in ('off', 'disabled'))
+
+
+def _write_heartbeat(context):
+    """定时心跳时间戳：只证明定时计划在跑，不代表查过新集。"""
+    try:
+        import json as _j, time as _t
+        _dd = Path((context or {}).get('data_dir') or '.')
+        _dd.mkdir(parents=True, exist_ok=True)
+        atomic(_dd / 'heartbeat.json',
+               _j.dumps({'at': int(_t.time())}).encode())
+    except Exception:
+        pass
+
+
 def run(params, context):
     params = params or {}
     context = context or {}
@@ -595,21 +754,25 @@ def run(params, context):
         if '注入失败' in msg or not msg:
             raise RuntimeError(msg or '详情页按钮操作失败：缺少插件目录信息。')
         return {"message": msg, "ui": [{"type": "alert", "text": msg, "style": {"tone": "success"}}]}
+    manual, params = _resolve_manual(params, context)
+    if not _plugin_enabled(params):
+        # 总开关关：零检索/解锁/转存请求。心跳只写时间戳证明
+        # 定时在跑、不写追更记录冒充查过；手动明确提示已关闭。
+        msg = '追更总开关已关闭，未查未转（到追更页「设置」打开总开关）'
+        if manual:
+            _record_history(context, msg)
+        else:
+            _write_heartbeat(context)
+        return {"message": msg, "ui": [{"type": "alert", "text": msg,
+                                        "style": {"tone": "warning"}}]}
     # 定时心跳顺带恢复注入：本体升级冲掉模板/static 后 ≤5 分钟自动回来
     changed, note = ensure_detail(context)
-    manual = bool(params.get('manual_force')) or _peek_manual(context)
-    if manual:
-        params = {**params, 'manual_force': True}
     msg = chase_fix(params, context)
     if changed and note:
         msg = msg + '\n' + note
     if not manual:
         # 只有定时运行写心跳，手动立即追更不冒充定时自检
-        try:
-            import json as _j, time as _t
-            _dd = Path(context.get('data_dir') or '.'); _dd.mkdir(parents=True, exist_ok=True)
-            atomic(_dd / 'heartbeat.json', _j.dumps({'at': int(_t.time())}).encode())
-        except Exception: pass
+        _write_heartbeat(context)
     _record_history(context, msg)
     return {"message": msg, "ui": [{"type": "alert", "text": msg, "style": {"tone": "success"}}]}
 
@@ -622,6 +785,10 @@ def chase_fix(params, context=None):
     """
     import json, urllib.request
     context = context or {}
+    params = params or {}
+    manual, params = _resolve_manual(params, context)
+    if not _plugin_enabled(params):
+        return '追更总开关已关闭，未查未转（到追更页「设置」打开总开关）'
     token = (params.get('token') or '').strip()
     if not token:
         raise RuntimeError('请先创建 OpenAPI 令牌并填到插件设置。')
@@ -632,9 +799,6 @@ def chase_fix(params, context=None):
             headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token, 'X-Toolbox-Request': '1'})
         return _check_envelope(
             json.load(urllib.request.urlopen(r, timeout=120)))
-    manual = bool(params.get('manual_force')) or _consume_manual(context)
-    if manual:
-        params = {**params, 'manual_force': True}
     run_due_err = None
     try:
         req('/api/media/subscriptions/run-due','POST',{})
@@ -884,30 +1048,39 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
     一部剧一次查询本地分网盘，结果缓存 30 分钟；读栖影插件额度熔断，
     每日联动子预算（默认 100 次计额度调用）本地计数，满了停联动保频道。
     积分上限 = min(全局, 订阅, 网盘规则, 网盘偏好)，全局默认 10；
-    筛选、日志与发给服务端的 max_points 用同一结果。解锁发请求前
-    预留本轮名额（≤10）并落账尝试，成功立即保存链接并按接口实际
+    发给服务端的 max_points = min(上限, 已确认价格)，免费/已解锁
+    只授权 0；价格未知先查详情，仍未知跳过。解锁发请求前预留
+    本轮名额（≤10）并落账尝试，成功立即保存链接并按接口实际
     余额更新，结果不明先核对不盲目重解锁，已有链接重试不占名额。
+    待转存队列/已解锁链接/检索与详情缓存/联动子预算/额度熔断
+    全部按当前栖影账号隔离；旧账本归属不明暂停自动复用。
     """
     import json, time, urllib.error, urllib.parse, urllib.request
     if params.get('hdhaven_enabled', True) is False:
         return ['栖影联动已关闭，跳过']
     manual_force = bool(params.get('manual_force'))
     lines = []
+    token = _hdhaven_token(params, context)
+    scope = _haven_account_scope(token)
 
     def save_ledger():
         ledger_path.parent.mkdir(parents=True, exist_ok=True)
         _save_json_locked(ledger_path, ledger)
 
     def do_transfer(desc, sid, target, e, slug, url, code, reused,
-                    season=None):
+                    season=None, ledger_key=None):
         """转存并记账；已有链接复用不解锁、不占本轮解锁名额。
         失败进待转存队列退避重试（5/15/30/60 分钟），不依赖
-        候选再次出现或检查间隔到期。"""
-        ent = ledger.get(slug) if slug else None
+        候选再次出现或检查间隔到期。账本条目带当前账号 scope。"""
+        ent = ledger.get(ledger_key) if ledger_key else None
         if not isinstance(ent, dict):
-            ent = {}
-            ledger[slug] = ent
-        ent.update({'subscription_id': sid, 'target': target,
+            _k, ent, _f, _fs = _find_ledger(ledger, scope, slug)
+            ledger_key = _k or _ledger_key(scope, slug)
+            if not isinstance(ent, dict):
+                ent = {}
+                ledger[ledger_key] = ent
+        ent.update({'slug': slug, 'account_scope': scope,
+                    'subscription_id': sid, 'target': target,
                     'season': _season_key(season), 'episode': e,
                     'share_url': url, 'access_code': code,
                     'at': int(time.time())})
@@ -937,6 +1110,20 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         ent['transferred'] = True
         ent['transfer_state'] = 'transferred'
         ent.pop('next_retry_at', None)
+        # 同资源同订阅/网盘/集数的归属不明旧条目已被当前账号
+        # 确认并转存，标记 superseded，免得每轮重复报暂停复用
+        for _k, _other in ledger.items():
+            if _other is ent or not isinstance(_other, dict):
+                continue
+            if _ledger_entry_scope(_k, _other):
+                continue
+            if _ledger_entry_slug(_k, _other) == str(slug) \
+                    and _other.get('subscription_id') == sid \
+                    and _other.get('target') == target \
+                    and (_ep_int(_other.get('episode')) or 0) == e \
+                    and _other.get('share_url') \
+                    and not _other.get('transferred'):
+                _other['transfer_state'] = 'superseded'
         saved = True
         try:
             save_ledger()
@@ -955,17 +1142,20 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             % (r.get('message', '已转存') if isinstance(r, dict)
                else '已转存') + ('' if saved else '（账本保存失败）'))
 
-    # 待转存队列先行：已解锁链接重试不受检查间隔/候选消失/栖影
-    # 授权与额度影响（转存只走本体）；暂停/删除/目标停用/季不符不转。
+    # 待转存队列先行：当前账号已解锁链接重试不受检查间隔/候选
+    # 消失/栖影额度影响（转存只走本体）；暂停/删除/目标停用/季
+    # 不符不转。其它账号或旧账本归属不明的链接暂停自动复用，
+    # 保留不动，切回原账号（或确认归属）再处理。
     _now = int(time.time())
     attempted_pending = set()
-    for _slug in sorted(ledger):
-        _ent = ledger.get(_slug)
+    for _key in sorted(ledger):
+        _ent = ledger.get(_key)
         if not isinstance(_ent, dict) or not _ent.get('share_url') \
                 or _ent.get('transferred') \
                 or _ent.get('unlock_state') not in (None, 'unlocked') \
                 or _ent.get('transfer_state') == 'superseded':
             continue
+        _slug = _ledger_entry_slug(_key, _ent)
         _sid, _target = _ent.get('subscription_id'), _ent.get('target')
         _sub = subs.get(_sid)
         _ep = _ep_int(_ent.get('episode')) or 0
@@ -975,6 +1165,13 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         _desc = ('栖影·《%s》→%s：待转存%s（已解锁链接）'
                  % ((_sub or {}).get('title') or '订阅',
                     disk_label.get(_target, _target), _ep_txt))
+        _ent_scope = _ledger_entry_scope(_key, _ent)
+        if not scope or _ent_scope != scope:
+            lines.append(_desc + (
+                ' 跳过：旧账本账号归属不明，暂停自动复用，链接保留'
+                if not _ent_scope else
+                ' 跳过：非当前栖影账号的已解锁链接，暂停自动复用，链接保留'))
+            continue
         if not _sub or not _sub.get('enabled'):
             lines.append(_desc + ' 跳过：订阅已暂停或已删除，链接保留')
             continue
@@ -1003,14 +1200,15 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             _url += ('&' if '?' in _url else '?') + 'password=' + _code
         attempted_pending.add(_slug)
         do_transfer(_desc, _sid, _target, _ep, _slug, _url, _code, True,
-                    season=_season)
+                    season=_season, ledger_key=_key)
     if HDHAVEN_APP_KEY.startswith('__'):
         return lines + ['栖影联动跳过：源码包无凭证，请用完整包']
-    if _sibling_quota_exceeded(context):
-        return lines + ['栖影联动跳过：今日额度已用完（零点重置）']
-    token = _hdhaven_token(params, context)
     if not token:
         return lines + ['栖影联动跳过：未找到栖影授权，请先在栖影插件授权']
+    if _sibling_quota_exceeded(context, scope=scope):
+        # 同账号今日额度已满：检索/详情/解锁等计费接口整轮不发
+        # （待转存已在上面处理，只走本体不计栖影额度）
+        return lines + ['栖影联动跳过：今日额度已用完（零点重置）']
     global_cap = _global_cap(params)
     try:
         budget = int(params.get('hdhaven_daily_budget') or 100)
@@ -1021,21 +1219,35 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
     data_dir = Path((context or {}).get('data_dir') or '.')
     state_path = data_dir / 'hdhaven_state.json'
     try:
-        state = json.loads(state_path.read_text(encoding='utf-8'))
+        state_doc = json.loads(state_path.read_text(encoding='utf-8'))
     except Exception:
-        state = {}
+        state_doc = {}
+    if not isinstance(state_doc, dict):
+        state_doc = {}
+    # 检索/详情缓存、检查间隔、联动子预算按账号分桶；旧版顶层
+    # 状态归属不明不复用（保留在文件里不动，新状态写 accounts）。
+    accounts = state_doc.get('accounts')
+    if not isinstance(accounts, dict):
+        accounts = {}
+        state_doc['accounts'] = accounts
+    state = accounts.get(scope)
     if not isinstance(state, dict):
         state = {}
+        accounts[scope] = state
     if state.get('quota_date') != _today_cst():
         state['quota_date'] = _today_cst()
         state['quota_used'] = 0
-    state.setdefault('last_check', {})
-    state.setdefault('cache', {})
+    if not isinstance(state.get('last_check'), dict):
+        state['last_check'] = {}
+    if not isinstance(state.get('cache'), dict):
+        state['cache'] = {}
+    if not isinstance(state.get('detail_cache'), dict):
+        state['detail_cache'] = {}
     now = int(time.time())
 
     def save_state():
         try:
-            _save_json_locked(state_path, state)
+            _save_json_locked(state_path, state_doc)
         except Exception:
             pass
 
@@ -1073,6 +1285,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 pass
             if 'DAILY_QUOTA' in msg or 'DAILY_QUOTA' in raw:
                 state['quota_used'] = budget
+                _mark_sibling_quota(context, scope)
             # 4xx 明确拒绝（未扣分）与超时/5xx 结果不明分开记账
             raise _HavenError(
                 msg or '栖影接口返回 %d' % exc.code, status=exc.code,
@@ -1080,6 +1293,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         except Exception as exc:
             if 'DAILY_QUOTA' in str(exc):
                 state['quota_used'] = budget
+                _mark_sibling_quota(context, scope)
             raise _HavenError(str(exc) or '栖影接口请求失败')
         if isinstance(payload, dict) and (
                 payload.get('success') is False
@@ -1090,9 +1304,53 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                       or payload.get('code') or '栖影接口返回失败')
             if 'DAILY_QUOTA' in msg:
                 state['quota_used'] = budget
+                _mark_sibling_quota(context, scope)
             raise _HavenError(msg, status=200, definite=True)
         return payload.get('data', payload) \
             if isinstance(payload, dict) else payload
+
+    def confirm_price(slug, target):
+        """价格未知先查详情确认（计额度、按账号缓存 30 分钟）。
+
+        返回 (标价, 已解锁, 成本, 失败说明)；详情仍未知/查不到
+        成本为 None，调用方跳过不解锁。手动轮不读详情缓存。"""
+        hit = state['detail_cache'].get(slug) or {}
+        if not manual_force and isinstance(hit, dict) \
+                and now - int(hit.get('at') or 0) < 1800 \
+                and 'cost' in hit:
+            return (hit.get('price'), bool(hit.get('owned')),
+                    hit.get('cost'), '')
+        if state.get('quota_used', 0) >= budget:
+            return None, False, None, '联动子预算已用完'
+        try:
+            detail = haven('/resources/%s'
+                           % urllib.parse.quote(slug, safe=''))
+        except Exception as exc:
+            save_state()
+            return None, False, None, (
+                '今日额度已用完' if 'DAILY_QUOTA' in str(exc)
+                else '查详情失败')
+        if not isinstance(detail, dict):
+            detail = {}
+        detail_slug = str(detail.get('slug') or '')
+        pan = {'115': '115', 'guangya': 'guangya',
+               '光鸭': 'guangya'}.get(
+                   str(detail.get('pan_type') or '').strip().lower())
+        if (detail_slug and detail_slug != slug) \
+                or (pan and pan != target):
+            price, owned, cost = None, False, None
+        else:
+            price, owned, cost = _price_of(detail)
+        state['detail_cache'][slug] = {
+            'at': int(time.time()), 'price': price,
+            'owned': owned, 'cost': cost}
+        if len(state['detail_cache']) > 200:
+            for k in sorted(state['detail_cache'],
+                            key=lambda k: state['detail_cache'][k].get(
+                                'at', 0))[:-200]:
+                state['detail_cache'].pop(k, None)
+        save_state()
+        return price, owned, cost, ''
 
     # 无到期订阅整轮零接口（含 /me）
     _due = False
@@ -1206,6 +1464,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 if err.get('error_code') == 'quota_exceeded' or \
                         'DAILY_QUOTA' in str(err.get('error') or ''):
                     state['quota_used'] = budget
+                    _mark_sibling_quota(context, scope)
                     lines.append('栖影·%s 跳过：今日额度已用完（零点重置）'
                                  % sub.get('title'))
                 else:
@@ -1272,26 +1531,60 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 continue
             chosen = None
             skip_reasons = []
+            detail_checks = 0
             for cand in new:
                 season, e, _qr, _sc, row, info, price, owned, cost = cand
                 ep_txt = ('S%02d第%s集' % (season, e)) \
                     if season is not None else '第%s集' % e
                 slug = str(row.get('slug') or '')
-                ent = ledger.get(slug) if slug else None
-                if not isinstance(ent, dict):
-                    ent = None
+                ent_key, ent, foreign, foreign_scope = \
+                    _find_ledger(ledger, scope, slug) if slug \
+                    else (None, None, None, '')
                 if slug in attempted_pending:
                     skip_reasons.append(ep_txt + '待转存本轮已重试')
                     continue
-                if ent and ent.get('share_url') and not ent.get('transferred'):
+                if ent and ent.get('share_url') \
+                        and not ent.get('transferred'):
                     if int(ent.get('next_retry_at') or 0) > int(time.time()) \
                             and not manual_force:
                         skip_reasons.append(ep_txt + '待转存退避中')
                         continue
-                    chosen = (cand, slug, ent, False)
+                    chosen = (cand, slug, ent_key, ent, False)
                     break
+                if cost is None and slug and detail_checks < 3:
+                    if unlocked_this_round >= 10:
+                        skip_reasons.append(
+                            ep_txt + '本轮解锁已达10个上限')
+                        continue
+                    if state.get('quota_used', 0) + 2 > budget:
+                        # 详情+解锁各计 1 次子预算，不够就不查详情，
+                        # 把剩余额度留给已知价候选
+                        skip_reasons.append(
+                            ep_txt + '价格未知（子预算不足查详情+解锁）')
+                        continue
+                    # 价格未知先查详情确认，仍未知跳过；每网盘每轮
+                    # 最多查 3 个详情，防未知价候选刷额度
+                    detail_checks += 1
+                    price, owned, cost, detail_err = \
+                        confirm_price(slug, target)
+                    cand = (season, e, _qr, _sc, row, info,
+                            price, owned, cost)
+                    if cost is None:
+                        skip_reasons.append(
+                            ep_txt + '价格未知（已查详情仍未知%s）'
+                            % (('：' + detail_err) if detail_err else ''))
+                        continue
                 if cost is None:
                     skip_reasons.append(ep_txt + '价格未知')
+                elif foreign is not None and not foreign_scope \
+                        and not owned and (
+                            foreign.get('share_url')
+                            or foreign.get('unlock_state')
+                            in ('unknown', 'attempting')):
+                    # 旧账本归属不明且已有链接/解锁尝试：可能是当前
+                    # 账号升级前付的，暂停自动复用也不重复付费解锁
+                    skip_reasons.append(
+                        ep_txt + '旧账本账号归属不明，暂停自动复用')
                 elif cost > cap:
                     skip_reasons.append(ep_txt + '%s分超上限%s分'
                                         % (cost, cap))
@@ -1311,7 +1604,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                     unknown_retry = bool(
                         ent and ent.get('unlock_state')
                         in ('unknown', 'attempting') and owned)
-                    chosen = (cand, slug, ent, unknown_retry)
+                    chosen = (cand, slug, ent_key, ent, unknown_retry)
                     break
             if chosen is None:
                 season, e = new[0][0], new[0][1]
@@ -1322,7 +1615,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                        '、'.join(skip_reasons) or '无可用新集'))
                 continue
             (season, e, _qr, _sc, row, info, price, owned, cost), \
-                slug, ent, unknown_retry = chosen
+                slug, ent_key, ent, unknown_retry = chosen
             ep_txt = ('S%02d第%s集' % (season, e)) \
                 if season is not None else '第%s集' % e
             desc = ('栖影·《%s》→%s：来源栖影，候选%d条，最新%s（%s）'
@@ -1345,14 +1638,16 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 if code and 'password=' not in url:
                     url += ('&' if '?' in url else '?') + 'password=' + code
                 do_transfer(desc, sid, target, e, slug, url, code, True,
-                            season=season)
+                            season=season, ledger_key=ent_key)
                 continue
             # 发请求前预留本轮名额与子预算，并落账解锁尝试：
             # 转存失败/进程中断也不丢计数，结果不明下轮先核对。
             unlocked_this_round += 1
             state['quota_used'] = state.get('quota_used', 0) + 1
-            ledger[slug] = {
-                **(ent or {}), 'subscription_id': sid, 'target': target,
+            ledger_key = ent_key or _ledger_key(scope, slug)
+            ledger[ledger_key] = {
+                **(ent or {}), 'slug': slug, 'account_scope': scope,
+                'subscription_id': sid, 'target': target,
                 'season': season, 'episode': e, 'points': (ent or {}).get('points') or 0,
                 'points_listed': price, 'share_url': '', 'access_code': '',
                 'transferred': False, 'unlock_state': 'attempting',
@@ -1372,14 +1667,17 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 got = haven('/resources/%s/unlock'
                             % urllib.parse.quote(slug, safe=''),
                             method='POST',
-                            body={'max_points': 0 if unknown_retry else cap},
+                            # 授权上限 = min(有效上限, 已确认价格)；免费/已解锁只授权 0，
+                            # 报价后涨价由服务端拒超价，不多扣
+                            body={'max_points': 0 if (unknown_retry or owned)
+                                  else min(cap, cost)},
                             counted=False)
             except _HavenError as exc:
                 unknown = unknown_retry or not exc.definite
-                ledger[slug]['unlock_state'] = \
+                ledger[ledger_key]['unlock_state'] = \
                     'unknown' if unknown else 'failed'
-                ledger[slug]['last_error'] = str(exc)[:200]
-                ledger[slug]['at'] = int(time.time())
+                ledger[ledger_key]['last_error'] = str(exc)[:200]
+                ledger[ledger_key]['at'] = int(time.time())
                 save_ledger()
                 save_state()
                 lines.append(desc + (
@@ -1392,9 +1690,9 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 if str(raw_url).strip() else ''
             code = got.get('access_code') or ''
             if not url:
-                ledger[slug]['unlock_state'] = 'unknown'
-                ledger[slug]['last_error'] = '解锁未返回分享链接'
-                ledger[slug]['at'] = int(time.time())
+                ledger[ledger_key]['unlock_state'] = 'unknown'
+                ledger[ledger_key]['last_error'] = '解锁未返回分享链接'
+                ledger[ledger_key]['at'] = int(time.time())
                 save_ledger()
                 save_state()
                 lines.append(desc + ' 解锁未返回分享链接，结果不明，未转存，'
@@ -1423,7 +1721,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                     balance_estimated = True
                 else:
                     balance_estimated = True
-            ledger[slug].update({
+            ledger[ledger_key].update({
                 'share_url': url, 'access_code': code,
                 'unlock_state': 'unlocked',
                 'points': charged if charged is not None else cost,
@@ -1439,7 +1737,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 pass  # 已扣分，先转存；do_transfer 会再尝试落账
             save_state()
             do_transfer(desc, sid, target, e, slug, url, code, False,
-                        season=season)
+                        season=season, ledger_key=ledger_key)
     save_state()
     used = state.get('quota_used', 0)
     if used >= budget:
@@ -1570,6 +1868,7 @@ def _sub_poster(params, s, cache, cache_path):
 def _settings_dict(params, context):
     params = params or {}
     return {
+        'enabled': _plugin_enabled(params),
         'hdhaven_enabled': params.get('hdhaven_enabled', True) is not False,
         'hdhaven_global_max_points': _global_cap(params),
         'token_saved': bool(str(params.get('token') or '').strip()),
@@ -1768,12 +2067,19 @@ def _settings_path(context):
 def _save_settings(params, payload, context):
     import json, time
     new = dict(params or {})
+    # 总开关：payload 带 enabled 才改，没带保留原值（默认开）
+    if 'enabled' in payload:
+        new['enabled'] = _plugin_enabled(
+            {'enabled': payload.get('enabled')})
+    else:
+        new['enabled'] = _plugin_enabled(new)
     token = str(payload.get('token') or '').strip()
     if token:
         # 先用新令牌验证，通了才落盘，避免把好令牌覆盖坏
         _page_req({**new, 'token': token}, '/api/media/subscriptions')
         new['token'] = token
-    elif not str(new.get('token') or '').strip():
+    elif new['enabled'] and not str(new.get('token') or '').strip():
+        # 总开关关着时允许先保存关闭状态，不逼填令牌
         raise ValueError('OpenAPI 令牌必填，请先填写并保存。')
     if payload.get('clear_hdhaven_token'):
         new['hdhaven_token'] = ''
@@ -1805,6 +2111,7 @@ def _save_settings(params, payload, context):
     atomic(path, json.dumps(doc, ensure_ascii=False).encode(), 0o600)
     ensure_detail(context)
     return {'message': '设置已保存', 'settings': {
+        'enabled': new['enabled'],
         'hdhaven_enabled': new['hdhaven_enabled'],
         'hdhaven_global_max_points': pts,
         'token_saved': bool((new.get('token') or '').strip()),
@@ -2077,6 +2384,9 @@ def handle_page_action(action, payload, context):
     if action == 'save_settings':
         return _save_settings(params, payload, context)
     if action == 'run_now':
+        if not _plugin_enabled(params):
+            return {'message': '追更总开关已关闭，未查未转'
+                               '（到追更页「设置」打开总开关）'}
         # 手动全量标记：栖影不受间隔限制，且不冒充定时心跳；
         # 提交失败清标记，免得下轮定时被误当手动
         import json, time
