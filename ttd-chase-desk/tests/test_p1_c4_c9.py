@@ -565,14 +565,15 @@ class TestC9LatestOverCap(HavenCase):
         self.assertEqual([('e19', {'max_points': 5})],
                          harness.unlock_calls, text)
 
-    def test_quality_preference_before_price_same_episode(self):
+    def test_zero_points_before_quality_same_episode(self):
+        # v1.10.20 用户口径：同集零分优先于画质偏好
         s = sub()
         s['rules'][0]['preferences']['resolutions'] = ['2160p', '1080p']
         harness = HavenHarness({101: [
             haven_row('hd', 1, 20, price=0, resolution=['1080p']),
             haven_row('uhd', 1, 20, price=5, resolution=['2160p'])]})
         text = self.run_haven(harness, {1: s})
-        self.assertEqual([('uhd', {'max_points': 5})],
+        self.assertEqual([('hd', {'max_points': 0})],
                          harness.unlock_calls, text)
 
 

@@ -360,6 +360,8 @@ function renderSettings() {
     '> 追更总开关（关掉后心跳、立即追更、立即检查都不查不转）</label></div>' +
     '<div class="cd-checks"><label><input type="checkbox" id="set-hd-enabled"' +
     (s.hdhaven_enabled ? ' checked' : '') + '> 栖影联动</label></div>' +
+    '<div class="cd-checks"><label><input type="checkbox" id="set-ps-enabled"' +
+    (s.pansou_enabled === false ? '' : ' checked') + '> 盘搜联动（115/123，免费）</label></div>' +
     '<label>栖影全局积分上限<input type="number" id="set-hd-points" min="0" step="1" value="' +
     (s.hdhaven_global_max_points ?? 10) + '">' +
     '<span class="cd-hint">默认 10，改 0 只转免费。实际上限=min(全局,订阅,规则)。</span></label>' +
@@ -383,6 +385,7 @@ function renderSettings() {
         token: $('#set-token').value,
         enabled: $('#set-enabled').checked,
         hdhaven_enabled: $('#set-hd-enabled').checked,
+        pansou_enabled: $('#set-ps-enabled').checked,
         hdhaven_global_max_points: ($('#set-hd-points').value === '' ? 10 : Number($('#set-hd-points').value)),
         hdhaven_token: $('#set-hd-token').value,
         clear_hdhaven_token: $('#set-hd-clear').checked });

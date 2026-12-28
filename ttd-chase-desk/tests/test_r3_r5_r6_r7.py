@@ -276,11 +276,11 @@ class R5Manual(chase.HavenCase):
             first = plugin.run(params, ctx)
             self.assertIn('手动立即追更', first['message'])
             self.assertEqual(calls['transfer'], 1, first)   # 绕退避重试
-            self.assertEqual(calls['search'], 1, first)     # 绕间隔检索
+            self.assertEqual(calls['search'], 2, first)     # 栖影+盘搜并行绕间隔检索
             self.assertFalse((self.data_dir / 'heartbeat.json').exists())
             second = plugin.run(params, ctx)
         self.assertEqual(calls['transfer'], 1, second)      # 退避恢复
-        self.assertEqual(calls['search'], 1, second)        # 间隔恢复
+        self.assertEqual(calls['search'], 2, second)        # 间隔恢复
         self.assertEqual(calls['unlock'], 0, second)
         self.assertTrue((self.data_dir / 'heartbeat.json').exists())
         self.assertIn('退避', second['message'])
@@ -568,7 +568,7 @@ class EnabledSwitch(chase.HavenCase):
 
     def test_default_on_and_settings_roundtrip(self):
         manifest = json.loads((ROOT / 'plugin.json').read_text())
-        self.assertEqual(manifest['version'], '1.10.19')
+        self.assertEqual(manifest['version'], '1.10.20')
         enabled = [i for i in manifest['inputs']
                    if i['name'] == 'enabled'][0]
         self.assertIs(enabled['default'], True)

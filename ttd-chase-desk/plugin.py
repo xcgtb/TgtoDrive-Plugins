@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.19"
+__version__ = "1.10.20"
 import contextlib
 import fcntl
 import hashlib
@@ -209,6 +209,141 @@ def _quality_rank(obj, pref):
     ranks = [want.index(str(v).lower()) for v in vals
              if str(v).lower() in want]
     return min(ranks) if ranks else len(want)
+
+
+def _size_bytes(obj):
+    """候选体积（字节）：结构化 size/size_bytes/file_size，数字或
+    「12.3GB」字符串；拿不到返回 0（未知，不参与洗版判断）。"""
+    obj = obj if isinstance(obj, dict) else {}
+    for k in ('size_bytes', 'file_size', 'size'):
+        v = obj.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+            return int(v)
+        if isinstance(v, str):
+            m = re.fullmatch(r'\s*([0-9.]+)\s*([KMGT]?B)?\s*',
+                             v, re.I)
+            if m:
+                mult = {'': 1, 'B': 1, 'KB': 1024, 'MB': 1024 ** 2,
+                        'GB': 1024 ** 3, 'TB': 1024 ** 4}[
+                            (m.group(2) or '').upper()]
+                return int(float(m.group(1)) * mult)
+    return 0
+
+
+def _quality_of(obj):
+    """候选画质（洗版判断）：只读结构化字段+备注/标题里的画质词，
+    集数仍只认本体结构化字段。返回 {res,tag,size,label}，
+    res/tag 0=识别不出。"""
+    obj = obj if isinstance(obj, dict) else {}
+    parts = []
+    for k in ('resolution', 'resolutions', 'source_tags', 'tags',
+              'quality', 'title', 'remark'):
+        v = obj.get(k)
+        if isinstance(v, list):
+            parts += [str(x) for x in v]
+        elif v:
+            parts.append(str(v))
+    text = ' '.join(parts).lower()
+    res = 0
+    for rank, words in ((4, ('2160', '4k', 'uhd')),
+                        (3, ('1080',)), (2, ('720',)),
+                        (1, ('480', '576'))):
+        if any(w in text for w in words):
+            res = rank
+            break
+    tag = 0
+    for rank, words in ((5, ('remux', '原盘')),
+                        (4, ('dolby vision', '杜比视界', ' dv', 'dv ')),
+                        (3, ('hdr10', 'hdr')),
+                        (2, ('hq', '高码', 'high bitrate')),
+                        (1, ('web-dl', 'webdl'))):
+        if any(w in text for w in words):
+            tag = rank
+            break
+    label = {4: '2160p', 3: '1080p', 2: '720p', 1: '480p'}.get(res, '')
+    return {'res': res, 'tag': tag, 'size': _size_bytes(obj),
+            'label': label}
+
+
+def _quality_better(new, old):
+    """洗版判断：能识别出更好才 True。旧版画质没记录/识别不出
+    不洗（不乱转）；分辨率更低不洗；同分辨率画质标签更高、
+    或同画质体积明显更大（≥1.5 倍）才洗。"""
+    if not isinstance(new, dict) or not isinstance(old, dict):
+        return False
+    if not old.get('res') and not old.get('tag') and not old.get('size'):
+        return False
+    if new.get('res', 0) < old.get('res', 0):
+        return False
+    if old.get('res') and new.get('res', 0) > old['res']:
+        return True
+    if new.get('res', 0) == old.get('res', 0) and old.get('res'):
+        if new.get('tag', 0) > old.get('tag', 0):
+            return True
+        if new.get('tag', 0) == old.get('tag', 0) and old.get('size') \
+                and new.get('size', 0) >= old['size'] * 1.5:
+            return True
+    return False
+
+
+def _quality_path(context):
+    return Path((context or {}).get('data_dir') or '.') \
+        / 'chase_quality.json'
+
+
+def _load_quality(context):
+    """已转存版本画质账本 {(订阅,网盘,季): {episode,res,tag,size,
+    source,complete_unknown}}：洗版只跟它比，没记录不洗。"""
+    import json
+    try:
+        doc = json.loads(_quality_path(context).read_text(
+            encoding='utf-8'))
+    except Exception:
+        return {}
+    out = {}
+    if isinstance(doc, dict):
+        for key, ent in doc.items():
+            k = _parse_ledger_key(key)
+            if k and isinstance(ent, dict):
+                out[k] = ent
+    return out
+
+
+def _save_quality(context, quality):
+    import json
+    doc = {'%s|%s|%s' % (sid, target, '' if season is None else season): ent
+           for (sid, target, season), ent in (quality or {}).items()}
+    path = _quality_path(context)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _save_json_locked(path, doc)
+
+
+def _record_quality(context, quality, key, ep, qual, source,
+                    complete_unknown=False):
+    """转存成功记画质账；同集洗版覆盖、更高集覆盖，旧集不回写。"""
+    old = quality.get(key) or {}
+    if (old.get('episode') or 0) > (ep or 0):
+        return
+    quality[key] = {'episode': ep or 0, 'res': qual.get('res', 0),
+                    'tag': qual.get('tag', 0),
+                    'size': qual.get('size', 0), 'source': source,
+                    'complete_unknown': bool(complete_unknown)}
+    try:
+        _save_quality(context, quality)
+    except Exception:
+        pass
+
+
+def _pool_key(season, info, pts, qual, pref_rank=0):
+    """四路统一排序：追新优先（季>已知集数>未知全集包），
+    同集零分优先、其次积分低，再比画质与画质偏好；
+    来源先后不作为排序依据。"""
+    s = _season_key(season)
+    return (-(-1 if s is None else s),
+            1 if _is_complete_unknown(info) else 0,
+            -_known_end(info), pts if pts is not None else 10 ** 9,
+            -(qual or {}).get('res', 0), -(qual or {}).get('tag', 0),
+            pref_rank)
 
 
 def _progress_path(context):
@@ -1080,12 +1215,228 @@ def run(params, context):
     _record_history(context, msg)
     return {"message": msg, "ui": [{"type": "alert", "text": msg, "style": {"tone": "success"}}]}
 
-def chase_fix(params, context=None):
-    """追更：集数由本体识别，只追新集；115/光鸭/123 多网盘分别转存、分别去重。
+def _norm_title(text):
+    return re.sub(r'[^0-9a-z\u4e00-\u9fff]+', '',
+                  str(text or '').lower())
 
-    栖影联动：同一轮里 TG/Re0 候选先转，栖影随后按更新后的已有集数
-    判断，只解锁更新集，跨来源同一集只解锁一次。执行者唯一：
-    本体订阅 manual 只搜候选，栖影插件只做检索/签到，追更统一解锁转存。
+
+def _pansou_fetch(params, context, subs, req, manual):
+    """盘搜检索（与 TG/栖影同轮并行）：经本体 resources/search
+    查 plugin:ttd-pansou:pansou，集数由本体结构化返回。
+    按订阅间隔到期才查、30 分钟缓存，手动强制；报错只记
+    该部失败，不影响其他来源。返回 {sid: {rows,error,skipped}}。"""
+    import json, time
+    from concurrent.futures import ThreadPoolExecutor
+    if params.get('pansou_enabled', True) is False:
+        return {}
+    data_dir = Path((context or {}).get('data_dir') or '.')
+    state_path = data_dir / 'pansou_state.json'
+    try:
+        state = json.loads(state_path.read_text(encoding='utf-8'))
+    except Exception:
+        state = {}
+    if not isinstance(state, dict):
+        state = {}
+    last_check = state.get('last_check') if isinstance(
+        state.get('last_check'), dict) else {}
+    cache = state.get('cache') if isinstance(
+        state.get('cache'), dict) else {}
+    now = int(time.time())
+    out = {}
+    todo = []
+    for sid in sorted(subs):
+        sub = subs[sid]
+        if not sub.get('enabled'):
+            continue
+        if not any(r['target_provider'] in ('115', '123')
+                   for r in _rules_of(sub)):
+            out[sid] = {'rows': [], 'skipped': '盘搜只查 115/123，'
+                        '本订阅网盘不在内'}
+            continue
+        try:
+            interval = max(30, min(int(
+                sub.get('interval_minutes') or 360), 10080))
+        except (TypeError, ValueError):
+            interval = 360
+        hit = cache.get(str(sid)) or {}
+        if not manual and hit.get('rows') is not None \
+                and now - int(hit.get('at') or 0) < 1800:
+            out[sid] = {'rows': hit['rows']}
+            continue
+        if not manual and now - int(last_check.get(str(sid)) or 0) \
+                < interval * 60:
+            out[sid] = {'rows': [], 'skipped':
+                        '未到检查间隔（每%d分钟查），本轮未查' % interval}
+            continue
+        todo.append(sid)
+
+    def fetch(sid):
+        sub = subs[sid]
+        body = {'title': sub.get('title') or '',
+                'media_type': sub.get('media_type') or 'tv',
+                'sources': ['plugin:ttd-pansou:pansou']}
+        tmdb = sub.get('tmdb_id') or sub.get('external_id')
+        try:
+            body['tmdb_id'] = int(tmdb)
+        except (TypeError, ValueError):
+            pass
+        try:
+            resp = req('/api/media/resources/search', 'POST', body)
+        except Exception as exc:
+            return sid, {'rows': [], 'error': str(exc)}
+        data = resp.get('data') if isinstance(resp, dict) else None
+        if not isinstance(data, dict):
+            return sid, {'rows': [], 'error': '盘搜返回格式异常'}
+        errs = data.get('errors') or []
+        if errs:
+            err = errs[0] if isinstance(errs[0], dict) else {}
+            return sid, {'rows': [], 'error': str(
+                err.get('error') or err.get('code') or errs)}
+        return sid, {'rows': data.get('items') or []}
+
+    if todo:
+        with ThreadPoolExecutor(max_workers=min(4, len(todo))) as ex:
+            for sid, res in ex.map(fetch, todo):
+                out[sid] = res
+                if not res.get('error'):
+                    last_check[str(sid)] = now
+                    cache[str(sid)] = {'at': now, 'rows': res['rows']}
+        if len(cache) > 30:
+            for k in sorted(cache, key=lambda k: cache[k].get(
+                    'at', 0))[:-30]:
+                cache.pop(k, None)
+        try:
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            _save_json_locked(state_path, {
+                'last_check': last_check, 'cache': cache})
+        except Exception:
+            pass
+    return out
+
+
+def _hdhaven_prefetch(params, context, subs, req, manual):
+    """栖影预取：与 TG/盘搜同轮并行查栖影候选，供四路统一排序
+    （最新集优先、同集零分优先），避免串行先转付费/旧集。
+    只预取到期订阅，子预算/额度口径与 hdhaven_chase 一致并
+    先行计数；预取不到返回 {}，由 hdhaven_chase 原路报告。"""
+    import json, time
+    from concurrent.futures import ThreadPoolExecutor
+    if params.get('hdhaven_enabled', True) is False:
+        return {}
+    if HDHAVEN_APP_KEY.startswith('__'):
+        return {}
+    token = _hdhaven_token(params, context)
+    if not token:
+        return {}
+    scope = _haven_account_scope(token)
+    if _sibling_quota_exceeded(context, scope=scope):
+        return {}
+    try:
+        budget = int(params.get('hdhaven_daily_budget') or 100)
+    except (TypeError, ValueError):
+        budget = 100
+    if budget <= 0:
+        budget = 100
+    data_dir = Path((context or {}).get('data_dir') or '.')
+    state_path = data_dir / 'hdhaven_state.json'
+    try:
+        state_doc = json.loads(state_path.read_text(encoding='utf-8'))
+    except Exception:
+        state_doc = {}
+    if not isinstance(state_doc, dict):
+        state_doc = {}
+    accounts = state_doc.get('accounts')
+    if not isinstance(accounts, dict):
+        accounts = {}
+        state_doc['accounts'] = accounts
+    state = accounts.get(scope)
+    if not isinstance(state, dict):
+        state = {}
+        accounts[scope] = state
+    if state.get('quota_date') != _today_cst():
+        state['quota_date'] = _today_cst()
+        state['quota_used'] = 0
+    if not isinstance(state.get('last_check'), dict):
+        state['last_check'] = {}
+    if not isinstance(state.get('cache'), dict):
+        state['cache'] = {}
+    now = int(time.time())
+    todo = []
+    for sid in sorted(subs):
+        sub = subs[sid]
+        if not sub.get('enabled'):
+            continue
+        if not (sub.get('tmdb_id') or sub.get('external_id')):
+            continue
+        if not any(r['target_provider'] in ('115', 'guangya')
+                   for r in _rules_of(sub)):
+            continue
+        try:
+            interval = max(30, min(int(
+                sub.get('interval_minutes') or 360), 10080))
+        except (TypeError, ValueError):
+            interval = 360
+        if not manual and now - int(
+                state['last_check'].get(str(sid)) or 0) < interval * 60:
+            continue
+        todo.append(sid)
+    if not todo:
+        return {}
+    # 子预算不够整批就整批不预取，交 hdhaven_chase 原路处理
+    if state.get('quota_used', 0) + len(todo) > budget:
+        return {}
+    state['quota_used'] = state.get('quota_used', 0) + len(todo)
+    try:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        _save_json_locked(state_path, state_doc)
+    except Exception:
+        return {}
+
+    def fetch(sid):
+        sub = subs[sid]
+        try:
+            resp = req('/api/media/resources/search', 'POST', {
+                'title': sub.get('title') or '',
+                'media_type': sub.get('media_type') or 'tv',
+                'tmdb_id': int(sub.get('tmdb_id')
+                               or sub.get('external_id')),
+                'sources': ['plugin:ttd-hdhaven:hdhaven']})
+        except Exception as exc:
+            return sid, {'rows': [], 'error': str(exc)}
+        data = resp.get('data') if isinstance(resp, dict) else None
+        if not isinstance(data, dict):
+            return sid, {'rows': [], 'error': '栖影返回格式异常'}
+        errs = data.get('errors') or []
+        if errs:
+            err = errs[0] if isinstance(errs[0], dict) else {}
+            if err.get('error_code') == 'quota_exceeded' or \
+                    'DAILY_QUOTA' in str(err.get('error') or ''):
+                return sid, {'rows': [], 'error': 'DAILY_QUOTA'}
+            return sid, {'rows': [], 'error': str(
+                err.get('error') or err.get('code') or errs)}
+        return sid, {'rows': data.get('items') or []}
+
+    out = {}
+    with ThreadPoolExecutor(max_workers=min(4, len(todo))) as ex:
+        for sid, res in ex.map(fetch, todo):
+            out[sid] = res
+    if any(r.get('error') == 'DAILY_QUOTA' for r in out.values()):
+        state['quota_used'] = budget
+        _mark_sibling_quota(context, scope)
+        try:
+            _save_json_locked(state_path, state_doc)
+        except Exception:
+            pass
+    return out
+
+
+def chase_fix(params, context=None):
+    """追更：集数由本体识别；115/光鸭/123 多网盘分别转存、分别去重。
+
+    四路来源 TG/Re0/栖影/盘搜同轮并行检索、汇总排序：追新优先
+    （最新集优先），同集零分/免费优先、其次积分低，来源先后不
+    作为判断依据；集齐不自动停追，能识别更好版本才洗版。
+    执行者唯一：本体订阅只搜候选，追更统一解锁转存。
     """
     import json, urllib.request
     context = context or {}
@@ -1119,6 +1470,14 @@ def chase_fix(params, context=None):
             if only_sub is None or s['id'] == only_sub}
     # 检索走逐部手动 run（本体停用时 run-due 不产候选，手动 run
     # 产候选且上限0挡付费转存）：手动/单部全查，定时只查到期。
+    # 盘搜/栖影与 TG/Re0 同轮并行检索，不串行等一路没新集才查
+    # 下一路；结果汇总后统一排序，来源先后不决定谁先转。
+    from concurrent.futures import ThreadPoolExecutor as _Pool
+    _bg = _Pool(max_workers=2)
+    _pansou_fut = _bg.submit(_pansou_fetch, params, context, subs,
+                             req, manual)
+    _haven_fut = _bg.submit(_hdhaven_prefetch, params, context, subs,
+                            req, manual)
     run_due_err = None
     for _sid in sorted(subs):
         _sub = subs[_sid]
@@ -1133,6 +1492,15 @@ def chase_fix(params, context=None):
             # 检索失败不吞：下面只是已有候选，不冒充本轮已检索
             run_due_err = exc
     cands = _rows(req('/api/media/subscriptions/candidates?limit=200'))
+    try:
+        pansou_rows = _pansou_fut.result()
+    except Exception:
+        pansou_rows = {}
+    try:
+        haven_prefetch = _haven_fut.result()
+    except Exception:
+        haven_prefetch = {}
+    _bg.shutdown(wait=False)
     # 本体本轮已转的（已解锁免费包上限0也可能被本体转）同部同
     # 网盘本轮不再转第二份，防整包重复
     body_done = set()
@@ -1157,6 +1525,7 @@ def chase_fix(params, context=None):
     progress = _load_progress(context)
     have = dict(progress)
     complete = _load_complete(context)
+    quality = _load_quality(context)
     progress_dirty = False
     complete_dirty = False
     for c in cands:
@@ -1176,6 +1545,15 @@ def chase_fix(params, context=None):
                 have[key] = _known_end(info)
                 progress[key] = _known_end(info)
                 progress_dirty = True
+            # 已转候选画质入账作洗版基准（只记不低于已有集的）
+            if _known_end(info) >= have.get(key, 0):
+                _q = _quality_of(c.get('candidate') or {})
+                if _q['res'] or _q['tag'] or _q['size']:
+                    _record_quality(
+                        context, quality, key, _known_end(info), _q,
+                        str((c.get('candidate') or {}).get('source')
+                            or 'TG/Re0'),
+                        _is_complete_unknown(info))
     # 栖影账本：本插件经栖影转存过的集数并入已有集数，跨来源去重
     data_dir = Path(context.get('data_dir') or '.')
     ledger_path = data_dir / 'hdhaven_ledger.json'
@@ -1207,7 +1585,7 @@ def chase_fix(params, context=None):
             _save_complete(context, complete)
         except Exception:
             pass
-    best = {}
+    pool = {}  # (sid,target) -> [候选条目]，四路统一排序
     # 运行记录详细明细：每部剧每个网盘查了多少候选、最新集、跳过原因、积分
     detail = {}
     for _sid, _sub in subs.items():
@@ -1281,19 +1659,30 @@ def chase_fix(params, context=None):
             cap = _cap_for(subs[sid], rule)
             st['cap'] = cap
             _hkey = _have_key(sid, target, info['season'])
+            _qual = _quality_of(cand)
+            _wash = False
             if _is_complete_unknown(info):
-                # 全集集数未知：已有完结标记或已有集数时不重复转
-                # 整包（等已知集数候选追更高集）；一集没有时转
-                # 一次并记标记
-                if _hkey in complete:
-                    _reason(st, '已有全集（集数未知），不重复转整包')
-                    continue
-                if have.get(_hkey, 0):
-                    _reason(st, '已有集数，全集集数未知不重复转整包')
-                    continue
-            elif e <= have.get(_hkey, 0):
-                _reason(st, '已有集数不低于候选')
+                # 全集集数未知：已有完结标记/已有集数时不重复转
+                # 整包，除非能识别出更好版本洗版；一集没有时转
+                # 一次并记标记。集齐不自动停追。
+                if _hkey in complete or have.get(_hkey, 0):
+                    if _quality_better(_qual, quality.get(_hkey)):
+                        _wash = True
+                    else:
+                        _reason(st, '已有全集（集数未知），'
+                                '无更好版本不重复转整包')
+                        continue
+            elif e < have.get(_hkey, 0):
+                _reason(st, '已有集数高于候选')
                 continue
+            elif e == have.get(_hkey, 0) and e:
+                # 同集洗版：能识别更好版本才转，低于/等于/识别
+                # 不出不乱转
+                if _quality_better(_qual, quality.get(_hkey)):
+                    _wash = True
+                else:
+                    _reason(st, '已有同集，无更好版本不洗版')
+                    continue
             if pts is None:
                 _reason(st, '价格未知')
                 continue
@@ -1304,56 +1693,284 @@ def chase_fix(params, context=None):
                 _reason(st, '积分超上限')
                 continue
             _season = _season_key(info['season'])
-            # 已知集数优先于未知全集包，同季先选真实集数
-            key = (-(-1 if _season is None else _season),
-                   1 if _is_complete_unknown(info) else 0,
-                   -_known_end(info), _quality_rank(cand, pref), pts)
-            bkey = (sid, target)
-            if bkey not in best or key < best[bkey][0]:
-                best[bkey] = (key, c, e, pts, _season,
-                              _is_complete_unknown(info))
+            pool.setdefault((sid, target), []).append({
+                'kind': 'tg', 'source_label': 'TG/Re0',
+                'key': _pool_key(_season, info, pts, _qual,
+                                 _quality_rank(cand, pref)),
+                'c': c, 'cand': cand, 'e': e, 'pts': pts,
+                'season': _season,
+                'comp_unknown': _is_complete_unknown(info),
+                'wash': _wash, 'qual': _qual, 'info': info})
+    # ---- 盘搜候选入池（只接 115/123 分享，磁力/ED2K 不进）----
+    pansou_detail = {}
+    pansou_ledger_path = data_dir / 'pansou_ledger.json'
+    try:
+        pansou_ledger = json.loads(
+            pansou_ledger_path.read_text(encoding='utf-8'))
+    except Exception:
+        pansou_ledger = {}
+    if not isinstance(pansou_ledger, dict):
+        pansou_ledger = {}
+    if params.get('pansou_enabled', True) is False:
+        pansou_lines = ['盘搜联动已关闭，跳过']
+    else:
+        pansou_lines = []
+        for sid in sorted(subs):
+            sub = subs[sid]
+            if not sub.get('enabled'):
+                continue
+            got = pansou_rows.get(sid)
+            if got is None:
+                continue
+            if got.get('error'):
+                pansou_lines.append('盘搜·《%s》查询失败：%s'
+                                    % (sub.get('title'), got['error']))
+                continue
+            if got.get('skipped'):
+                pansou_lines.append('盘搜·《%s》跳过：%s'
+                                    % (sub.get('title'), got['skipped']))
+                continue
+            rows = got.get('rows') or []
+            for rule in _rules_of(sub):
+                target = rule['target_provider']
+                if target not in ('115', '123'):
+                    continue
+                st = {'count': 0, 'latest': (-1, 0), 'reasons': {},
+                      'have': _have_text(have, sid, target, complete)}
+                pansou_detail[(sid, target)] = st
+                pref = {**_pref_dict(sub), **_pref_dict(rule)}
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
+                    if (row.get('provider') or '').strip() != target:
+                        continue
+                    url = str(row.get('share_url') or '').strip()
+                    if not url or url.startswith(('magnet:', 'ed2k:')):
+                        continue
+                    st['count'] += 1
+                    # 剧名包含校验防同名误匹配（盘搜按剧名搜）
+                    if _norm_title(sub.get('title')) not in _norm_title(
+                            row.get('title')):
+                        _reason(st, '剧名不符')
+                        continue
+                    info = _row_episode(row)
+                    e = info['end']
+                    _season = _season_key(info['season'])
+                    if _is_complete_unknown(info):
+                        st['latest_complete'] = True
+                    elif e:
+                        st['latest'] = max(
+                            st['latest'],
+                            (-1 if _season is None else _season, e))
+                    if (sid, target) in body_done:
+                        _reason(st, '本体本轮已转存，不重复转')
+                        continue
+                    if _season_mismatch(sub, info['season']):
+                        _reason(st, '季号不符')
+                        continue
+                    if (pansou_ledger.get(url) or {}).get('transferred'):
+                        _reason(st, '该链接已转存')
+                        continue
+                    sharer = (pref.get('sharer') or '').strip()
+                    if sharer and sharer not in (row.get('sharer') or ''):
+                        _reason(st, '分享者不符')
+                        continue
+                    kws = pref.get('must_contain') or \
+                        rule.get('must_contain') or []
+                    text = ' '.join(str(row.get(k) or '') for k in
+                                    ('title', 'remark'))
+                    if kws and not all(k.lower() in text.lower()
+                                       for k in kws):
+                        _reason(st, '必含关键词不符')
+                        continue
+                    if not e:
+                        _reason(st, '集数未知')
+                        continue
+                    _hkey = _have_key(sid, target, info['season'])
+                    _qual = _quality_of(row)
+                    _wash = False
+                    if _is_complete_unknown(info):
+                        if _hkey in complete or have.get(_hkey, 0):
+                            if _quality_better(_qual,
+                                               quality.get(_hkey)):
+                                _wash = True
+                            else:
+                                _reason(st, '已有全集（集数未知），'
+                                        '无更好版本不重复转整包')
+                                continue
+                    elif e < have.get(_hkey, 0):
+                        _reason(st, '已有集数高于候选')
+                        continue
+                    elif e == have.get(_hkey, 0) and e:
+                        if _quality_better(_qual, quality.get(_hkey)):
+                            _wash = True
+                        else:
+                            _reason(st, '已有同集，无更好版本不洗版')
+                            continue
+                    pool.setdefault((sid, target), []).append({
+                        'kind': 'pansou', 'source_label': '盘搜',
+                        'key': _pool_key(_season, info, 0, _qual,
+                                         _quality_rank(row, pref)),
+                        'row': row, 'url': url, 'e': e, 'pts': 0,
+                        'season': _season,
+                        'comp_unknown': _is_complete_unknown(info),
+                        'wash': _wash, 'qual': _qual, 'info': info})
+    for entries in pool.values():
+        entries.sort(key=lambda x: x['key'])
+
+    # ---- 栖影优先判断：栖影有更新集、或同集更便宜（含零分）时
+    # TG/盘搜先让位，栖影转完没转成再顺位兜底；反之 TG/盘搜
+    # 先转，栖影随后按已有集数去重。排序只看集数与积分。----
+    haven_best = {}
+    for sid, got in (haven_prefetch or {}).items():
+        sub = subs.get(sid)
+        if not sub or got.get('error'):
+            continue
+        for rule in _rules_of(sub):
+            target = rule['target_provider']
+            if target not in ('115', 'guangya'):
+                continue
+            cap = _cap_for(sub, rule, _global_cap(params))
+            for row in got.get('rows') or []:
+                if not isinstance(row, dict):
+                    continue
+                if (row.get('provider') or '').strip() != target:
+                    continue
+                if '离线到' in (row.get('remark') or ''):
+                    continue
+                info = _row_episode(row)
+                if _season_mismatch(sub, info['season']):
+                    continue
+                _hkey = _have_key(sid, target, info['season'])
+                _qual = _quality_of(row)
+                if _is_complete_unknown(info):
+                    if (_hkey in complete or have.get(_hkey, 0)) and \
+                            not _quality_better(_qual,
+                                                quality.get(_hkey)):
+                        continue
+                elif info['end'] < have.get(_hkey, 0):
+                    continue
+                elif info['end'] == have.get(_hkey, 0) and info['end']:
+                    if not _quality_better(_qual, quality.get(_hkey)):
+                        continue
+                _price, _owned, cost = _price_of(row)
+                if cost is not None and cost > cap:
+                    continue
+                cand_key = _pool_key(info['season'], info, cost,
+                                     _qual)
+                bkey = (sid, target)
+                if bkey not in haven_best or \
+                        cand_key < haven_best[bkey][0]:
+                    haven_best[bkey] = (cand_key, info, cost)
+    defer = set()
+    for bkey, entries in pool.items():
+        hb = haven_best.get(bkey)
+        if not hb or not entries:
+            continue
+        top = entries[0]
+        h_info, h_cost = hb[1], hb[2]
+        h_rank = (-1 if _season_key(h_info['season']) is None
+                  else _season_key(h_info['season']),
+                  _known_end(h_info))
+        t_rank = (-1 if top['season'] is None else top['season'],
+                  0 if top['comp_unknown'] else top['e'])
+        if h_rank > t_rank or (h_rank == t_rank
+                               and h_cost is not None
+                               and h_cost < top['pts']):
+            defer.add(bkey)
+
     lines = []
     if manual:
-        lines.append('手动立即追更：栖影不受检查间隔限制，'
+        lines.append('手动立即追更：栖影/盘搜不受检查间隔限制，'
                      '积分/额度/暂停/去重照常')
     if run_due_err is not None:
         lines.append('本体检索失败（%s）：以下为已有候选结果，'
                      '不代表本轮已检索到最新集' % run_due_err)
     transfer_result = {}
-    for (sid, target), (key, c, e, pts, season,
-                        comp_unknown) in sorted(best.items()):
-        cand = c.get('candidate') or {}
-        ep_txt = _ep_text(season, e, comp_unknown)
-        try:
-            r = req('/api/media/resources/transfer', 'POST',
-                    {'source': cand.get('source'), 'provider': cand.get('provider'),
-                     'target_provider': target,
-                     'slug': cand.get('slug'), 'share_url': cand.get('share_url'),
-                     'candidate_item_id': c['id']})
-            transfer_result[(sid, target)] = (
-                '已转存%s，%s分：%s' % (ep_txt, pts, r.get('message', '已转存')))
-            hkey = _have_key(sid, target, season)
-            if comp_unknown:
-                # 哨兵只记完结标记，不写进度、不挡更高已知集数
+
+    def transfer_pool(bkey, entries):
+        """按统一排序顺位转存：首选失败试下一个；成功记进度/
+        完结标记/画质账，洗版不降进度。"""
+        sid, target = bkey
+        fails = []
+        for ent in entries:
+            ep_txt = _ep_text(ent['season'], ent['e'],
+                              ent['comp_unknown'])
+            wash_txt = '洗版' if ent['wash'] else ''
+            try:
+                if ent['kind'] == 'pansou':
+                    body = {'source': 'plugin:ttd-pansou:pansou',
+                            'provider': target,
+                            'target_provider': target,
+                            'share_url': ent['url']}
+                    if ent['row'].get('password'):
+                        body['password'] = ent['row']['password']
+                    r = req('/api/media/resources/transfer',
+                            'POST', body)
+                else:
+                    cand = ent['cand']
+                    r = req('/api/media/resources/transfer', 'POST',
+                            {'source': cand.get('source'),
+                             'provider': cand.get('provider'),
+                             'target_provider': target,
+                             'slug': cand.get('slug'),
+                             'share_url': cand.get('share_url'),
+                             'candidate_item_id': ent['c']['id']})
+            except Exception as exc:
+                fails.append('%s%s%s转存失败（%s分）：%s'
+                             % (ent['source_label'], wash_txt, ep_txt,
+                                ent['pts'], exc))
+                continue
+            hkey = _have_key(sid, target, ent['season'])
+            if ent['comp_unknown']:
                 _mark_complete(complete, hkey, None)
                 try:
                     _save_complete(context, complete)
                 except Exception:
                     pass
-            else:
-                have[hkey] = max(have.get(hkey, 0), e)
-                progress[hkey] = have[hkey]
+            elif ent['e'] > have.get(hkey, 0):
+                have[hkey] = ent['e']
+                progress[hkey] = ent['e']
                 try:
                     _save_progress(context, progress)
                 except Exception:
                     pass
-        except Exception as exc:
-            transfer_result[(sid, target)] = (
-                '%s转存失败（%s分）：%s' % (ep_txt, pts, exc))
+            _record_quality(context, quality, hkey,
+                            0 if ent['comp_unknown'] else ent['e'],
+                            ent['qual'], ent['source_label'],
+                            ent['comp_unknown'])
+            if ent['kind'] == 'pansou':
+                pansou_ledger[ent['url']] = {
+                    'transferred': True, 'subscription_id': sid,
+                    'target': target, 'season': ent['season'],
+                    'episode': 0 if ent['comp_unknown'] else ent['e']}
+                try:
+                    pansou_ledger_path.parent.mkdir(
+                        parents=True, exist_ok=True)
+                    _save_json_locked(pansou_ledger_path,
+                                      pansou_ledger)
+                except Exception:
+                    pass
+            msg = r.get('message', '已转存') if isinstance(r, dict) \
+                else '已转存'
+            result = ('%s已%s转存%s，%s分：%s'
+                      % (ent['source_label'], wash_txt, ep_txt,
+                         ent['pts'], msg))
+            if fails:
+                result += '（顺位兜底，前选失败：%s）' % '；'.join(fails)
+            transfer_result[bkey] = result
+            return result
+        if fails:
+            transfer_result[bkey] = '；'.join(fails)
+        return transfer_result.get(bkey)
+
+    for bkey in sorted(pool):
+        if bkey not in defer:
+            transfer_pool(bkey, pool[bkey])
     for sid in sorted(subs):
         sub = subs[sid]
         if not sub.get('enabled'):
-            lines.append('《%s》已暂停，跳过（未查 TG/Re0、栖影）'
+            lines.append('《%s》已暂停，跳过（未查 TG/Re0、栖影、盘搜）'
                          % sub.get('title'))
             continue
         if not _rules_of(sub):
@@ -1380,6 +1997,8 @@ def chase_fix(params, context=None):
                        else '上限%s分' % st['cap'])
             if (sid, target) in transfer_result:
                 result = transfer_result[(sid, target)]
+            elif (sid, target) in defer:
+                result = '栖影有更新/更便宜候选，本轮先由栖影转'
             elif not st['count']:
                 result = '无候选，跳过'
             else:
@@ -1392,8 +2011,59 @@ def chase_fix(params, context=None):
                 '%s；%s' % (sub.get('title'), disk_label.get(target, target),
                             src, st['count'], latest, st['have'],
                             pts_txt, result))
-    lines += hdhaven_chase(params, context, subs, have, _rules_of, disk_label,
-                           req, ledger, ledger_path, complete)
+    # 盘搜明细行
+    for (sid, target) in sorted(pansou_detail):
+        sub = subs[sid]
+        st = pansou_detail[(sid, target)]
+        _ls, _le = st['latest']
+        latest = _ep_text(_ls if _ls >= 0 else None, _le) \
+            if _le else '集数未知'
+        if st.get('latest_complete'):
+            latest = (latest + '、全集（集数未知）'
+                      if _le else '全集（集数未知）')
+        if (sid, target) in transfer_result and \
+                transfer_result[(sid, target)].startswith('盘搜'):
+            result = transfer_result[(sid, target)]
+        elif (sid, target) in defer:
+            result = '栖影有更新/更便宜候选，本轮先由栖影转'
+        elif not st['count']:
+            result = '无候选，跳过'
+        else:
+            why = '、'.join(
+                '%s%s' % (k, '×%d' % v if v > 1 else '')
+                for k, v in st['reasons'].items()) or '无新集'
+            result = '无新集，跳过：' + why
+        pansou_lines.append(
+            '盘搜·《%s》→%s：来源盘搜，候选%d条，最新%s，已有%s，'
+            '0分；%s' % (sub.get('title'),
+                         disk_label.get(target, target),
+                         st['count'], latest, st['have'], result))
+    lines += pansou_lines
+    lines += hdhaven_chase(params, context, subs, have, _rules_of,
+                           disk_label, req, ledger, ledger_path,
+                           complete, quality=quality,
+                           prefetched=haven_prefetch)
+    # 栖影让位兜底：栖影没转成（失败/跳过）时顺位转 TG/盘搜候选
+    for bkey in sorted(defer):
+        sid, target = bkey
+        entries = [e for e in pool.get(bkey, [])
+                   if e['comp_unknown']
+                   and _have_key(sid, target, e['season'])
+                   not in complete
+                   or not e['comp_unknown']
+                   and (e['e'] > have.get(
+                       _have_key(sid, target, e['season']), 0)
+                        or (e['wash'] and e['e'] == have.get(
+                            _have_key(sid, target, e['season']), 0)
+                            and _quality_better(
+                                e['qual'], quality.get(_have_key(
+                                    sid, target, e['season'])))))]
+        if entries:
+            result = transfer_pool(bkey, entries)
+            if result:
+                lines.append('顺位兜底·《%s》→%s：%s'
+                             % (subs[sid].get('title'),
+                                disk_label.get(target, target), result))
     return '追更完成：\n' + '\n'.join(lines)
 
 
@@ -1429,7 +2099,8 @@ def _global_cap(params):
 
 
 def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
-                  req, ledger, ledger_path, complete=None):
+                  req, ledger, ledger_path, complete=None,
+                  quality=None, prefetched=None):
     """栖影联动：按订阅 TMDB 查栖影，只追新集，积分三级上限内解锁转存。
 
     额度优化：按订阅 interval_minutes 到期才查（心跳 5 分钟只扫到期），
@@ -1449,6 +2120,9 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
     manual_force = bool(params.get('manual_force'))
     if complete is None:
         complete = _load_complete(context)
+    if quality is None:
+        quality = _load_quality(context)
+    prefetched = prefetched or {}
     lines = []
     token = _hdhaven_token(params, context)
     scope = _haven_account_scope(token)
@@ -1458,7 +2132,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         _save_json_locked(ledger_path, ledger)
 
     def do_transfer(desc, sid, target, e, slug, url, code, reused,
-                    season=None, ledger_key=None):
+                    season=None, ledger_key=None, qual=None):
         """转存并记账；已有链接复用不解锁、不占本轮解锁名额。
         失败进待转存队列退避重试（5/15/30/60 分钟），不依赖
         候选再次出现或检查间隔到期。账本条目带当前账号 scope。"""
@@ -1523,6 +2197,10 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         except Exception:
             saved = False
         hkey = _have_key(sid, target, season)
+        if qual:
+            _record_quality(context, quality, hkey,
+                            0 if _comp_unknown else e, qual, '栖影',
+                            _comp_unknown)
         if _comp_unknown:
             # 哨兵只记完结标记，不写进度、不挡更高已知集数
             _mark_complete(complete, hkey, None)
@@ -1777,7 +2455,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             _iv = max(30, min(int(_sub.get('interval_minutes') or 360), 10080))
         except (TypeError, ValueError):
             _iv = 360
-        if manual_force or now - int(state['last_check'].get(str(_sid)) or 0) >= _iv * 60:
+        if manual_force or _sid in prefetched or now - int(state['last_check'].get(str(_sid)) or 0) >= _iv * 60:
             _due = True
             break
     if not _due:
@@ -1841,17 +2519,31 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             interval = 360
         interval = max(30, min(interval, 10080))
         last = int(state['last_check'].get(str(sid)) or 0)
-        if not manual_force and now - last < interval * 60:
+        if not manual_force and sid not in prefetched and now - last < interval * 60:
             skipped_not_due += 1
             lines.append('栖影·《%s》跳过：未到检查间隔（每%d分钟查，'
                          '约%d分钟后再查），本轮未查最新集'
                          % (sub.get('title'), interval,
                             max(0, interval - (now - last) // 60)))
             continue
-        # 一部剧一次查询（不带 pan），本地分网盘；30 分钟缓存
+        # 一部剧一次查询（不带 pan），本地分网盘；30 分钟缓存。
+        # 同轮预取到的直接用（已计数，不重复查栖影刷额度）。
         cache_key = 'v2:%s:%s' % (tmdb, sub.get('media_type') or 'tv')
         hit = state['cache'].get(cache_key) or {}
-        if not manual_force and hit.get('rows') is not None and now - int(hit.get('at') or 0) < 1800:
+        pre = prefetched.get(sid)
+        if pre is not None and pre.get('error'):
+            if pre['error'] == 'DAILY_QUOTA':
+                lines.append('栖影·%s 跳过：今日额度已用完（零点重置）'
+                             % sub.get('title'))
+            else:
+                lines.append('栖影·%s 查询失败：%s'
+                             % (sub.get('title'), pre['error']))
+            save_state()
+            continue
+        if pre is not None:
+            rows = pre.get('rows') or []
+            state['cache'][cache_key] = {'at': now, 'rows': rows}
+        elif not manual_force and hit.get('rows') is not None and now - int(hit.get('at') or 0) < 1800:
             rows = hit['rows']
         else:
             # 经本体检索栖影：集数由本体解析成结构化字段，插件不解析文本
@@ -1933,15 +2625,22 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                               row, info, price, owned, cost))
             # 先过滤不可用候选再选：最新集超限/未知价/余额不足时
             # 改选可用新集；排序季>已知集数>未知全集包>画质>价格
-            cands.sort(key=lambda x: (-(-1 if x[0] is None else x[0]),
-                                      1 if _is_complete_unknown(x[5])
-                                      else 0,
-                                      -_known_end(x[5]), x[2], x[3]))
+            # 四路统一口径：追新优先，同集零分优先、其次积分低
+            cands.sort(key=lambda x: _pool_key(
+                x[0], x[5], x[8], _quality_of(x[4]), x[2]))
             def _is_new(c):
                 _k = _have_key(sid, target, c[0])
                 if _is_complete_unknown(c[5]):
-                    return _k not in complete and not have.get(_k, 0)
-                return c[1] > have.get(_k, 0)
+                    if _k not in complete and not have.get(_k, 0):
+                        return True
+                    return _quality_better(_quality_of(c[4]),
+                                           quality.get(_k))
+                if c[1] > have.get(_k, 0):
+                    return True
+                # 同集洗版：能识别更好版本才转
+                return bool(c[1] and c[1] == have.get(_k, 0)
+                            and _quality_better(_quality_of(c[4]),
+                                                quality.get(_k)))
             new = [c for c in cands if _is_new(c)]
             have_txt = _have_text(have, sid, target, complete)
             if not new:
@@ -2062,7 +2761,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 if code and 'password=' not in url:
                     url += ('&' if '?' in url else '?') + 'password=' + code
                 do_transfer(desc, sid, target, e, slug, url, code, True,
-                            season=season, ledger_key=ent_key)
+                            season=season, ledger_key=ent_key,
+                            qual=_quality_of(row))
                 continue
             # 发请求前预留本轮名额与子预算，并落账解锁尝试：
             # 转存失败/进程中断也不丢计数，结果不明下轮先核对。
@@ -2164,7 +2864,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 pass  # 已扣分，先转存；do_transfer 会再尝试落账
             save_state()
             do_transfer(desc, sid, target, e, slug, url, code, False,
-                        season=season, ledger_key=ledger_key)
+                        season=season, ledger_key=ledger_key,
+                        qual=_quality_of(row))
     save_state()
     used = state.get('quota_used', 0)
     if used >= budget:
@@ -2297,6 +2998,7 @@ def _settings_dict(params, context):
     return {
         'enabled': _plugin_enabled(params),
         'hdhaven_enabled': params.get('hdhaven_enabled', True) is not False,
+        'pansou_enabled': params.get('pansou_enabled', True) is not False,
         'hdhaven_global_max_points': _global_cap(params),
         'token_saved': bool(str(params.get('token') or '').strip()),
         'hdhaven_token_saved': bool(
@@ -2614,6 +3316,8 @@ def _save_settings(params, payload, context):
     elif str(payload.get('hdhaven_token') or '').strip():
         new['hdhaven_token'] = str(payload['hdhaven_token']).strip()
     new['hdhaven_enabled'] = bool(payload.get('hdhaven_enabled', True))
+    if 'pansou_enabled' in payload:
+        new['pansou_enabled'] = bool(payload.get('pansou_enabled'))
     try:
         _pts = payload.get('hdhaven_global_max_points')
         if isinstance(_pts, bool) or (
@@ -2641,6 +3345,7 @@ def _save_settings(params, payload, context):
     return {'message': '设置已保存', 'settings': {
         'enabled': new['enabled'],
         'hdhaven_enabled': new['hdhaven_enabled'],
+        'pansou_enabled': new.get('pansou_enabled', True) is not False,
         'hdhaven_global_max_points': pts,
         'token_saved': bool((new.get('token') or '').strip()),
         'hdhaven_token_saved': bool((new.get('hdhaven_token') or '').strip())}}
