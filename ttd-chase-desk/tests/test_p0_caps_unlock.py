@@ -91,7 +91,8 @@ class TgCase(unittest.TestCase):
 
         def fake_urlopen(req, timeout=None):
             url = req.full_url
-            if url.endswith('/run-due'):
+            if '/subscriptions/' in url and '/candidates' not in url:
+                # 护栏 PATCH + 逐部手动 run 检索
                 return FakeResp({'success': True})
             if '/candidates' in url:
                 return FakeResp({'data': [cand]})

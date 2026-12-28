@@ -290,6 +290,12 @@ function renderHistory(h) {
             ['触发', b.trigger_type === 'scheduled' ? '定时' : '手动'],
             ['候选', String(b.selected_count == null ? 0 : b.selected_count)],
             ['转存', String(b.transferred_count == null ? 0 : b.transferred_count)],
+            ['明细', (b.details || []).map((d) =>
+              [d.status, d.source, d.episode, d.points,
+               DISKS[d.target] || d.target || '',
+               d.sharer ? '分享者 ' + d.sharer : '',
+               d.remark || ''].filter(Boolean).join(' · ')).join('\n') ||
+              '无候选明细（本体未给来源/集数/积分）'],
             ['完整结果', b.message || '']]) + '</div>';
       }).join('') + '</div>';
   }
@@ -348,7 +354,7 @@ function renderSettings() {
     '" autocomplete="off"></label>' +
     '<div class="cd-checks"><label><input type="checkbox" id="set-enabled"' +
     (s.enabled === false ? '' : ' checked') +
-    '> 追更总开关（关掉后心跳和立即追更都不查不转）</label></div>' +
+    '> 追更总开关（关掉后心跳、立即追更、立即检查都不查不转）</label></div>' +
     '<div class="cd-checks"><label><input type="checkbox" id="set-hd-enabled"' +
     (s.hdhaven_enabled ? ' checked' : '') + '> 栖影联动</label></div>' +
     '<label>栖影全局积分上限<input type="number" id="set-hd-points" min="0" step="1" value="' +
@@ -541,7 +547,7 @@ function confirmCheck(id) {
   const x = (data.subs || []).find((v) => v.id === id);
   if (!x) return;
   modal('立即检查', '<p>检查《' + esc(x.title) +
-    '》。本体检查可能转存、可能扣分。</p>',
+    '》。插件统一检查转存，按集数去重和积分上限，可能扣分。</p>',
     '<button type="button" class="cd-btn" id="chk-cancel">取消</button>' +
     '<button type="button" class="cd-btn primary" id="chk-ok">确认立即检查</button>');
   $('#chk-cancel').addEventListener('click', closeModal);

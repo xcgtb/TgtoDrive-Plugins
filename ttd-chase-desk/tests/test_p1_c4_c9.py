@@ -65,10 +65,12 @@ class TgCase(unittest.TestCase):
         def fake_urlopen(req, timeout=None):
             url = req.full_url
             self.urls.append(url)
-            if url.endswith('/run-due'):
+            if url.endswith('/run'):
                 if run_due_fail:
                     return FakeResp({'success': False,
                                      'message': '到期检索炸了'})
+                return FakeResp({'success': True})
+            if '/subscriptions/' in url and '/candidates' not in url:
                 return FakeResp({'success': True})
             if '/candidates' in url:
                 return FakeResp({'data': cands})
@@ -490,7 +492,7 @@ class TestC8RunDueFailure(TgCase):
     def test_run_due_failure_reported_partial(self):
         msg = self.run_chase([sub()], [tg_cand(1, 'skipped', 1, 5)],
                              run_due_fail=True)
-        self.assertIn('到期检索失败', msg)
+        self.assertIn('本体检索失败', msg)
         self.assertIn('已有候选', msg)
         self.assertEqual(1, len(self.transfers), msg)
 

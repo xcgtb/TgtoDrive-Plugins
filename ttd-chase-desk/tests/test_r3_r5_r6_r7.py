@@ -68,7 +68,7 @@ class PriceAndQuota(chase.HavenCase):
         self.assertTrue((self.data_dir / 'manual_force.json').exists())
 
         def fake_http(req, **kwargs):
-            data = b'{}' if req.full_url.endswith('run-due') else b'[]'
+            data = b'{}' if '/subscriptions/' in req.full_url and '/candidates' not in req.full_url else b'[]'
             return io.BytesIO(data)
 
         with mock.patch('urllib.request.urlopen', side_effect=fake_http):
@@ -212,7 +212,7 @@ class R5Manual(chase.HavenCase):
                           'manual_force': manual_force}
 
                 def fake_http(req, **kwargs):
-                    data = b'{}' if req.full_url.endswith('run-due') else b'[]'
+                    data = b'{}' if '/subscriptions/' in req.full_url and '/candidates' not in req.full_url else b'[]'
                     return io.BytesIO(data)
 
                 with mock.patch('urllib.request.urlopen',
@@ -248,7 +248,7 @@ class R5Manual(chase.HavenCase):
 
         def fake_http(req, **kwargs):
             url = req.full_url
-            if url.endswith('/run-due'):
+            if '/subscriptions/' in url and '/candidates' not in url:
                 return chase.FakeResp({'success': True})
             if '/candidates' in url:
                 return chase.FakeResp({'data': []})
@@ -568,7 +568,7 @@ class EnabledSwitch(chase.HavenCase):
 
     def test_default_on_and_settings_roundtrip(self):
         manifest = json.loads((ROOT / 'plugin.json').read_text())
-        self.assertEqual(manifest['version'], '1.10.17')
+        self.assertEqual(manifest['version'], '1.10.18')
         enabled = [i for i in manifest['inputs']
                    if i['name'] == 'enabled'][0]
         self.assertIs(enabled['default'], True)
@@ -600,7 +600,7 @@ class EnabledSwitch(chase.HavenCase):
 
         def fake_http(req, **kwargs):
             urls.append((req.get_method(), req.full_url))
-            if req.full_url.endswith('run-due'):
+            if '/subscriptions/' in req.full_url and '/candidates' not in req.full_url:
                 return chase.FakeResp({'success': True})
             return chase.FakeResp({'data': []})
 
@@ -610,7 +610,7 @@ class EnabledSwitch(chase.HavenCase):
         self.assertIn('追更完成', out['message'])
         self.assertFalse(any('hdhaven.com' in u for _m, u in urls), urls)
         self.assertFalse(any(m == 'POST' and 'subscriptions' in u
-                             and 'run-due' not in u for m, u in urls), urls)
+                             for m, u in urls), urls)
 
 
 if __name__ == '__main__':

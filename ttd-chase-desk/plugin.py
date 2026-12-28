@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.17"
+__version__ = "1.10.18"
 import contextlib
 import fcntl
 import hashlib
@@ -732,6 +732,185 @@ def _plugin_enabled(params):
         and value.strip().lower() in ('off', 'disabled'))
 
 
+def _guard_path(context):
+    return Path((context or {}).get('data_dir') or '.') / 'body_guard.json'
+
+
+def _load_guard(context):
+    """本体护栏账本：{订阅id: {enabled: 用户 intended 状态,
+    caps: 原始积分上限快照}}。本体 transfer_mode 写 manual 会被
+    服务端覆写成 auto 且 PATCH 改不回（2026-12-28 实测），只能
+    把本体订阅停用（挡定时/run-due）+ 本体上限压 0（挡手动
+    run 付费转存、仍产候选），原始上限和 intended 状态存这里，
+    转存统一由插件按集数去重和原始上限执行。"""
+    import json
+    try:
+        doc = json.loads(_guard_path(context).read_text(encoding='utf-8'))
+    except Exception:
+        doc = {}
+    if not isinstance(doc, dict) or not isinstance(doc.get('subs'), dict):
+        return {'subs': {}}
+    return doc
+
+
+def _save_guard(context, doc):
+    path = _guard_path(context)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _save_json_locked(path, doc)
+
+
+def _cap_snapshot(sub):
+    """原始上限快照：订阅偏好 + 各网盘规则顶层/偏好，原值保留
+    （None=未设置走默认，非法值保留让上限解析禁付费）。"""
+    def keep(v):
+        return v if v is None or isinstance(v, (int, float, str)) \
+            and not isinstance(v, bool) else str(v)
+    rules = {}
+    for r in (sub.get('rules') or []):
+        if isinstance(r, dict) and r.get('target_provider'):
+            rules[r['target_provider']] = {
+                'top': keep(r.get('max_points')),
+                'pref': keep(_pref_dict(r).get('max_points'))}
+    return {'sub': keep(_pref_dict(sub).get('max_points')),
+            'rules': rules}
+
+
+def _snap_has_paid(snap):
+    vals = [snap.get('sub')] + [
+        v for r in (snap.get('rules') or {}).values()
+        for v in (r.get('top'), r.get('pref'))]
+    return any(v not in (None, 0, '0', '') for v in vals)
+
+
+def _restore_caps(sub, snap):
+    sub = dict(sub)
+    pref = dict(_pref_dict(sub))
+    if snap.get('sub') is None:
+        pref.pop('max_points', None)
+    else:
+        pref['max_points'] = snap['sub']
+    sub['preferences'] = pref
+    rules = []
+    for r in (sub.get('rules') or []):
+        if not isinstance(r, dict):
+            rules.append(r)
+            continue
+        r = dict(r)
+        saved = (snap.get('rules') or {}).get(r.get('target_provider'))
+        if saved:
+            if saved.get('top') is None:
+                r.pop('max_points', None)
+            else:
+                r['max_points'] = saved['top']
+            rp = dict(_pref_dict(r))
+            if saved.get('pref') is None:
+                rp.pop('max_points', None)
+            else:
+                rp['max_points'] = saved['pref']
+            r['preferences'] = rp
+        rules.append(r)
+    if rules:
+        sub['rules'] = rules
+    return sub
+
+
+def _needs_guard(sub):
+    if sub.get('enabled') is not False:
+        return True
+    if _pref_dict(sub).get('max_points') != 0:
+        return True
+    return any(isinstance(r, dict) and (
+        r.get('max_points') != 0
+        or _pref_dict(r).get('max_points') != 0)
+        for r in (sub.get('rules') or []))
+
+
+def _guard_patch_body(sub):
+    body = {'enabled': False,
+            'preferences': {**_pref_dict(sub), 'max_points': 0}}
+    rules = []
+    for r in (sub.get('rules') or []):
+        if isinstance(r, dict):
+            rules.append({**r, 'max_points': 0,
+                          'preferences': {**_pref_dict(r),
+                                          'max_points': 0}})
+    if rules:
+        body['rules'] = rules
+    return body
+
+
+def _enforce_guard(subs, patch, context, intended=None, caps=None):
+    """把本体订阅压成停用+上限0，返回内存里恢复 intended 状态
+    与原始上限的订阅列表。patch(sid, body) 由调用方提供；
+    intended/caps 为 {sid: 值} 显式覆盖（新增/编辑/暂停时）。
+    护栏 PATCH 失败直接抛错：调用方不得在本体可能自动转存时
+    继续检索转存。"""
+    doc = _load_guard(context)
+    store = doc['subs']
+    out, dirty = [], False
+    for sub in subs or []:
+        if not isinstance(sub, dict) or sub.get('id') is None:
+            continue
+        sid = sub['id']
+        ent = store.get(str(sid)) or {}
+        if intended is not None and sid in intended:
+            want = bool(intended[sid])
+        elif 'enabled' in ent:
+            want = bool(ent['enabled'])
+        else:
+            want = bool(sub.get('enabled'))
+        if caps is not None and sid in caps:
+            snap = caps[sid]
+        else:
+            cur = _cap_snapshot(sub)
+            # 本体现有非零上限（存量/用户在本体改过）以现值为准；
+            # 本体已压 0 时用账本原始值，不把 0 当用户上限
+            snap = cur if _snap_has_paid(cur) or not ent.get('caps') \
+                else ent['caps']
+        if _needs_guard(sub):
+            patch(sid, _guard_patch_body(sub))
+        if ent.get('enabled') != want or ent.get('caps') != snap:
+            store[str(sid)] = {'enabled': want, 'caps': snap}
+            dirty = True
+        fixed = _restore_caps(sub, snap)
+        fixed['enabled'] = want
+        out.append(fixed)
+    if dirty:
+        _save_guard(context, doc)
+    return out
+
+
+def _sub_due(sub, now=None):
+    """本体 next_check_at 到期判断；缺失/解析不了按到期处理。"""
+    import time
+    from datetime import datetime, timezone
+    raw = str(sub.get('next_check_at') or '').strip()
+    if not raw:
+        return True
+    try:
+        at = datetime.fromisoformat(raw.replace('Z', '+00:00'))
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+        return at.timestamp() <= (now or time.time())
+    except Exception:
+        return True
+
+
+def _parse_at(raw):
+    """本体 ISO 时间转 epoch；解析不了返回 None。"""
+    from datetime import datetime, timezone
+    raw = str(raw or '').strip()
+    if not raw:
+        return None
+    try:
+        at = datetime.fromisoformat(raw.replace('Z', '+00:00'))
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+        return at.timestamp()
+    except Exception:
+        return None
+
+
 def _write_heartbeat(context):
     """定时心跳时间戳：只证明定时计划在跑，不代表查过新集。"""
     try:
@@ -815,14 +994,49 @@ def chase_fix(params, context=None):
             headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token, 'X-Toolbox-Request': '1'})
         return _check_envelope(
             json.load(urllib.request.urlopen(r, timeout=120)))
+    # 先压本体护栏（停用+上限0）再检索：本体 auto 会按候选条目
+    # 抢先转存整包、绕过插件集数去重和积分上限。护栏失败整轮
+    # 停，不在本体可能自动转存时继续。
+    import time as _time
+    search_started = _time.time()
+    raw_subs = _rows(req('/api/media/subscriptions'))
+    guarded = _enforce_guard(
+        raw_subs,
+        lambda sid, body: req('/api/media/subscriptions/%d' % sid,
+                              'PATCH', body),
+        context)
+    only_sub = params.get('_only_sub')
+    subs = {s['id']: s for s in guarded
+            if only_sub is None or s['id'] == only_sub}
+    # 检索走逐部手动 run（本体停用时 run-due 不产候选，手动 run
+    # 产候选且上限0挡付费转存）：手动/单部全查，定时只查到期。
     run_due_err = None
-    try:
-        req('/api/media/subscriptions/run-due','POST',{})
-    except Exception as exc:
-        # 到期检索失败不吞：下面只是已有候选，不冒充本轮已检索
-        run_due_err = exc
+    for _sid in sorted(subs):
+        _sub = subs[_sid]
+        if not _sub.get('enabled'):
+            continue
+        if not manual and only_sub is None \
+                and not _sub_due(_sub, search_started):
+            continue
+        try:
+            req('/api/media/subscriptions/%d/run' % _sid, 'POST', {})
+        except Exception as exc:
+            # 检索失败不吞：下面只是已有候选，不冒充本轮已检索
+            run_due_err = exc
     cands = _rows(req('/api/media/subscriptions/candidates?limit=200'))
-    subs = {s['id']: s for s in _rows(req('/api/media/subscriptions'))}
+    # 本体本轮已转的（已解锁免费包上限0也可能被本体转）同部同
+    # 网盘本轮不再转第二份，防整包重复
+    body_done = set()
+    for c in cands:
+        if c.get('status') != 'transferred':
+            continue
+        at = _parse_at(c.get('transferred_at'))
+        if at is not None and at >= search_started - 5:
+            cand0 = c.get('candidate') or {}
+            body_done.add((c.get('subscription_id'),
+                           cand0.get('target_provider')
+                           or c.get('target_provider') or '115'))
+    params['_body_done'] = ['%s|%s' % kv for kv in body_done]
     disk_label = {'115': '115 网盘', 'guangya': '光鸭云盘', '123': '123 云盘'}
     def cand_target(c, sub):
         cand = c.get('candidate') or {}
@@ -919,6 +1133,9 @@ def chase_fix(params, context=None):
                        cand.get('provider') or '').strip()
             if _src:
                 st['sources'].add(_src)
+            if (sid, target) in body_done:
+                _reason(st, '本体本轮已转存，不重复转')
+                continue
             if _season_mismatch(subs[sid], info['season']):
                 _reason(st, '季号不符')
                 continue
@@ -956,7 +1173,7 @@ def chase_fix(params, context=None):
         lines.append('手动立即追更：栖影不受检查间隔限制，'
                      '积分/额度/暂停/去重照常')
     if run_due_err is not None:
-        lines.append('本体到期检索失败（%s）：以下为已有候选结果，'
+        lines.append('本体检索失败（%s）：以下为已有候选结果，'
                      '不代表本轮已检索到最新集' % run_due_err)
     transfer_result = {}
     for (sid, target), (key, c, e, pts, season) in sorted(best.items()):
@@ -1499,6 +1716,12 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         for rule in rules:
             target = rule['target_provider']
             label = disk_label.get(target, target)
+            if '%s|%s' % (sid, target) in (
+                    params.get('_body_done') or []):
+                lines.append('栖影·《%s》→%s：本体本轮已转存，'
+                             '不重复解锁转存'
+                             % (sub.get('title'), label))
+                continue
             pref = {**_pref_dict(sub), **_pref_dict(rule)}
             cap = _cap_for(sub, rule, global_cap)
             cands = []
@@ -1916,6 +2139,23 @@ def _list_subs(params, context):
     with ThreadPoolExecutor(max_workers=2) as ex:
         f_subs, f_cands = ex.submit(_subs), ex.submit(_cands)
         subs, cands = f_subs.result(), f_cands.result()
+    # 打开页面就压护栏并恢复 intended 状态/原始上限显示，
+    # 存量订阅不用等下一轮追更才被纠正；护栏失败不挡列表
+    try:
+        subs = _enforce_guard(
+            subs,
+            lambda sid, body: _page_req(
+                params, '/api/media/subscriptions/%d' % sid,
+                method='PATCH', data=body),
+            context)
+    except Exception:
+        store = _load_guard(context)['subs']
+        for s in subs:
+            ent = store.get(str(s.get('id'))) or {}
+            if 'enabled' in ent:
+                s['enabled'] = bool(ent['enabled'])
+            if ent.get('caps'):
+                s.update(_restore_caps(s, ent['caps']))
     have, pending = dict(_load_progress(context)), {}
     sub_by_id = {s.get('id'): s for s in subs}
     for c in cands:
@@ -2054,17 +2294,78 @@ def _history(params, context):
     try:
         hist = _rows(_page_req(
             params, '/api/media/subscriptions/history?limit=20'))
+        # 本体检查记录只有计数和一句 message，来源/集数/积分在
+        # 候选记录里，按 run_id=history id 拼回逐条明细
+        by_run = {}
+        try:
+            for c in _rows(_page_req(
+                    params,
+                    '/api/media/subscriptions/candidates?limit=200')):
+                if c.get('run_id') is not None:
+                    by_run.setdefault(c['run_id'], []).append(c)
+        except Exception:
+            by_run = {}
         for h in hist:
+            details = [_cand_detail(c) for c in sorted(
+                by_run.get(h.get('id')) or [],
+                key=lambda c: (c.get('status') != 'transferred',
+                               c.get('status') != 'failed'))]
             body.append({
                 'started_at': h.get('started_at'), 'status': h.get('status'),
                 'title': h.get('subscription_title') or h.get('title'),
                 'message': str(h.get('message') or '')[:2000],
                 'transferred_count': h.get('transferred_count'),
                 'selected_count': h.get('selected_count'),
-                'trigger_type': h.get('trigger_type')})
+                'trigger_type': h.get('trigger_type'),
+                'details': details})
     except Exception:
         pass
     return {'runs': rows[:30], 'ledger': ledger_rows[:30], 'body': body}
+
+
+def _source_label(source):
+    s = str(source or '').strip()
+    if s in ('hdhive', 're0'):
+        return 'Re0'
+    if 'hdhaven' in s:
+        return '栖影'
+    if s.lower() in ('tg', 'telegram') or 'telegram' in s.lower():
+        return 'TG'
+    return s or '未知来源'
+
+
+def _cand_detail(c):
+    """候选逐条明细（运行记录显示）：来源/集数/积分/状态，
+    拼不到的如实未知，不编跳过原因。"""
+    cand = c.get('candidate') or {}
+    info = _cand_episode(c)
+    season, start, end = info['season'], info['start'], info['end']
+    if end and end != 999:
+        ep = ('S%02d' % season if season else '') + (
+            'E%02d-E%02d' % (start, end) if start and start != end
+            else '第%d集' % end)
+        if info['is_complete']:
+            ep += '整包'
+    elif info['is_complete']:
+        ep = ('S%02d' % season if season else '') + '整包'
+    elif season:
+        ep = 'S%02d集数未知' % season
+    else:
+        ep = '集数未知'
+    _price, owned, cost = _price_of(cand)
+    points = ('已解锁0分' if owned else
+              '%d分' % cost if cost is not None else '积分未知')
+    status = {'transferred': '已转存', 'skipped': '已跳过',
+              'failed': '转存失败'}.get(c.get('status'),
+                                        str(c.get('status') or '未知'))
+    return {
+        'status': status,
+        'source': _source_label(cand.get('source') or c.get('source')),
+        'episode': ep, 'points': points,
+        'target': cand.get('target_provider')
+        or c.get('target_provider') or '',
+        'sharer': str(cand.get('sharer') or '')[:40],
+        'remark': str(cand.get('remark') or '').replace('\n', ' ')[:80]}
 
 
 def _heartbeat_at(context):
@@ -2220,17 +2521,37 @@ def _get_sub(params, sid):
     return next((s for s in subs if s.get('id') == sid), None)
 
 
-def _edit_sub(params, payload):
+def _edit_sub(params, payload, context=None):
     sid = payload.get('id')
     if not isinstance(sid, int) or sid <= 0:
         raise ValueError('订阅编号无效，请刷新页面。')
     cur = _get_sub(params, sid)
     if not cur:
         raise ValueError('订阅不存在，请刷新页面。')
+    # 先恢复 intended 状态/原始上限再组装编辑，未改的上限不被
+    # 本体护栏的 0 覆盖；PATCH 落本体时再压回护栏
+    if context is not None:
+        cur = _enforce_guard(
+            [cur],
+            lambda i, b: _page_req(
+                params, '/api/media/subscriptions/%d' % i,
+                method='PATCH', data=b),
+            context)[0]
+    want = bool(cur.get('enabled'))
     body = _sub_payload(payload, cur)
+    snap = _cap_snapshot(body)
+    patch_body = dict(body)
+    patch_body.update(_guard_patch_body(body))
     _page_req(params, '/api/media/subscriptions/%d' % sid,
-              method='PATCH', data=body)
+              method='PATCH', data=patch_body)
     after = _get_sub(params, sid) or {}
+    if context is not None:
+        after = _enforce_guard(
+            [after],
+            lambda i, b: _page_req(
+                params, '/api/media/subscriptions/%d' % i,
+                method='PATCH', data=b),
+            context, intended={sid: want}, caps={sid: snap})[0]
     disks = [r.get('target_provider') for r in (after.get('rules') or [])
              if r.get('enabled') is not False]
     return {'message': '已保存修改', 'id': sid,
@@ -2240,7 +2561,7 @@ def _edit_sub(params, payload):
             'max_points': (after.get('preferences') or {}).get('max_points')}
 
 
-def _add_sub(params, payload):
+def _add_sub(params, payload, context=None):
     item = payload.get('item') or {}
     tmdb = item.get('tmdb_id')
     if not isinstance(tmdb, int) or tmdb <= 0:
@@ -2259,8 +2580,29 @@ def _add_sub(params, payload):
                  'poster_url': item.get('poster_url') or '',
                  'year': item.get('year') or '',
                  'transfer_mode': 'manual'})
+    # 本体 auto 会抢先转存：创建即停用+上限0，原始上限/intended
+    # 状态存护栏账本，转存只由插件统一执行
+    want = bool(body.get('enabled', True))
+    snap = _cap_snapshot(body)
+    body.update(_guard_patch_body(body))
     r = _page_req(params, '/api/media/subscriptions', method='POST', data=body)
-    return {'message': '已加入追更', 'result': r.get('data') or {}}
+    created = r.get('data') or {}
+    sid = created.get('id')
+    if sid is None:
+        created = next((s for s in _rows(_page_req(
+            params, '/api/media/subscriptions'))
+            if str(s.get('tmdb_id') or s.get('external_id')) == str(tmdb)
+            and (s.get('media_type') or s.get('entity_type')) == media_type),
+            {})
+        sid = created.get('id')
+    if sid is not None and context is not None:
+        _enforce_guard(
+            [created],
+            lambda i, b: _page_req(
+                params, '/api/media/subscriptions/%d' % i,
+                method='PATCH', data=b),
+            context, intended={sid: want}, caps={sid: snap})
+    return {'message': '已加入追更', 'result': created}
 
 
 def _search_media(params, payload):
@@ -2337,6 +2679,36 @@ def _pending_add(payload, context):
     return {'pending': None}
 
 
+def _submit_manual(params, context, only_sub=None):
+    """提交插件手动任务异步跑（立即追更/立即检查共用统一路径，
+    不直接调本体 run 触发自动转存）。"""
+    import json, time
+    flag = _manual_flag_path(context)
+    try:
+        flag.parent.mkdir(parents=True, exist_ok=True)
+        atomic(flag, json.dumps(
+            {'at': int(time.time())}).encode(), 0o600)
+    except Exception:
+        pass
+    job_params = dict(params)
+    if only_sub is not None:
+        job_params['_only_sub'] = only_sub
+    try:
+        r = _page_req(params, '/api/toolbox/plugins/ttd-chase-desk/run',
+                      method='POST',
+                      data={'params': job_params,
+                            'save_settings': False},
+                      timeout=14)
+    except Exception:
+        try:
+            flag.unlink()
+        except Exception:
+            pass
+        raise
+    job = (r.get('data') or {}).get('job') or r.get('job') or {}
+    return job.get('status')
+
+
 def handle_page_action(action, payload, context):
     params = (context or {}).get('params') or {}
     payload = payload or {}
@@ -2351,17 +2723,22 @@ def handle_page_action(action, payload, context):
         if not isinstance(sid, int) or sid <= 0:
             raise ValueError('订阅编号无效，请刷新页面。')
         enabled = bool(payload.get('enabled'))
-        if not _get_sub(params, sid):
+        cur = _get_sub(params, sid)
+        if not cur:
             raise ValueError('订阅不存在，请刷新页面。')
-        _page_req(params, '/api/media/subscriptions/%d' % sid,
-                  method='PATCH', data={'enabled': enabled})
-        after = _get_sub(params, sid) or {}
+        # 暂停/继续只改 intended 状态，本体保持护栏停用+上限0
+        after = _enforce_guard(
+            [cur],
+            lambda i, b: _page_req(
+                params, '/api/media/subscriptions/%d' % i,
+                method='PATCH', data=b),
+            context, intended={sid: enabled})[0]
         return {'id': sid, 'enabled': bool(after.get('enabled')),
                 'message': '已继续追更' if enabled else '已暂停追更'}
     if action == 'edit_sub':
-        return _edit_sub(params, payload)
+        return _edit_sub(params, payload, context)
     if action == 'add_sub':
-        return _add_sub(params, payload)
+        return _add_sub(params, payload, context)
     if action == 'delete_sub':
         sid = payload.get('id')
         if not isinstance(sid, int) or sid <= 0:
@@ -2378,19 +2755,35 @@ def handle_page_action(action, payload, context):
             return {'id': sid, 'message': '已取消订阅'}
         if _get_sub(params, sid):
             raise RuntimeError('删除后仍能读到该订阅，请刷新确认。')
+        try:
+            doc = _load_guard(context)
+            if doc['subs'].pop(str(sid), None) is not None:
+                _save_guard(context, doc)
+        except Exception:
+            pass
         return {'id': sid, 'message': '已取消订阅'}
     if action == 'check_sub':
         sid = payload.get('id')
         if not isinstance(sid, int) or sid <= 0:
             raise ValueError('订阅编号无效，请刷新页面。')
-        if not _get_sub(params, sid):
+        if not _plugin_enabled(params):
+            return {'message': '追更总开关已关闭，未查未转'
+                               '（到追更页「设置」打开总开关）'}
+        cur = _get_sub(params, sid)
+        if not cur:
             raise ValueError('订阅不存在，请刷新页面。')
-        r = _page_req(params, '/api/media/subscriptions/%d/run' % sid,
-                      method='POST', data={}, timeout=14)
-        data = r.get('data') or {}
-        if data.get('status') == 'failed':
-            raise RuntimeError(data.get('message') or '检查失败，请看运行记录。')
-        return {'message': data.get('message') or r.get('message') or '已提交检查'}
+        cur = _enforce_guard(
+            [cur],
+            lambda i, b: _page_req(
+                params, '/api/media/subscriptions/%d' % i,
+                method='PATCH', data=b),
+            context)[0]
+        if not cur.get('enabled'):
+            return {'message': '这部已暂停追更，未查未转'
+                               '（先点继续追更）'}
+        status = _submit_manual(params, context, only_sub=sid)
+        return {'message': '已提交检查，稍后在运行记录看结果',
+                'job_status': status}
     if action == 'search_media':
         return _search_media(params, payload)
     if action == 'providers':
@@ -2403,31 +2796,9 @@ def handle_page_action(action, payload, context):
         if not _plugin_enabled(params):
             return {'message': '追更总开关已关闭，未查未转'
                                '（到追更页「设置」打开总开关）'}
-        # 手动全量标记：栖影不受间隔限制，且不冒充定时心跳；
-        # 提交失败清标记，免得下轮定时被误当手动
-        import json, time
-        flag = _manual_flag_path(context)
-        try:
-            flag.parent.mkdir(parents=True, exist_ok=True)
-            atomic(flag, json.dumps(
-                {'at': int(time.time())}).encode(), 0o600)
-        except Exception:
-            pass
-        try:
-            # 提交本体插件任务异步跑，不在页面动作 15 秒内等结果
-            r = _page_req(params, '/api/toolbox/plugins/ttd-chase-desk/run',
-                          method='POST',
-                          data={'params': params, 'save_settings': False},
-                          timeout=14)
-        except Exception:
-            try:
-                flag.unlink()
-            except Exception:
-                pass
-            raise
-        job = (r.get('data') or {}).get('job') or r.get('job') or {}
+        status = _submit_manual(params, context)
         return {'message': '已提交追更，稍后在运行记录看结果',
-                'job_status': job.get('status')}
+                'job_status': status}
     if action == 'history':
         return _history(params, context)
     raise ValueError('未知页面动作：%s' % action)
