@@ -23,7 +23,7 @@ class ManifestV39(unittest.TestCase):
         self.assertEqual(m["version"], "1.10.17")
         self.assertEqual(plugin.__version__, "1.10.17")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("v1.10.16", readme)
+        self.assertIn("v1.10.17", readme)
         self.assertIn("自动心跳", readme)
 
 
