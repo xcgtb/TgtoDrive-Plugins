@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.27"
+__version__ = "1.10.28"
 import contextlib
 import fcntl
 import hashlib
@@ -241,17 +241,18 @@ def _have_text(have, sid, target, complete=None):
     return '、'.join(parts) or '暂无'
 
 
-def _quality_rank(obj, pref):
-    """画质偏好序：命中偏好列表越靠前越优先，未命中排最后。"""
+def _pref_rank(obj, pref):
+    """画质偏好序（4K/1080P 优先真生效）：按本体结构化规格
+    识别分辨率，命中偏好列表越靠前越优先，未命中排最后；
+    4320p 算 4K 档。无偏好（保留原设置）恒 0，不干预洗版阶梯。"""
     want = [str(x).lower() for x in ((pref or {}).get('resolutions')
                                      or []) if x]
     if not want:
         return 0
-    res = (obj or {}).get('resolution') or (obj or {}).get('resolutions')
-    vals = res if isinstance(res, list) else [res]
-    ranks = [want.index(str(v).lower()) for v in vals
-             if str(v).lower() in want]
-    return min(ranks) if ranks else len(want)
+    res = _quality_attrs(obj).get('resolution') or 'other'
+    if res == '4320p' and '2160p' in want:
+        res = '2160p'
+    return want.index(res) if res in want else len(want)
 
 
 def _size_bytes(obj):
@@ -612,7 +613,9 @@ def _record_quality(context, quality, key, ep, qual, source,
 def _pool_key(season, info, pts, qual, pref_rank=0, gap=False):
     """三路统一排序：补缺口优先于追新、集数优先于画质（高画质
     落后集数不选）；同集数按本体洗版画质阶梯（分辨率→动态
-    范围杜比/HDR→帧率→色深→音频→编码→体积），再比积分。"""
+    范围杜比/HDR→帧率→色深→音频→编码→体积），再比积分。
+    订阅选了 4K/1080P 优先时 pref_rank 排在洗版阶梯前，同集
+    先按所选分辨率分档，档内再按洗版阶梯。"""
     s = _season_key(season)
     rank = (qual or {}).get('rank') or (
         (qual or {}).get('res', 0), (qual or {}).get('tag', 0))
@@ -620,9 +623,9 @@ def _pool_key(season, info, pts, qual, pref_rank=0, gap=False):
             -(-1 if s is None else s),
             1 if _is_complete_unknown(info) else 0,
             -_known_end(info),
+            pref_rank,
             tuple(-x for x in rank),
-            pts if pts is not None else 10 ** 9,
-            pref_rank)
+            pts if pts is not None else 10 ** 9)
 
 
 def _progress_path(context):
@@ -3199,7 +3202,7 @@ def chase_fix(params, context=None):
             pool.setdefault((sid, target), []).append({
                 'kind': 're0', 'source_label': 'Re0',
                 'key': _pool_key(_season, info, pts, _qual,
-                                 _quality_rank(cand, pref),
+                                 _pref_rank(cand, pref),
                                  gap=_kind == 'gap'),
                 'c': c, 'cand': cand, 'e': e, 'pts': pts,
                 'season': _season, 'gap': _kind == 'gap',
@@ -3299,7 +3302,7 @@ def chase_fix(params, context=None):
                     pool.setdefault((sid, target), []).append({
                         'kind': 'pansou', 'source_label': '盘搜',
                         'key': _pool_key(_season, info, 0, _qual,
-                                         _quality_rank(row, pref),
+                                         _pref_rank(row, pref),
                                          gap=_kind == 'gap'),
                         'row': row, 'url': url, 'e': e, 'pts': 0,
                         'season': _season, 'gap': _kind == 'gap',
@@ -3396,7 +3399,7 @@ def chase_fix(params, context=None):
                     pool.setdefault((sid, target), []).append({
                         'kind': 'juying', 'source_label': '聚影',
                         'key': _pool_key(_season, info, 0, _qual,
-                                         _quality_rank(row, pref),
+                                         _pref_rank(row, pref),
                                          gap=_kind == 'gap'),
                         'row': row, 'url': url, 'e': e, 'pts': 0,
                         'season': _season, 'gap': _kind == 'gap',
@@ -3440,8 +3443,10 @@ def chase_fix(params, context=None):
                 _price, _owned, cost = _price_of(row)
                 if cost is not None and cost > cap:
                     continue
+                _hpref = {**_pref_dict(sub), **_pref_dict(rule)}
                 cand_key = _pool_key(info['season'], info, cost,
-                                     _qual, gap=_kind == 'gap')
+                                     _qual, _pref_rank(row, _hpref),
+                                     gap=_kind == 'gap')
                 bkey = (sid, target)
                 if bkey not in haven_best or \
                         cand_key < haven_best[bkey][0]:
@@ -4295,7 +4300,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 if kws and not all(k.lower() in text.lower() for k in kws):
                     continue
                 season = _season_key(info['season'])
-                cands.append((season, e, _quality_rank(row, pref),
+                cands.append((season, e, _pref_rank(row, pref),
                               cost if cost is not None else 10 ** 9,
                               row, info, price, owned, cost))
             # 排序：补缺口优先、再追新；同集数高画质优先、再比积分
@@ -5291,6 +5296,78 @@ def _search_media(params, payload):
     return {'items': out[:30]}
 
 
+_WASH_LABELS = {
+    'resolution': '分辨率', 'dynamic_range': '动态范围',
+    'frame_rate': '帧率', 'bit_depth': '色深', 'audio': '音频',
+    'video_codec': '编码', 'file_size': '体积',
+    'source_type': '资源类型', 'release_group': '发布组'}
+_WASH_VALUES = {
+    'dovi_p7': '杜比P7', 'dovi_p5': '杜比P5', 'dovi_p8': '杜比P8',
+    'dovi': '杜比视界', 'hdr10_plus': 'HDR10+', 'hdr_vivid': 'HDR Vivid',
+    'hdr10': 'HDR10', 'hdr': 'HDR', 'sdr': 'SDR', 'sd': 'SD',
+    'other': '其他', 'larger': '大优先', 'smaller': '小优先',
+    'lossless_immersive': '无损沉浸', 'lossless_hd': '无损HD',
+    'lossless_pcm': 'PCM', 'audio_vivid': '菁彩声',
+    'ddp_atmos': 'DDP全景声', 'ddp': 'DDP', 'dts': 'DTS',
+    'ac3': 'AC3', 'aac': 'AAC', 'av1': 'AV1', 'h265': 'H.265',
+    'h264': 'H.264'}
+
+
+def _wash_summary(strategy):
+    """本体整理洗版策略摘要（确认/编辑页「保留原设置」显示
+    实际阶梯）：按 order 只列启用维度，值阶梯照 priorities。"""
+    strat = strategy if isinstance(strategy, dict) \
+        and strategy.get('rules') else _WASH_FALLBACK
+    parts = []
+    for key in strat.get('order') or []:
+        rule = (strat.get('rules') or {}).get(key) or {}
+        if not rule.get('enabled'):
+            continue
+        vals = [_WASH_VALUES.get(str(v), str(v))
+                for v in rule.get('priorities') or []
+                if str(v) != 'other']
+        if key == 'frame_rate':
+            vals = [v + 'fps' for v in vals[:3]] + ['…']
+        elif len(vals) > 6:
+            vals = vals[:6] + ['…']
+        if vals:
+            parts.append('%s %s' % (
+                _WASH_LABELS.get(key, key), '>'.join(vals)))
+    return ' → '.join(parts)
+
+
+def _season_options(detail):
+    """TMDB 季下拉选项 [{season, episode_count}]：每季集数
+    优先，只有总季数时按 1..N 生成；读不到返回 [] 回退手填。"""
+    counts = _tmdb_season_counts(detail)
+    total = _ep_int((detail or {}).get('number_of_seasons')) or (
+        max(counts) if counts else 0)
+    if not total:
+        return []
+    return [{'season': n, 'episode_count': counts.get(n) or None}
+            for n in range(1, total + 1)]
+
+
+def _edit_meta(params, payload, context):
+    """确认/编辑订阅页真读取：TMDB 季数 + 本体 115 整理
+    洗版实际阶梯。任一读不到回空，前端回退手填/原标签。"""
+    media_type = payload.get('media_type') or 'tv'
+    seasons = []
+    if media_type == 'tv':
+        sub = {'tmdb_id': payload.get('tmdb_id'),
+               'media_type': 'tv'}
+        detail = _tmdb_detail(
+            context, sub,
+            lambda p: _page_req(params, p, timeout=5))
+        seasons = _season_options(detail)
+    strategies = _fetch_wash_strategies(
+        lambda p: _page_req(params, p, timeout=5))
+    strat = strategies.get('115')
+    return {'seasons': seasons,
+            'wash_summary': _wash_summary(strat),
+            'wash_source': '115' if strat else 'fallback'}
+
+
 def _providers(params):
     r = _page_req(params, '/api/media/providers')
     targets = ((r.get('data') or {}).get('transfer') or {}).get('targets') or {}
@@ -5461,6 +5538,8 @@ def handle_page_action(action, payload, context):
         return _search_media(params, payload)
     if action == 'providers':
         return _providers(params)
+    if action == 'edit_meta':
+        return _edit_meta(params, payload, context)
     if action == 'get_settings':
         return _get_settings(params, context)
     if action == 'save_settings':

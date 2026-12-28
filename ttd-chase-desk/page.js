@@ -8,7 +8,7 @@ const STATUS = { running: '检查中', success: '已完成', pending: '待检查
   failed: '检查失败', skipped: '已跳过', partial: '部分完成',
   no_update: '暂无更新', transferred: '已转存' };
 
-const READ_ACTIONS = new Set(['list_subs', 'history', 'search_media', 'providers', 'pending_add', 'get_settings']);
+const READ_ACTIONS = new Set(['list_subs', 'history', 'search_media', 'providers', 'edit_meta', 'pending_add', 'get_settings']);
 // 本体同一插件同时只处理一个操作：页面请求串行排队，撞上心跳/检查
 // 正在跑时自动等它结束再发，不弹红叉报错。
 let callChain = Promise.resolve();
@@ -426,7 +426,44 @@ async function loadProviders() {
   return providers;
 }
 
-function editForm(x, item) {
+const editMetaCache = {};
+async function loadEditMeta(obj) {
+  const key = (obj && obj.tmdb_id) || '';
+  if (key && editMetaCache[key]) return editMetaCache[key];
+  let meta = {};
+  try {
+    meta = await call('edit_meta', { tmdb_id: (obj && obj.tmdb_id) || null,
+      media_type: (obj && obj.media_type) || 'tv' });
+  } catch (e) { meta = {}; }
+  if (key) editMetaCache[key] = meta;
+  return meta;
+}
+
+function seasonField(x, meta) {
+  const cur = (x && x.season) || 0;
+  const seasons = (meta && meta.seasons) || [];
+  if (!seasons.length) {
+    return '<label>追更范围（季，0 = 全部季）' +
+      '<input type="number" id="ed-season" min="0" step="1" value="' +
+      cur + '"></label>' +
+      '<p class="cd-hint">TMDB 季数没读到，可手填季号。</p>';
+  }
+  const opts = [{ season: 0, episode_count: null }].concat(seasons);
+  if (cur && !seasons.some((v) => v.season === cur)) {
+    opts.push({ season: cur, episode_count: null });
+  }
+  return '<label>追更范围（TMDB 共 ' + seasons.length + ' 季）' +
+    '<select id="ed-season">' + opts.map((v) =>
+      '<option value="' + v.season + '"' +
+      (v.season === cur ? ' selected' : '') + '>' +
+      (v.season === 0 ? '全部季'
+        : 'S' + String(v.season).padStart(2, '0') +
+          (v.episode_count ? '（' + v.episode_count + ' 集）' : '')) +
+      '</option>').join('') + '</select></label>';
+}
+
+function editForm(x, item, meta) {
+  meta = meta || {};
   const disks = x ? (x.targets || []).map((t) => t.provider) : ['115'];
   const points = x ? (x.max_points != null ? x.max_points : 0) : 10;
   const interval = x ? (x.interval_minutes || 360) : 360;
@@ -439,8 +476,7 @@ function editForm(x, item) {
     '<div class="cd-checks"><label><input type="checkbox" id="ed-enabled"' +
     (!x || x.enabled ? ' checked' : '') + '> 启用追更（取消勾选 = 暂停）</label></div>' +
     (((x || item).media_type !== 'movie')
-      ? '<label>追更范围（季，0 = 全部季）<input type="number" id="ed-season" min="0" step="1" value="' +
-        ((x && x.season) || 0) + '"></label>' : '') +
+      ? seasonField(x, meta) : '') +
     '<div><div class="cd-hint">转存到（可多选，分别转存去重）</div><div class="cd-checks">' +
     Object.entries(DISKS).map(([k, v]) =>
       '<label><input type="checkbox" data-disk="' + k + '"' +
@@ -448,9 +484,12 @@ function editForm(x, item) {
       (providers && providers[k] && !providers[k].configured ? '（目录未配置）' : '') +
       '</label>').join('') + '</div></div>' +
     '<label>画质偏好<select id="ed-quality">' +
-    '<option value="keep"' + (quality === 'keep' ? ' selected' : '') + '>保留原设置</option>' +
+    '<option value="keep"' + (quality === 'keep' ? ' selected' : '') + '>保留原设置（按 115 整理洗版）</option>' +
     '<option value="2160p"' + (quality === '2160p' ? ' selected' : '') + '>4K 优先</option>' +
     '<option value="1080p"' + (quality === '1080p' ? ' selected' : '') + '>1080P 优先</option></select></label>' +
+    (meta.wash_summary
+      ? '<p class="cd-hint">当前 115 整理洗版：' + esc(meta.wash_summary) +
+        '。选 4K/1080P 优先时同集先按所选分辨率排。</p>' : '') +
     '<label>检查间隔<select id="ed-interval">' + opts.map((v) =>
       '<option value="' + v + '"' + (v === interval ? ' selected' : '') + '>' +
       fmtInterval(v) + '</option>').join('') + '</select></label>' +
@@ -498,7 +537,8 @@ async function openEdit(id) {
   const x = (data.subs || []).find((v) => v.id === id);
   if (!x) return;
   await loadProviders();
-  modal('编辑订阅', editForm(x),
+  const meta = await loadEditMeta(x);
+  modal('编辑订阅', editForm(x, null, meta),
     '<button type="button" class="cd-btn" id="ed-cancel">取消</button>' +
     '<button type="button" class="cd-btn primary" id="ed-save">保存修改</button>');
   $('#ed-cancel').addEventListener('click', closeModal);
@@ -652,8 +692,9 @@ async function openAdd(prefill) {
   if (prefill && prefill.title) doSearch();
 }
 
-function openAddForm(item) {
-  modal('确认订阅', editForm(null, item),
+async function openAddForm(item) {
+  const meta = await loadEditMeta(item);
+  modal('确认订阅', editForm(null, item, meta),
     '<button type="button" class="cd-btn" id="add-cancel">取消</button>' +
     '<button type="button" class="cd-btn primary" id="add-save">开启自动追更</button>');
   $('#add-cancel').addEventListener('click', closeModal);
