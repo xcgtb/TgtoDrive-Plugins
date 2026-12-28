@@ -195,25 +195,32 @@ def _fetch_base(base, params, kw, types, context=None):
     items.sort(key=_score, reverse=True)
     return items[:60]
 
-def _share_url_with_code(url, typ, code):
-    """提取码拼进分享链接：115 password、123 pwd、光鸭 pwd。
-    盘搜把提取码单独放 password、链接本身不带时，本体只认
-    share_url 会缺提取码转存失败（同栖影光鸭 bug）。已有不覆盖。"""
+def _normalize_share(url, typ, code):
+    """归一化分享链接与提取码：光鸭裸链接+password（本体拼 code=），
+    已有 pwd/code/password 提取并剥离；115 password、123 pwd 保持。"""
     url = str(url or "").strip(); code = str(code or "").strip()
     if "://" not in url or typ not in SHARE_TYPES:
-        return url
+        return url, code
     parts = urllib.parse.urlsplit(url)
     qs = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
-    key = {"123": "pwd", "guangya": "pwd"}.get(typ, "password")
     if typ == "guangya":
-        code = next((v for k, v in qs if k == "code" and v), "") or code
-    if not code:
-        return url
-    if any(k == key and v for k, v in qs):
-        return url
-    qs = [(k, v) for k, v in qs if k != key] + [(key, code)]
-    return urllib.parse.urlunsplit(parts._replace(
-        query=urllib.parse.urlencode(qs)))
+        found = next((v for k, v in qs
+                      if k in ("code", "pwd", "password") and v), "")
+        code = found or code
+        qs = [(k, v) for k, v in qs if k not in ("code", "pwd", "password")]
+        return (urllib.parse.urlunsplit(parts._replace(
+            query=urllib.parse.urlencode(qs))), code)
+    key = "pwd" if typ == "123" else "password"
+    found = next((v for k, v in qs if k == key and v), "")
+    code = found or code
+    if code and not found:
+        qs = [(k, v) for k, v in qs if k != key] + [(key, code)]
+        url = urllib.parse.urlunsplit(parts._replace(
+            query=urllib.parse.urlencode(qs)))
+    return url, code
+
+def _share_url_with_code(url, typ, code):
+    return _normalize_share(url, typ, code)[0]
 
 def run(params, context):
     return "打开侧边栏「盘搜资源」搜索，或在影视探索作品详情里看盘搜资源。"
@@ -228,8 +235,10 @@ def search_resources(query, params, context):
         # 离线目标 115、resource_type 标磁力/ED2K，不混入网盘分类
         if typ in SHARE_TYPES:
             it["provider"] = typ
-            it["url"] = _share_url_with_code(
+            it["url"], code = _normalize_share(
                 it.get("url"), typ, it.get("password"))
+            if code:
+                it["password"] = code
         elif typ in ("magnet", "ed2k"):
             it["provider"] = "115"; it["link_type"] = "offline"
             it["target_provider"] = "115"
@@ -268,12 +277,13 @@ def handle_page_action(action, payload, context):
             path, body = "/api/media/resources/offline", {
                 "source": "plugin:ttd-pansou:pansou", "provider": "115", "link": url}
         else:
+            share_url, code = _normalize_share(
+                url, provider, payload.get("password"))
             path, body = "/api/media/resources/transfer", {
                 "source": "plugin:ttd-pansou:pansou", "provider": provider,
-                "share_url": _share_url_with_code(
-                    url, provider, payload.get("password"))}
-            if payload.get("password"):
-                body["password"] = payload["password"]
+                "share_url": share_url}
+            if code:
+                body["password"] = code
         base = "http://127.0.0.1:12366"  # 插件在本体里跑，写死本地
         req = urllib.request.Request(base + path, method="POST",
             data=json.dumps(body).encode(),

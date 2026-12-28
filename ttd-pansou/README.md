@@ -1,5 +1,6 @@
-# 盘搜 PanSou v0.2.10
+# 盘搜 PanSou v0.2.11
 
+- v0.2.11：光鸭回退本体 code 规范：裸链接+password，pwd 归一化提取。
 - v0.2.10：光鸭提取码参数改 pwd，旧 code= 自动归一化。
 
 - v0.2.10：补光鸭资源（上游盘搜支持 guangya 此前漏接）：探索/侧边栏分类、筛选、提取码拼 code=、转存 provider=guangya，设置可开关。

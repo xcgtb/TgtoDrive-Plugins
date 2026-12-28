@@ -432,31 +432,37 @@ def _pan_of(r):
     return None
 
 
-def _share_url_with_code(url, provider, code):
-    """提取码拼进分享链接：光鸭参数名 pwd、115 为 password。
+def _normalize_share(url, provider, code):
+    """归一化分享链接与提取码。
 
-    聚影把提取码单独放 extraction_code/access_code、链接本身不带
-    参数时，本体只认 share_url 会因缺提取码转存失败（同栖影
-    v0.7.20 光鸭 bug；115 链接多自带 password 故不易暴露）。
-    链接已有提取码参数时不覆盖。"""
+    光鸭回裸链接+password（本体拼 code=）；已有 pwd/code/password
+    提取为 password 并剥离。115 保持 password 参数。
+    """
     url = str(url or "").strip()
     code = str(code or "").strip()
     provider = _canonical_provider(provider)
     if "://" not in url or provider not in ("115", "guangya"):
-        return url
+        return url, code
     parts = urllib.parse.urlsplit(url)
     qs = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
-    key = "pwd" if provider == "guangya" else "password"
     if provider == "guangya":
-        code = next((v for k, v in qs if k == "code" and v), "") or code
-    if not code:
-        return url
-    if any(k == key and v for k, v in qs):
-        return url
-    qs = [(k, v) for k, v in qs if k != key] + [(key, code)]
-    return urllib.parse.urlunsplit(parts._replace(
-        query=urllib.parse.urlencode(qs)))
+        found = next((v for k, v in qs
+                      if k in ("code", "pwd", "password") and v), "")
+        code = found or code
+        qs = [(k, v) for k, v in qs if k not in ("code", "pwd", "password")]
+        return (urllib.parse.urlunsplit(parts._replace(
+            query=urllib.parse.urlencode(qs))), code)
+    found = next((v for k, v in qs if k == "password" and v), "")
+    code = found or code
+    if code and not found:
+        qs = [(k, v) for k, v in qs if k != "password"] + [("password", code)]
+        url = urllib.parse.urlunsplit(parts._replace(
+            query=urllib.parse.urlencode(qs)))
+    return url, code
 
+
+def _share_url_with_code(url, provider, code):
+    return _normalize_share(url, provider, code)[0]
 
 def _share_provider(item, url):
     """分享目标网盘：先认条目 provider（中文也规范化），
@@ -689,7 +695,7 @@ def _resource_title(movie_title, r, spec=None):
 
 
 def _map_resource(r, movie_title, params, require_provider=False):
-    """返回 (item, provider)；分享条目写规范 provider，提取码拼进链接。"""
+    """返回 (item, provider)；分享条目写规范 provider，光鸭裸链接+password。"""
     pan = _pan_of(r)
     if not pan:
         return None
@@ -708,7 +714,7 @@ def _map_resource(r, movie_title, params, require_provider=False):
     spec = _extract_specs(r)
     code = _clean_text(_pick(r, "extraction_code", "access_code", "code"), 40)
     if kind == "share":
-        link = _share_url_with_code(link, provider, code)
+        link, code = _normalize_share(link, provider, code)
     item = {"title": _resource_title(movie_title, r, spec), "url": link}
     if kind == "share":
         item["provider"] = provider
@@ -1064,13 +1070,12 @@ def resolve_resource(item, action, context):
                     "points_spent": 0}
         return {"link_type": "offline", "provider": provider,
                 "link": url, "points_spent": 0}
-    # 分享回传规范 provider + 提取码拼进链接（同栖影 v0.7.20）：
-    # 只回 share_url+password 时本体缺提取码、光鸭转存失败
+    # 分享回传规范 provider；光鸭裸链接+password，本体拼 code=
     provider = _share_provider(item, url)
     code = str(item.get("password") or item.get("access_code")
                or item.get("extraction_code") or "").strip()
-    out = {"share_url": _share_url_with_code(url, provider, code),
-           "points_spent": 0}
+    url, code = _normalize_share(url, provider, code)
+    out = {"share_url": url, "points_spent": 0}
     if provider:
         out["provider"] = provider
     if code:
@@ -1120,14 +1125,14 @@ def handle_message(message, context):
         item, provider = mapped
         if want and provider != want:
             continue
-        # 公开资源按规范直接给出 provider + share_url，无需解锁；
-        # 提取码拼进链接，防本体只认 share_url 缺码转存失败
-        out = {"provider": provider,
-               "share_url": _share_url_with_code(
-                   item["url"], provider, item.get("password") or ""),
+        # 公开资源直接给出 provider + share_url，无需解锁；
+        # 光鸭裸链接+password，本体拼 code=
+        share_url, share_code = _normalize_share(
+            item["url"], provider, item.get("password") or "")
+        out = {"provider": provider, "share_url": share_url,
                "title": item["title"]}
-        if item.get("password"):
-            out["password"] = item["password"]
+        if share_code:
+            out["password"] = share_code
         if item.get("size"):
             out["size"] = item["size"]
         if item.get("remark"):

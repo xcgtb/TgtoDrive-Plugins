@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "ttd-juying",
   "name": "聚影 Juying",
-  "version": "1.1.6",
+  "version": "1.1.7",
   "description": "作者：G od（原版）、执风（侧边栏改版）。聚影资源检索转存与每日自动签到，填自己的 API Key。",
   "author": "G od、执风",
   "entry": "plugin.py",

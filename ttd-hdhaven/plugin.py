@@ -1408,31 +1408,37 @@ def _offline_result(url, provider, action, spent, balance=None):
 
 
 def _share_result(url, provider, spent, code="", balance=None):
-    """分享解锁结果：回传 provider 与报价一致，提取码拼进链接。
+    """分享解锁结果：光鸭回裸链接+password，本体拼 code=。
 
-    光鸭提取码参数名 pwd、115 为 password；栖影 unlock 把提取码
-    单独放 access_code、链接本身不带时，本体只认 share_url 会因
-    缺提取码转存失败（115 链接多自带 password 故不易暴露）。
+    链接已有 pwd/code/password 时提取为 password 并剥离参数，
+    避免 pwd 与本体 code 规范冲突；115 保持 password 参数。
     """
     code = str(code or "").strip()
     if "://" in url:
         parts = urllib.parse.urlsplit(url)
-        qs = dict(urllib.parse.parse_qsl(parts.query))
-        key = "pwd" if provider == "guangya" else "password"
-        # 光鸭真实分享链接提取码参数是 pwd，旧 code= 归一化补 pwd
-        effective = qs.get(key) or (qs.get("code") if provider == "guangya" else "") or code
-        if effective and not qs.get(key):
-            qs[key] = effective
+        qs = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+        if provider == "guangya":
+            found = next((v for k, v in qs
+                          if k in ("code", "pwd", "password") and v), "")
+            code = found or code
+            qs = [(k, v) for k, v in qs
+                  if k not in ("code", "pwd", "password")]
             url = urllib.parse.urlunsplit(parts._replace(
                 query=urllib.parse.urlencode(qs)))
-            code = code or effective
+        else:
+            qd = dict(qs)
+            effective = qd.get("password") or code
+            if effective and not qd.get("password"):
+                qd["password"] = effective
+                url = urllib.parse.urlunsplit(parts._replace(
+                    query=urllib.parse.urlencode(qd)))
+                code = code or effective
     out = {"share_url": url, "provider": provider, "points_spent": spent}
     if code:
         out["password"] = code
     if balance is not None:
         out["balance"] = balance
     return out
-
 
 def _detail_cached(slug, token, context):
     """资源详情 30 分钟缓存：查价/认领重复点不重复打计额度接口。"""
