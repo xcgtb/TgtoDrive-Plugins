@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "ttd-nightbar",
+  "name": "夜航酒馆 · 聚会游戏",
+  "version": "1.1.0",
+  "author": "Nightbar · β 修改",
+  "entry": "plugin.py",
+  "timeout": 30,
+  "description": "共用一台设备玩幸运转盘、国王牌、真心话大冒险和成人飞行棋（2–8人）。无需联网。",
+  "inputs": [
+    {
+      "name": "action",
+      "type": "select",
+      "label": "运行动作",
+      "required": false,
+      "default": "guide",
+      "options": [
+        {
+          "label": "查看玩法入口",
+          "value": "guide"
+        }
+      ]
+    }
+  ],
+  "ui": {
+    "layout": "stack",
+    "components": [
+      {
+        "type": "alert",
+        "text": "打开侧边栏「夜航酒馆」开始游戏。仅供成年人自愿参与，饮品任选。",
+        "style": {
+          "tone": "warning"
+        }
+      }
+    ]
+  },
+  "sidebar": {
+    "label": "夜航酒馆",
+    "icon": "🍸",
+    "group": "休闲娱乐",
+    "order": 20,
+    "page_html": "page.html",
+    "page_js": "page.js",
+    "page_css": "page.css",
+    "actions": [
+      "guide"
+    ]
+  }
+}

@@ -20,7 +20,7 @@ import tempfile
 import zipfile
 
 # Actions 自动打包的插件（与 publish_plugins.py 保持一致，校验时会互相核对）
-AUTO_PLUGINS = ["ttd-juying", "ttd-wheel", "ttd-share-gate", "strm-incremental-sync", "ttd-drink-game"]
+AUTO_PLUGINS = ["ttd-juying", "ttd-wheel", "ttd-share-gate", "strm-incremental-sync", "ttd-drink-game","ttd-nightbar"]
 # 源码含应用凭证占位符、完整包手动上传的插件：源码占位正常，正式 zip 里绝不能有
 MANUAL_PLUGINS = ["ttd-hdhaven", "ttd-chase-desk"]
 PLACEHOLDER = re.compile(r"__[A-Z][A-Z0-9_]+__")
