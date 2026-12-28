@@ -5,6 +5,7 @@
 - 影视探索只读检索：/api/read/v1/movies/ + /api/read/v1/movie/<id>/resources/，
   映射 115 / 光鸭分享链接及磁力 / 电驴离线链接，绝不执行上传、发布等写入。
 - 转发识别：jying.top/movie/<id> 链接命中后按目标网盘识别公开资源。
+- 机器人命令：/juying 片名 只读检索返回条目，点选后本体才转存。
 - 每日签到与机器人通知：/api/key/v1/checkin/stats/、POST /api/key/v1/checkin/do/。
 公开接口文档：https://jying.top/api-developer-guide
 """
@@ -927,6 +928,74 @@ def search_resources(query, params, context):
         _update_json(cache_path, {}, _put)
     except OSError:
         pass
+    return {"items": items}
+
+
+def _cooldown_left(context, api_key):
+    try:
+        st = _load_json(_cooldown_path(context, api_key), {})
+        if isinstance(st, dict):
+            return max(0, int(float(st.get("until") or 0) - time.time()))
+    except (TypeError, ValueError):
+        pass
+    return 0
+
+
+def handle_command(command, args, context):
+    """机器人 /juying 片名 只读检索（对齐栖影 /hdhaven）。
+
+    context 带 read_only=True、max_points=0：只返回公开资源条目
+    （聚影无积分解锁，unlock_points=0），绝不转存、不顺带补签；
+    用户在机器人点选后本体才按条目链接转存/离线。没填 Key 回
+    unauthorized+明确提示；冷静期/限流回 rate_limited+retry_after
+    不发请求、不重试，现有缓存/间隔/单轮上限保护照常生效。
+    """
+    if str(command or "").strip().lower() != "juying":
+        raise ValueError("未知命令：%s" % command)
+    title = str(args or "").strip()[:240]
+    if not title:
+        return {"items": []}
+    context = dict(context or {})
+    context["read_only"] = True
+    context["max_points"] = 0
+    params = dict(_ctx_params(None, context))
+    params["auto_checkin"] = False  # 命令只读检索，不顺带补签
+    if not _api_key(params, context):
+        msg = "聚影未配置个人 API Key，请先在插件设置里填 Key 并保存。"
+        return {"items": [], "error_code": "unauthorized",
+                "error": msg, "message": msg, "summary": msg}
+    try:
+        result = search_resources(
+            {"source_id": context.get("source_id") or "juying",
+             "title": title, "aliases": [], "tmdb_id": None,
+             "media_type": "", "year": "", "season": None,
+             "episode": None, "provider": ""},
+            params, context)
+    except JuyingError as e:
+        code = str(e.code or "")
+        if code in ("invalid_api_key", "api_key_disabled",
+                    "HTTP_401", "HTTP_403"):
+            msg = "聚影 API Key 无效或已停用，请在插件设置里更新 Key。"
+            return {"items": [], "error_code": "unauthorized",
+                    "error": msg, "message": msg, "summary": msg}
+        if code in ("api_key_cooldown", "busy") or "429" in code:
+            left = _cooldown_left(context, _api_key(params, context))
+            msg = ("聚影正处于冷静期/限流保护，还需等待约 %s 分钟，"
+                   "未发请求、未转存。" % max(1, (left + 59) // 60)
+                   if left else
+                   "聚影请求保护中（限流/间隔），本次未发请求、未转存，"
+                   "稍后再试。")
+            return {"items": [], "error_code": "rate_limited",
+                    "retry_after": max(1, left) if left else 60,
+                    "error": msg, "message": msg, "summary": msg}
+        raise
+    if isinstance(result, dict) and result.get("error_code"):
+        return result
+    items = []
+    for it in ((result or {}).get("items") or [])[:100]:
+        if isinstance(it, dict):
+            # 复制条目再标价，缓存里的原条目不污染
+            items.append({**it, "unlock_points": 0, "points_known": True})
     return {"items": items}
 
 

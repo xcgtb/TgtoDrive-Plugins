@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "ttd-juying",
   "name": "聚影 Juying",
-  "version": "1.1.3",
+  "version": "1.1.4",
   "description": "作者：G od（原版）、执风（侧边栏改版）。聚影资源检索转存与每日自动签到，填自己的 API Key。",
   "author": "G od、执风",
   "entry": "plugin.py",
@@ -14,6 +14,12 @@
       "message_patterns": [
         "jying.top/movie/*",
         "www.jying.top/movie/*"
+      ],
+      "commands": [
+        {
+          "command": "juying",
+          "label": "聚影搜索"
+        }
       ]
     }
   ],
@@ -184,7 +190,7 @@
       },
       {
         "type": "text",
-        "text": "定时签到：本体「定时执行」建 */5 * * * * 心跳、勾「复用已保存设置」即可；没建也能在用插件时补签。转发聚影影片链接给机器人可识别转存。"
+        "text": "定时签到：本体「定时执行」建 */5 * * * * 心跳、勾「复用已保存设置」即可；没建也能在用插件时补签。机器人搜片：/juying 片名（只读检索，点选才转存）；转发聚影影片链接也可识别转存。"
       }
     ]
   },
