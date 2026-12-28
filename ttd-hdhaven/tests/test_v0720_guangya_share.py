@@ -9,11 +9,11 @@ class T(unittest.TestCase):
     def test_guangya_code_embedded_and_provider(self):
         out = plugin._share_result("https://www.guangyapan.com/s/abc", "guangya", 0, "xy12")
         self.assertEqual(out["provider"], "guangya")
-        self.assertIn("code=xy12", out["share_url"])
+        self.assertIn("pwd=xy12", out["share_url"])
         self.assertEqual(out["password"], "xy12")
     def test_existing_code_not_overwritten(self):
         out = plugin._share_result("https://www.guangyapan.com/s/abc?code=old", "guangya", 0, "new")
-        self.assertIn("code=old", out["share_url"])
+        self.assertIn("pwd=old", out["share_url"])
     def test_115_password_param(self):
         out = plugin._share_result("https://115.com/s/abc", "115", 3, "pw")
         self.assertIn("password=pw", out["share_url"])

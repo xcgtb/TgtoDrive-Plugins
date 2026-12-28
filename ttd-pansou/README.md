@@ -1,6 +1,8 @@
-# 盘搜 PanSou v0.2.9
+# 盘搜 PanSou v0.2.10
 
-- v0.2.9：补光鸭资源（上游盘搜支持 guangya 此前漏接）：探索/侧边栏分类、筛选、提取码拼 code=、转存 provider=guangya，设置可开关。
+- v0.2.10：光鸭提取码参数改 pwd，旧 code= 自动归一化。
+
+- v0.2.10：补光鸭资源（上游盘搜支持 guangya 此前漏接）：探索/侧边栏分类、筛选、提取码拼 code=、转存 provider=guangya，设置可开关。
 
 - v0.2.8：修 123 分类与转存：条目回 provider/resource_type，提取码拼进链接（123 用 pwd、115 用 password），按网盘筛选只回对应类型；离线条目标 resource_type 不混网盘分类。
 

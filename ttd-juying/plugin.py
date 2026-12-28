@@ -433,7 +433,7 @@ def _pan_of(r):
 
 
 def _share_url_with_code(url, provider, code):
-    """提取码拼进分享链接：光鸭参数名 code、115 为 password。
+    """提取码拼进分享链接：光鸭参数名 pwd、115 为 password。
 
     聚影把提取码单独放 extraction_code/access_code、链接本身不带
     参数时，本体只认 share_url 会因缺提取码转存失败（同栖影
@@ -442,11 +442,15 @@ def _share_url_with_code(url, provider, code):
     url = str(url or "").strip()
     code = str(code or "").strip()
     provider = _canonical_provider(provider)
-    if not code or "://" not in url or provider not in ("115", "guangya"):
+    if "://" not in url or provider not in ("115", "guangya"):
         return url
     parts = urllib.parse.urlsplit(url)
     qs = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
-    key = "code" if provider == "guangya" else "password"
+    key = "pwd" if provider == "guangya" else "password"
+    if provider == "guangya":
+        code = next((v for k, v in qs if k == "code" and v), "") or code
+    if not code:
+        return url
     if any(k == key and v for k, v in qs):
         return url
     qs = [(k, v) for k, v in qs if k != key] + [(key, code)]

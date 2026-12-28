@@ -28,7 +28,7 @@ class GuangyaShareTest(unittest.TestCase):
             "测试片", PARAMS)
         self.assertEqual(provider, "guangya")
         self.assertEqual(item["provider"], "guangya")
-        self.assertEqual(item["url"], GY + "?code=x9k2")
+        self.assertEqual(item["url"], GY + "?pwd=x9k2")
         self.assertEqual(item["password"], "x9k2")
 
     def test_map_115_embeds_password(self):
@@ -46,13 +46,13 @@ class GuangyaShareTest(unittest.TestCase):
             {"share_link": GY + "?code=orig", "resource_type": "光鸭",
              "title": "测试片", "extraction_code": "other"},
             "测试片", PARAMS)
-        self.assertEqual(item["url"], GY + "?code=orig")
+        self.assertEqual(item["url"], GY + "?code=orig&pwd=orig")
 
     def test_resolve_guangya_chinese_provider(self):
         out = plugin.resolve_resource(
             {"url": GY, "provider": "光鸭", "password": "x9k2"},
             "transfer", {})
-        self.assertEqual(out, {"share_url": GY + "?code=x9k2",
+        self.assertEqual(out, {"share_url": GY + "?pwd=x9k2",
                                "provider": "guangya",
                                "points_spent": 0, "password": "x9k2"})
 
@@ -60,7 +60,7 @@ class GuangyaShareTest(unittest.TestCase):
         out = plugin.resolve_resource(
             {"url": GY, "password": "x9k2"}, "transfer", {})
         self.assertEqual(out["provider"], "guangya")
-        self.assertEqual(out["share_url"], GY + "?code=x9k2")
+        self.assertEqual(out["share_url"], GY + "?pwd=x9k2")
         out = plugin.resolve_resource(
             {"url": "https://115.com/s/abc", "password": "1234"},
             "copy_link", {})
@@ -80,7 +80,7 @@ class GuangyaShareTest(unittest.TestCase):
                 {"data_dir": tmp, "params": dict(PARAMS)})
         self.assertTrue(out["claimed"], out)
         self.assertEqual(out["item"]["provider"], "guangya")
-        self.assertEqual(out["item"]["share_url"], GY + "?code=x9k2")
+        self.assertEqual(out["item"]["share_url"], GY + "?pwd=x9k2")
         self.assertEqual(out["item"]["password"], "x9k2")
 
 

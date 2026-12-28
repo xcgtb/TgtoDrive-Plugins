@@ -1410,19 +1410,22 @@ def _offline_result(url, provider, action, spent, balance=None):
 def _share_result(url, provider, spent, code="", balance=None):
     """分享解锁结果：回传 provider 与报价一致，提取码拼进链接。
 
-    光鸭提取码参数名 code、115 为 password；栖影 unlock 把提取码
+    光鸭提取码参数名 pwd、115 为 password；栖影 unlock 把提取码
     单独放 access_code、链接本身不带时，本体只认 share_url 会因
     缺提取码转存失败（115 链接多自带 password 故不易暴露）。
     """
     code = str(code or "").strip()
-    if code and "://" in url:
+    if "://" in url:
         parts = urllib.parse.urlsplit(url)
         qs = dict(urllib.parse.parse_qsl(parts.query))
-        key = "code" if provider == "guangya" else "password"
-        if not qs.get(key):
-            qs[key] = code
+        key = "pwd" if provider == "guangya" else "password"
+        # 光鸭真实分享链接提取码参数是 pwd，旧 code= 归一化补 pwd
+        effective = qs.get(key) or (qs.get("code") if provider == "guangya" else "") or code
+        if effective and not qs.get(key):
+            qs[key] = effective
             url = urllib.parse.urlunsplit(parts._replace(
                 query=urllib.parse.urlencode(qs)))
+            code = code or effective
     out = {"share_url": url, "provider": provider, "points_spent": spent}
     if code:
         out["password"] = code

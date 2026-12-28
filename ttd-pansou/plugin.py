@@ -196,15 +196,19 @@ def _fetch_base(base, params, kw, types, context=None):
     return items[:60]
 
 def _share_url_with_code(url, typ, code):
-    """提取码拼进分享链接：115 password、123 pwd、光鸭 code。
+    """提取码拼进分享链接：115 password、123 pwd、光鸭 pwd。
     盘搜把提取码单独放 password、链接本身不带时，本体只认
     share_url 会缺提取码转存失败（同栖影光鸭 bug）。已有不覆盖。"""
     url = str(url or "").strip(); code = str(code or "").strip()
-    if not code or "://" not in url or typ not in SHARE_TYPES:
+    if "://" not in url or typ not in SHARE_TYPES:
         return url
     parts = urllib.parse.urlsplit(url)
     qs = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
-    key = {"123": "pwd", "guangya": "code"}.get(typ, "password")
+    key = {"123": "pwd", "guangya": "pwd"}.get(typ, "password")
+    if typ == "guangya":
+        code = next((v for k, v in qs if k == "code" and v), "") or code
+    if not code:
+        return url
     if any(k == key and v for k, v in qs):
         return url
     qs = [(k, v) for k, v in qs if k != key] + [(key, code)]

@@ -253,7 +253,7 @@
     ],
     "layout": "stack"
   },
-  "version": "0.7.21",
+  "version": "0.7.22",
   "sidebar": {
     "actions": [
       "get_settings"
