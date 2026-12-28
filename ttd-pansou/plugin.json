@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "ttd-pansou",
   "name": "盘搜 PanSou",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "author": "β",
   "entry": "plugin.py",
   "timeout": 30,
@@ -11,9 +11,9 @@
     {
       "name": "api_base",
       "type": "text",
-      "label": "盘搜服务地址",
+      "label": "盘搜服务地址（留空自动读本体）",
       "required": false,
-      "default": "https://pansou.259952.xyz"
+      "default": ""
     },
     {
       "name": "enable_115",
@@ -63,7 +63,7 @@
   ],
   "settings_section": {
     "title": "盘搜检索",
-    "description": "服务地址可换自建 PanSou。",
+    "description": "服务地址留空自动读本体盘搜配置，没部署用公共实例。",
     "fields": [
       "api_base",
       "enable_115",

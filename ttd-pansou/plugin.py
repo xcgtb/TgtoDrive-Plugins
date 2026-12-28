@@ -1,9 +1,41 @@
-import json, re, urllib.request
+import json, os, re, urllib.request
 from datetime import datetime
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 DEFAULT_BASE = "https://pansou.259952.xyz"
 TYPE_LABEL = {"115": "115", "123": "123", "magnet": "磁力", "ed2k": "ED2K"}
+
+OLD_DEFAULTS = {DEFAULT_BASE, "https://so.252035.xyz"}
+
+def _body_env(context=None):
+    """读本体盘搜聚合配置：进程环境 + /app/db/user.env 的 ENV_PANSOU_*。"""
+    env = {k: v for k, v in os.environ.items() if k.startswith("ENV_PANSOU_")}
+    paths = ["/app/db/user.env", "db/user.env", "/app/user.env"]
+    dd = (context or {}).get("data_dir")
+    if dd:
+        paths += [os.path.join(dd, "..", "..", "..", "user.env"),
+                  os.path.join(dd, "..", "..", "user.env")]
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    line = line.strip()
+                    if line.startswith("ENV_PANSOU_") and "=" in line:
+                        k, v = line.split("=", 1)
+                        env.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+            break
+        except Exception:
+            continue
+    return env
+
+def _resolve_base(params, context=None):
+    """插件设置手填地址优先；留空/旧默认则读本体配置；读不到用公共实例。"""
+    custom = (params.get("api_base") or "").strip().rstrip("/")
+    if custom and custom not in OLD_DEFAULTS:
+        return custom
+    body = (_body_env(context).get("ENV_PANSOU_API_URL") or "").strip().rstrip("/")
+    return body or DEFAULT_BASE
+
 
 def _types(params, wanted=None):
     out = []
@@ -59,16 +91,31 @@ def _date_key(s):
     except Exception:
         return 0
 
-def _fetch(params, kw, wanted=None):
-    base = (params.get("api_base") or DEFAULT_BASE).rstrip("/")
+def _fetch(params, kw, wanted=None, context=None):
+    base = _resolve_base(params, context)
     types = _types(params, wanted)
     if not types or not kw:
         return []
-    body = json.dumps({"kw": kw, "res": "merged_by_type", "cloud_types": types}).encode()
+    payload = {"kw": kw, "res": "merged_by_type", "cloud_types": types}
+    benv = _body_env(context)
+    if benv.get("ENV_PANSOU_ENABLE_CUSTOM_CHANNEL_PLUGIN") == "1":
+        for key, field in (("ENV_PANSOU_CHANNELS", "channels"), ("ENV_PANSOU_PLUGINS", "plugins")):
+            vals = [x.strip() for x in (benv.get(key) or "").split(",") if x.strip()]
+            if vals:
+                payload[field] = vals
+    body = json.dumps(payload).encode()
     req = urllib.request.Request(base + "/api/search", data=body,
         headers={"Content-Type": "application/json", "User-Agent": "ttd-pansou/" + VERSION})
-    with urllib.request.urlopen(req, timeout=12) as r:
-        data = json.load(r)
+    try:
+        with urllib.request.urlopen(req, timeout=12) as r:
+            data = json.load(r)
+    except Exception:
+        if base == DEFAULT_BASE:
+            raise
+        req = urllib.request.Request(DEFAULT_BASE + "/api/search", data=body,
+            headers={"Content-Type": "application/json", "User-Agent": "ttd-pansou/" + VERSION})
+        with urllib.request.urlopen(req, timeout=12) as r:
+            data = json.load(r)
     merged = (data.get("data") or {}).get("merged_by_type") or {}
     items, seen_url, seen_title = [], set(), set()
     for t in types:
@@ -129,7 +176,7 @@ def run(params, context):
     return "打开侧边栏「盘搜」搜索，或在影视探索作品详情里看盘搜资源。"
 
 def search_resources(query, params, context):
-    items = _fetch(params, query.get("title") or "")
+    items = _fetch(params, query.get("title") or "", context=context)
     for it in items:
         it.pop("type", None); it.pop("_coll", None); it.pop("_gb", None)
     return {"items": items}
@@ -142,7 +189,7 @@ def handle_page_action(action, payload, context):
         if not kw:
             return {"items": [], "error": "先输入关键词"}
         wanted = [t for t in (payload.get("types") or []) if t in TYPE_LABEL] or None
-        items = _fetch(params, kw, wanted)
+        items = _fetch(params, kw, wanted, context=context)
         for it in items:
             it["collection"] = it.pop("_coll"); it.pop("_gb", None)
             it["type_label"] = TYPE_LABEL[it["type"]]
