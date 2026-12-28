@@ -1,4 +1,4 @@
-"""The game lives entirely in the sidebar. No user data is read or stored."""
+"""Nightbar party games live entirely in the sidebar. No user data is read or stored."""
 
 
 def handle_page_action(action, payload, context):
