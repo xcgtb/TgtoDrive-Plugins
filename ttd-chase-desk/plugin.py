@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.25"
+__version__ = "1.10.26"
 import contextlib
 import fcntl
 import hashlib
@@ -121,26 +121,27 @@ def _ep_text(season, e, complete_unknown=False):
 
 
 def _cand_episode(c):
-    """候选集数：只读本体结构化字段（candidate 内嵌套/顶层，
-    其次外层包装），集数识别由本体做，插件不解析文本。
-    返回 {season,start,end,is_complete,structured}，end=0 表示未知。"""
+    """候选集数：本体结构化字段优先，标题/备注多季分段兜底
+    （跨季合包本体只给单季字段，如「S01全 S02更新到E07」
+    本体标 S01E07；分段解析纠正主季为最新分段）。
+    返回 {season,start,end,is_complete,structured,segments}，
+    end=0 表示未知。"""
     c = c if isinstance(c, dict) else {}
     cand = c.get('candidate') or {}
-    info = _structured_episode(cand, c)
-    if info:
-        return info
-    return {'season': None, 'start': None, 'end': 0,
-            'is_complete': False, 'structured': False, 'siblings': []}
+    info = _structured_episode(cand, c) or {
+        'season': None, 'start': None, 'end': 0,
+        'is_complete': False, 'structured': False, 'siblings': []}
+    return _merge_segments(info, _candidate_text(cand)
+                           or _candidate_text(c))
 
 
 def _row_episode(row):
-    """栖影条目集数：条目经本体检索返回，只读本体结构化字段。"""
+    """栖影/盘搜条目集数：本体结构化优先，标题/备注分段兜底。"""
     row = row if isinstance(row, dict) else {}
-    info = _structured_episode(row)
-    if info:
-        return info
-    return {'season': None, 'start': None, 'end': 0,
-            'is_complete': False, 'structured': False, 'siblings': []}
+    info = _structured_episode(row) or {
+        'season': None, 'start': None, 'end': 0,
+        'is_complete': False, 'structured': False, 'siblings': []}
+    return _merge_segments(info, _candidate_text(row))
 
 
 def _season_mismatch(sub, season):
@@ -946,6 +947,393 @@ def _classify_episode(info, text, episodes, sid, target, have_end,
     return 'skip', cand_eps, gaps
 
 
+# ---------- 跨季合包多季分段（v1.10.26） ----------
+# 本体结构化集数只有单季字段，跨季合包（S01全+S02更新到E07、
+# 全2季、全剧S01-S09）会被标成单季甚至错季。标题/备注分段
+# 解析兜底：任一分段有新集/缺口整包转一次，各分段分别记账，
+# 停止按分段走，跨季「全集」字样不误停新季。
+
+_CN_NUM = {'一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5,
+           '六': 6, '七': 7, '八': 8, '九': 9, '十': 10}
+
+
+def _cn_num(text):
+    text = str(text or '').strip()
+    if text.isdigit():
+        return int(text)
+    if text in _CN_NUM:
+        return _CN_NUM[text]
+    if text.startswith('十') and len(text) == 2:
+        return 10 + _CN_NUM.get(text[1], 0)
+    if text.endswith('十') and len(text) == 2:
+        return _CN_NUM.get(text[0], 0) * 10
+    return None
+
+
+def _seg(season, start, end, complete=False, explicit=False):
+    return {'season': _season_key(season), 'start': start,
+            'end': end, 'is_complete': bool(complete),
+            'explicit': bool(explicit), 'siblings': []}
+
+
+def _parse_season_segments(text):
+    """标题/备注多季分段：[{season,start,end,is_complete,explicit}]
+
+    认的真实写法：全剧 S01-S09 / 全2季 / S01全 S02更新到E07 /
+    S02E01-E10 全10集 / 第1季已完结 / 第二季·全 / S01全 /
+    S02全 / S02E01-E05 / S02更新到E07。解析不到返回 []，
+    调用方走本体结构化单季。explicit=该分段自带全/完结字样，
+    停止判定只认分段自己的 explicit，不借整包文案。"""
+    text = str(text or '')
+    if not text:
+        return []
+    found = {}
+
+    def add(seg):
+        season = seg['season']
+        old = found.get(season)
+        if old is None:
+            found[season] = seg
+            return
+        # 同季多写法合并：已知终点优先、起点取小、完结/明确取或
+        if old['end'] == COMPLETE_UNKNOWN_EP \
+                and seg['end'] != COMPLETE_UNKNOWN_EP:
+            old['end'] = seg['end']
+        elif seg['end'] != COMPLETE_UNKNOWN_EP:
+            old['end'] = max(old['end'] or 0, seg['end'] or 0)
+        starts = [x for x in (old['start'], seg['start']) if x]
+        old['start'] = min(starts) if starts else None
+        old['is_complete'] = old['is_complete'] or seg['is_complete']
+        old['explicit'] = old['explicit'] or seg['explicit']
+
+    work = text
+    # 全剧 S01-S09 / S01~S09：每季全集（集数未知）
+    for m in re.finditer(r'[Ss](\d{1,3})\s*[-~～]\s*[Ss](\d{1,3})',
+                         work):
+        a, b = int(m.group(1)), int(m.group(2))
+        if 0 < a <= b <= 99:
+            for season in range(a, b + 1):
+                add(_seg(season, 1, COMPLETE_UNKNOWN_EP,
+                         complete=True, explicit=True))
+    work = re.sub(r'[Ss]\d{1,3}\s*[-~～]\s*[Ss]\d{1,3}', ' ', work)
+    # 全2季 / 全二季：第1..N季全集
+    for m in re.finditer(r'全\s*(\d{1,2}|[一二两三四五六七八九十]{1,3})'
+                         r'\s*季', work):
+        n = _cn_num(m.group(1))
+        if n and 0 < n <= 99:
+            for season in range(1, n + 1):
+                add(_seg(season, 1, COMPLETE_UNKNOWN_EP,
+                         complete=True, explicit=True))
+    work = re.sub(r'全\s*(?:\d{1,2}|[一二两三四五六七八九十]{1,3})'
+                  r'\s*季', ' ', work)
+    # S02E01-E10（可带 全10集）/ S02E01-10
+    for m in re.finditer(
+            r'[Ss](\d{1,3})\s*[Ee](\d{1,4})\s*[-~～]\s*[Ee]?(\d{1,4})'
+            r'(\s*全\s*(\d{1,4})\s*集)?', work):
+        season, a, b = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if not (0 < a <= b < COMPLETE_UNKNOWN_EP):
+            continue
+        total = int(m.group(5)) if m.group(5) else None
+        complete = bool(total and a == 1
+                        and (total == b or total == b - a + 1))
+        add(_seg(season, a, b, complete=complete,
+                 explicit=complete))
+    work = re.sub(r'[Ss]\d{1,3}\s*[Ee]\d{1,4}\s*[-~～]\s*[Ee]?\d{1,4}'
+                  r'(\s*全\s*\d{1,4}\s*集)?', ' ', work)
+    # S02更新到E07 / S02更新至第7集 / S02更至E07
+    for m in re.finditer(
+            r'[Ss](\d{1,3})\s*(?:更新到|更新至|更至|更新|到)\s*'
+            r'(?:[Ee]|第)?\s*(\d{1,4})\s*集?', work):
+        season, b = int(m.group(1)), int(m.group(2))
+        if 0 < b < COMPLETE_UNKNOWN_EP:
+            add(_seg(season, 1, b))
+    # 第1季已完结 / 第二季·全 / 第2季全集
+    for m in re.finditer(
+            r'第\s*(\d{1,3}|[一二两三四五六七八九十]{1,3})\s*季'
+            r'\s*[·・]?\s*(已完结|完结|全集|全)', work):
+        season = _cn_num(m.group(1))
+        if season:
+            add(_seg(season, 1, COMPLETE_UNKNOWN_EP,
+                     complete=True, explicit=True))
+    # S01全 / [S02全]（全后不跟数字/季，防「全2季」重复）
+    for m in re.finditer(r'[Ss](\d{1,3})\s*全(?![\d季])', work):
+        add(_seg(int(m.group(1)), 1, COMPLETE_UNKNOWN_EP,
+                 complete=True, explicit=True))
+    # S02E01 单集分段（与其它分段并存时才有意义，合并时处理）
+    for m in re.finditer(r'[Ss](\d{1,3})\s*[Ee](\d{1,4})', work):
+        season, ep = int(m.group(1)), int(m.group(2))
+        if season not in found and 0 < ep < COMPLETE_UNKNOWN_EP:
+            add(_seg(season, ep, ep))
+    # 「全10集」写在区间前面也认：分段起点1、终点=全集数
+    for m in re.finditer(r'全\s*(\d{1,4})\s*集', text):
+        total = int(m.group(1))
+        for seg in found.values():
+            if seg['start'] == 1 and seg['end'] == total:
+                seg['is_complete'] = True
+                seg['explicit'] = True
+    if not found and re.search(r'全剧|全集|已完结', text):
+        # 无季号全集包：季未知分段，整停与否由 TMDB 把关
+        return [_seg(None, 1, COMPLETE_UNKNOWN_EP,
+                     complete=True, explicit=True)]
+    return [found[k] for k in sorted(
+        found, key=lambda x: (x is None, x or 0))]
+
+
+def _merge_segments(info, text):
+    """结构化 info + 文本分段合并：分段纠正主季为最新分段，
+    结构化已知终点填进对应分段（S01全+本体 end30 不丢集数）；
+    单分段可继承本体 is_complete，多分段不继承（防跨季包
+    「全集」误停新季）。无分段原样返回。"""
+    info = dict(info or {})
+    segs = _parse_season_segments(text)
+    if not segs:
+        info.setdefault('segments', [])
+        return info
+    known = _known_end(info)
+    primary_season = max(segs, key=lambda x: (
+        -1 if x['season'] is None else x['season']))['season']
+    for seg in segs:
+        if seg['season'] is not None \
+                and seg['season'] == _season_key(info.get('season')):
+            # 多分段只给最新分段填结构化终点：跨季包本体终点
+            # 属于最新季（如 S01全+S02到E07 本体标 S01E07，
+            # 7 是 S02 的，不能记到 S01）
+            if seg['end'] == COMPLETE_UNKNOWN_EP and known \
+                    and (len(segs) == 1
+                         or seg['season'] == primary_season):
+                seg['end'] = known
+                seg['start'] = info.get('start') or seg['start'] or 1
+            if len(segs) == 1 and info.get('is_complete'):
+                seg['is_complete'] = True
+    # 单分段且与结构化季号冲突、结构化集数明确：信结构化，
+    # 文本多半在提别的季（如备注对比上一季全集）
+    if len(segs) == 1 and known and info.get('season') is not None \
+            and segs[0]['season'] is not None \
+            and segs[0]['season'] != _season_key(info.get('season')):
+        info.setdefault('segments', [])
+        return info
+    primary = max(segs, key=lambda x: (
+        -1 if x['season'] is None else x['season'], x['end'] or 0))
+    info.update({'season': primary['season'],
+                 'start': primary['start'], 'end': primary['end'],
+                 'is_complete': primary['is_complete'],
+                 'segments': segs})
+    return info
+
+
+def _segments_of(info, text=''):
+    """候选分段列表：info 已带 segments 用它，否则文本解析，
+    再否则结构化单季一段。"""
+    info = info or {}
+    segs = info.get('segments')
+    if segs:
+        return segs
+    segs = _parse_season_segments(text)
+    if segs:
+        return _merge_segments(info, text).get('segments') or segs
+    if info.get('end'):
+        return [_seg(info.get('season'), info.get('start'),
+                     info['end'], complete=info.get('is_complete'))]
+    return []
+
+
+def _flatten_eps(cand_by_season):
+    out = set()
+    if isinstance(cand_by_season, dict):
+        for eps in cand_by_season.values():
+            out |= set(eps or [])
+    elif cand_by_season:
+        out |= set(cand_by_season)
+    return out
+
+
+def _ledger_eps_by_season(ent):
+    """账本条目集数按季：episodes_by_season 优先，其次
+    segments 区间，旧账本退回单季 episodes。"""
+    ent = ent or {}
+    raw = ent.get('episodes_by_season')
+    if isinstance(raw, dict) and raw:
+        return {_season_key(k) if k else None:
+                {v for v in (_ep_int(x) for x in v or [])
+                 if v and v != COMPLETE_UNKNOWN_EP}
+                for k, v in raw.items()}
+    segs = ent.get('segments') or []
+    if segs:
+        out = {}
+        for seg in segs:
+            if not isinstance(seg, dict):
+                continue
+            end = _ep_int(seg.get('end')) or 0
+            start = _ep_int(seg.get('start')) or end
+            out[_season_key(seg.get('season'))] = (
+                set(range(start, end + 1))
+                if end and end != COMPLETE_UNKNOWN_EP else set())
+        if out:
+            return out
+    eps = {v for v in (_ep_int(x) for x in ent.get('episodes') or [])
+           if v and v != COMPLETE_UNKNOWN_EP}
+    return {_season_key(ent.get('season')): eps}
+
+
+def _classify_segments(info, text, episodes, sid, target, have,
+                       qual, quality, complete, stopped=None,
+                       auto_stop=False, sub=None):
+    """逐分段分类：任一分段补缺口/追新/洗版整包就转一次。
+    返回 (kind, {季: 覆盖集数}, 缺口集数并集)；已停止/季不符
+    分段跳过不挡其它分段（S01 已停、S02 新集照常追）。"""
+    segs = _segments_of(info, text)
+    if not segs:
+        return 'skip', {}, set()
+    kinds, cand_by_season, gaps_all = [], {}, set()
+    for seg in segs:
+        season = seg['season']
+        if sub is not None and _season_mismatch(sub, season):
+            continue
+        if auto_stop and stopped is not None \
+                and _season_stopped(stopped, sid, season):
+            continue
+        seg_info = {'season': season, 'start': seg['start'],
+                    'end': seg['end'],
+                    'is_complete': seg['is_complete'],
+                    'siblings': (info.get('siblings')
+                                 if len(segs) == 1 else [])}
+        kind, cand_eps, gaps = _classify_episode(
+            seg_info, text if len(segs) == 1 else '', episodes,
+            sid, target, _effective_have(have, sid, target, season),
+            qual, _effective_quality(quality, sid, target, season),
+            _has_complete(complete, sid, target, season))
+        kinds.append(kind)
+        cand_by_season[season] = cand_eps
+        gaps_all |= gaps
+    if not kinds:
+        return 'skip', {}, set()
+    for want in ('gap', 'new', 'wash'):
+        if want in kinds:
+            return want, cand_by_season, gaps_all
+    return 'skip', cand_by_season, gaps_all
+
+
+def _all_segments_blocked(info, text, sub, stopped, auto_stop):
+    """全部分段都季不符/已停止才整包跳过；有一段能追就放行。"""
+    segs = _segments_of(info, text)
+    if not segs:
+        return False
+    for seg in segs:
+        if sub is not None and _season_mismatch(sub, seg['season']):
+            continue
+        if auto_stop and _season_stopped(
+                stopped, (sub or {}).get('id'), seg['season']):
+            continue
+        return False
+    return True
+
+
+def _record_segments(context, episodes, have, progress, complete,
+                     quality, sid, target, info, text,
+                     cand_by_season, qual=None, source=''):
+    """转存成功逐分段记账：进度/集数集合/完结标记/画质基准
+    各季分开，跨季合包 S01、S02 都记，不串账。"""
+    segs = _segments_of(info, text)
+    if isinstance(cand_by_season, (set, list)):
+        cand_by_season = {info.get('season'): set(cand_by_season)}
+    cand_by_season = cand_by_season or {}
+    progress_dirty = complete_dirty = False
+    for seg in segs:
+        season = seg['season']
+        key = _have_key(sid, target, season)
+        before = _effective_have(have, sid, target, season)
+        known = 0 if seg['end'] == COMPLETE_UNKNOWN_EP \
+            else (seg['end'] or 0)
+        if seg['is_complete']:
+            if _mark_complete(complete, key, known or None):
+                complete_dirty = True
+        if known > have.get(key, 0):
+            have[key] = known
+            progress[key] = known
+            progress_dirty = True
+        _record_episodes(
+            context, episodes, key,
+            cand_by_season.get(season) or set(),
+            stock_floor=before)
+        if qual and (qual.get('res') or qual.get('tag')
+                     or qual.get('size')):
+            _record_quality(
+                context, quality, key,
+                (_effective_have(have, sid, target, season)
+                 or complete.get(key) or 0)
+                if seg['end'] == COMPLETE_UNKNOWN_EP else known,
+                qual, source,
+                seg['end'] == COMPLETE_UNKNOWN_EP)
+    if progress_dirty:
+        try:
+            _save_progress(context, progress)
+        except Exception:
+            pass
+    if complete_dirty:
+        try:
+            _save_complete(context, complete)
+        except Exception:
+            pass
+    return progress_dirty, complete_dirty
+
+
+def _segment_strict(seg, info, text, sub, single):
+    """分段完结从严：分段自带全/完结 explicit，或单分段走
+    原 _strict_complete；分段包起点>1 不算完结。"""
+    if not seg.get('is_complete'):
+        return False
+    if seg.get('start') and seg['start'] > 1:
+        return False
+    if sub is not None and _season_mismatch(sub, seg['season']):
+        return False
+    if seg.get('explicit'):
+        return True
+    return bool(single and _strict_complete(info, text, sub))
+
+
+def _stop_segments(context, stopped, sid, sub, info, text,
+                   episodes, target, have, fetch=None,
+                   auto_stop=True):
+    """转存成功逐分段记停止：该季真全集才停该季，跨季包
+    全集字样不误停新季；季未知全集整停先过 TMDB 把关——
+    多季未完结不整停（TMDB 明确多季未完结才拦，读不到保持原行为；
+    无 fetch 的旧调用保持原行为）。缺口未补齐不停止。"""
+    if not auto_stop:
+        return False
+    segs = _segments_of(info, text)
+    want = _season_key(((sub or {}).get('metadata') or {})
+                       .get('season'))
+    changed = False
+    for seg in segs:
+        if not _segment_strict(seg, info, text, sub, len(segs) == 1):
+            continue
+        season = seg['season']
+        known = 0 if seg['end'] == COMPLETE_UNKNOWN_EP \
+            else (seg['end'] or 0)
+        if episodes is not None and _gap_eps(
+                episodes, sid, target, season,
+                max(_effective_have(have or {}, sid, target, season),
+                    known)):
+            continue
+        if season is None and want:
+            season = want  # 指定季订阅：停该季，不整停
+        elif season is None and fetch is not None and sub is not None:
+            detail = _tmdb_detail(context, sub, fetch)
+            total = _ep_int(detail.get('number_of_seasons')) or 0
+            ended = str(detail.get('status') or '').strip(
+            ).lower() == 'ended'
+            if total > 1 and not ended:
+                continue
+        if _mark_stopped(stopped, sid, season, known or None):
+            changed = True
+    if changed:
+        try:
+            _save_stopped(context, stopped)
+        except Exception:
+            pass
+    return changed
+
+
 
 def _complete_auto_stop(params):
     """完结自动停止：默认开；只有明确关才继续追更洗版。"""
@@ -1072,10 +1460,11 @@ def _card_complete(comp_ep, sub, stopped, have_season, auto_stop=True):
 
 
 def _derive_stopped(context, subs_by_id, cands, stopped,
-                    episodes=None, have=None):
-    """存量派生：已成功转存且从严判定完结的候选记停止。
+                    episodes=None, have=None, fetch=None):
+    """存量派生：已成功转存且从严判定完结的候选逐分段记停止。
     仅标全集未转/转失败/分段包都不记；已知缺口未补齐不算
-    完结停止（补齐后下一轮派生再停）。返回是否变化并落盘。"""
+    完结停止（补齐后下一轮派生再停）；季未知全集整停过
+    TMDB 把关（多季未完结不整停）。返回是否变化并落盘。"""
     changed = False
     for c in cands or []:
         if not isinstance(c, dict) or c.get('status') != 'transferred':
@@ -1086,49 +1475,122 @@ def _derive_stopped(context, subs_by_id, cands, stopped,
             continue
         cand = c.get('candidate') or {}
         info = _cand_episode(c)
-        if not _strict_complete(info, _candidate_text(cand), sub):
-            continue
-        if episodes is not None:
-            target = (cand.get('target_provider')
-                      or c.get('target_provider')
-                      or cand.get('provider') or c.get('provider')
-                      or sub.get('target_provider') or '115')
-            have_end = _effective_have(have or {}, sid, target,
-                                       info['season'])
-            if _gap_eps(episodes, sid, target, info['season'],
-                        max(have_end, _known_end(info))):
-                continue
-        if _mark_stopped(stopped, sid, info['season'],
-                         _known_end(info) or None):
+        target = (cand.get('target_provider')
+                  or c.get('target_provider')
+                  or cand.get('provider') or c.get('provider')
+                  or sub.get('target_provider') or '115')
+        if _stop_segments(context, stopped, sid, sub, info,
+                          _candidate_text(cand), episodes, target,
+                          have or {}, fetch=fetch):
             changed = True
-    if changed:
-        try:
-            _save_stopped(context, stopped)
-        except Exception:
-            pass
     return changed
+
+
+def _tmdb_season_counts(detail):
+    """TMDB 每季集数 {季: 集数}：seasons[].episode_count，
+    第0季（特别篇）不算；兼容缓存里的 season_episode_counts。"""
+    detail = detail if isinstance(detail, dict) else {}
+    out = {}
+    raw = detail.get('season_episode_counts')
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            season, count = _ep_int(k, 999), _ep_int(v)
+            if season and count:
+                out[season] = count
+    for ent in detail.get('seasons') or []:
+        if not isinstance(ent, dict):
+            continue
+        season = _ep_int(ent.get('season_number'), 999)
+        count = _ep_int(ent.get('episode_count'))
+        if season and count:
+            out[season] = count
+    return out
+
+
+def _tmdb_covered(episodes, sid, season, count):
+    """某季已转集数是否无缺口覆盖 1..count（任一网盘）。"""
+    targets = {t for (s_, t, _season) in (episodes or {})
+               if s_ == sid}
+    for target in targets:
+        eps, _floor, _base = _effective_episodes(
+            episodes, sid, target, season)
+        if set(range(1, count + 1)) <= eps:
+            return True
+    return False
+
+
+def _tmdb_stops(sub, episodes, detail):
+    """TMDB 每季对账停止清单 [(季或None整部, 集数)]：每季
+    集数以 TMDB seasons[].episode_count 为权威，已转无缺口
+    齐到该季集数、且该季已是过去季（或整剧 Ended）才停
+    该季；最新季未完结不误停（TMDB 可能再加集）；整剧
+    Ended 且各季全齐才整停。无每季数据退回总集对账。"""
+    sub = sub or {}
+    detail = detail if isinstance(detail, dict) else {}
+    counts = _tmdb_season_counts(detail)
+    ended = str(detail.get('status') or '').strip(
+    ).lower() == 'ended'
+    total_seasons = _ep_int(detail.get('number_of_seasons')) or (
+        max(counts) if counts else 0)
+    want = _season_key((sub.get('metadata') or {}).get('season'))
+    sid = sub.get('id')
+    if not counts:
+        ep = _tmdb_ended_ep(sub, episodes, detail)
+        return [(None, ep)] if ep else []
+    stops = []
+    for season in sorted(counts):
+        if want and season != want:
+            continue
+        if not (ended or season < total_seasons):
+            continue
+        if _tmdb_covered(episodes, sid, season, counts[season]):
+            stops.append((season, counts[season]))
+    if ended and not want and total_seasons \
+            and all(season in counts
+                    and _tmdb_covered(episodes, sid, season,
+                                      counts[season])
+                    for season in range(1, total_seasons + 1)):
+        total_eps = _ep_int(detail.get('number_of_episodes')) \
+            or sum(counts.values())
+        return [(None, total_eps)] + stops
+    return stops
 
 
 def _tmdb_ended_ep(sub, episodes, detail):
     """TMDB 完结交叉验证（纯判定）：TMDB status=Ended 且已转
     集数无缺口齐到 TMDB 总集数才算整部完结，返回总集数；
-    拿不准返回 None 继续追。单季：某网盘已转集合覆盖
-    1..总集数；多季：每季集合从第1集连续、各季最高集之和
-    等于总集数（详情无每季集数，只能这样对账）；指定季订阅
-    只在单季时判（多季无法核该季集数）。"""
+    拿不准返回 None 继续追。有每季集数时逐季对账（各季
+    覆盖 1..该季集数）；无每季数据单季覆盖 1..总集数、多季
+    每季连续且最高集之和等于总集数；指定季订阅只在单季
+    时判整部（多季指定季走 _tmdb_stops 停该季）。"""
     sub = sub or {}
     detail = detail if isinstance(detail, dict) else {}
     if str(detail.get('status') or '').strip().lower() != 'ended':
         return None
     seasons_total = _ep_int(detail.get('number_of_seasons')) or 0
     eps_total = _ep_int(detail.get('number_of_episodes')) or 0
-    if not seasons_total or not eps_total:
+    counts = _tmdb_season_counts(detail)
+    if counts and not seasons_total:
+        seasons_total = max(counts)
+    if not seasons_total:
+        return None
+    if counts and not eps_total:
+        eps_total = sum(counts.values())
+    if not eps_total:
         return None
     want = _season_key((sub.get('metadata') or {}).get('season'))
     if want and not (seasons_total == 1 and want == 1):
         return None
     sid = sub.get('id')
-    targets = {t for (s, t, _season) in (episodes or {}) if s == sid}
+    if counts:
+        if all(season in counts
+               and _tmdb_covered(episodes, sid, season,
+                                 counts[season])
+               for season in range(1, seasons_total + 1)):
+            return eps_total
+        return None
+    targets = {t for (s_, t, _season) in (episodes or {})
+               if s_ == sid}
     for target in targets:
         if seasons_total == 1:
             eps, _floor, _base = _effective_episodes(
@@ -1174,7 +1636,8 @@ def _tmdb_detail(context, sub, fetch):
         cache = {}
     key = 'tv:%d' % tmdb
     ent = cache.get(key) if isinstance(cache.get(key), dict) else {}
-    if ent.get('detail') and time.time() - (ent.get('at') or 0) < 21600:
+    if ent.get('detail') and 'seasons' in ent['detail'] \
+            and time.time() - (ent.get('at') or 0) < 21600:
         return ent['detail']
     try:
         payload = fetch('/api/media/details/tmdb/tv/%d' % tmdb)
@@ -1186,6 +1649,12 @@ def _tmdb_detail(context, sub, fetch):
         return ent.get('detail') or {}
     keep = {k: detail.get(k) for k in (
         'status', 'number_of_seasons', 'number_of_episodes')}
+    keep['seasons'] = [
+        {'season_number': _ep_int(e.get('season_number'), 999),
+         'episode_count': _ep_int(e.get('episode_count'))}
+        for e in detail.get('seasons') or []
+        if isinstance(e, dict) and _ep_int(e.get('season_number'), 999)
+        and _ep_int(e.get('episode_count'))]
     cache[key] = {'at': int(time.time()), 'detail': keep}
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1197,22 +1666,23 @@ def _tmdb_detail(context, sub, fetch):
 
 def _derive_stopped_tmdb(context, subs_by_id, stopped, episodes,
                          fetch):
-    """存量派生（TMDB 路）：本体没标完结的全集包（如九门
-    S01E01-E30）靠 TMDB 权威状态对账——已转无缺口齐集且
-    TMDB Ended 总季/总集对上，记整部停止。只查已有集数
-    记录、未整停的订阅；读不到 TMDB 不停止。"""
+    """存量派生（TMDB 路）：本体没标完结的全集包靠 TMDB
+    权威状态对账——每季集数 seasons[].episode_count 逐季
+    核，已转无缺口齐集的过去季停该季，整剧 Ended 各季
+    全齐才整停。只查已有集数记录、未整停的订阅；读不到
+    TMDB 不停止。"""
     changed = False
     for sid, sub in (subs_by_id or {}).items():
         if _stop_whole(sub, stopped):
             continue
-        if not any(s == sid and (ent or {}).get('eps')
-                   for (s, _t, _season), ent
+        if not any(s_ == sid and (ent or {}).get('eps')
+                   for (s_, _t, _season), ent
                    in (episodes or {}).items()):
             continue
         detail = _tmdb_detail(context, sub, fetch)
-        ep = _tmdb_ended_ep(sub, episodes, detail)
-        if ep and _mark_stopped(stopped, sid, None, ep):
-            changed = True
+        for season, ep in _tmdb_stops(sub, episodes, detail):
+            if _mark_stopped(stopped, sid, season, ep):
+                changed = True
     if changed:
         try:
             _save_stopped(context, stopped)
@@ -2367,37 +2837,27 @@ def chase_fix(params, context=None):
     for c in cands:
         if c['status'] == 'transferred' and c['subscription_id'] in subs:
             info = _cand_episode(c)
-            if _season_mismatch(subs[c['subscription_id']], info['season']):
+            _sub_c = subs[c['subscription_id']]
+            _tgt_c = cand_target(c, _sub_c)
+            _txt_c = _candidate_text(c.get('candidate') or {})
+            if _all_segments_blocked(info, _txt_c, _sub_c,
+                                     stopped, False):
                 continue
-            key = _have_key(c['subscription_id'],
-                            cand_target(c, subs[c['subscription_id']]),
-                            info['season'])
-            if info['is_complete']:
-                # 整包已转：记完结标记防未知全集包重复转；
-                # 哨兵不写进度，已知终点照常记已有集数
-                if _mark_complete(complete, key, _known_end(info)):
-                    complete_dirty = True
-            # 已转集数集合重建：备注明确区间优先，只知终点
-            # 保守只记终点；存量 floor=已有终点防误判缺口
-            _record_episodes(
-                context, episodes, key,
-                _candidate_episodes(
-                    info, _candidate_text(c.get('candidate') or {})),
-                stock_floor=progress.get(key, 0))
-            if _known_end(info) > have.get(key, 0):
-                have[key] = _known_end(info)
-                progress[key] = _known_end(info)
-                progress_dirty = True
-            # 已转候选画质入账作洗版基准（只记不低于已有集的）
-            if _known_end(info) >= have.get(key, 0):
-                _q = _quality_of(c.get('candidate') or {},
-                                 _wash_strategy(params, key[1]))
-                if _q['res'] or _q['tag'] or _q['size']:
-                    _record_quality(
-                        context, quality, key, _known_end(info), _q,
-                        _source_label(
-                            (c.get('candidate') or {}).get('source')),
-                        _is_complete_unknown(info))
+            # 已转逐分段重建：进度/集数集合/完结标记/画质基准
+            # 各季分开，跨季合包不串账
+            _kind_c, _eps_c, _gaps_c = _classify_segments(
+                info, _txt_c, episodes, c['subscription_id'],
+                _tgt_c, have, None, quality, complete, sub=_sub_c)
+            _q = _quality_of(c.get('candidate') or {},
+                             _wash_strategy(params, _tgt_c))
+            _pd, _cd = _record_segments(
+                context, episodes, have, progress, complete,
+                quality, c['subscription_id'], _tgt_c, info,
+                _txt_c, _eps_c, qual=_q,
+                source=_source_label(
+                    (c.get('candidate') or {}).get('source')))
+            progress_dirty = progress_dirty or _pd
+            complete_dirty = complete_dirty or _cd
     # 栖影账本：本插件经栖影转存过的集数并入已有集数，跨来源去重
     data_dir = Path(context.get('data_dir') or '.')
     ledger_path = data_dir / 'hdhaven_ledger.json'
@@ -2409,22 +2869,36 @@ def chase_fix(params, context=None):
         ledger = {}
     for ent in ledger.values():
         if isinstance(ent, dict) and ent.get('transferred'):
-            # 旧账本无季号 -> 未知季桶，不挡已知季新集
-            key = _have_key(ent.get('subscription_id'), ent.get('target'),
-                            ent.get('season'))
+            # 旧账本无季号 -> 未知季桶，不挡已知季新集；
+            # 跨季合包账本按分段各季并入
             _lep = _ep_int(ent.get('episode')) or 0
-            if _lep == COMPLETE_UNKNOWN_EP or ent.get(
-                    'complete_unknown'):
-                if _mark_complete(complete, key, None):
-                    complete_dirty = True
-            else:
-                have[key] = max(have.get(key, 0), _lep)
-                _leps = {v for v in (_ep_int(x) for x in
-                                     ent.get('episodes') or [])
-                         if v and v != COMPLETE_UNKNOWN_EP}
+            for _lseason, _leps in _ledger_eps_by_season(ent).items():
+                key = _have_key(ent.get('subscription_id'),
+                                ent.get('target'), _lseason)
+                _seg_complete = any(
+                    isinstance(sg, dict)
+                    and _season_key(sg.get('season')) == _lseason
+                    and sg.get('is_complete')
+                    for sg in ent.get('segments') or [])
+                if _seg_complete or (
+                        _lseason == _season_key(ent.get('season'))
+                        and (_lep == COMPLETE_UNKNOWN_EP
+                             or ent.get('complete_unknown'))):
+                    if _mark_complete(
+                            complete, key,
+                            max(_leps) if _leps else None):
+                        complete_dirty = True
+                if _leps:
+                    have[key] = max(have.get(key, 0), max(_leps))
+                elif _lseason == _season_key(ent.get('season')) \
+                        and _lep and _lep != COMPLETE_UNKNOWN_EP:
+                    have[key] = max(have.get(key, 0), _lep)
                 _record_episodes(
                     context, episodes, key,
-                    _leps or ({_lep} if _lep else set()),
+                    _leps or ({_lep} if _lep
+                              and _lep != COMPLETE_UNKNOWN_EP
+                              and _lseason == _season_key(
+                                  ent.get('season')) else set()),
                     stock_floor=progress.get(key, 0))
     # 盘搜账本已转集数并入集合（分类前，跨来源补缺口去重）
     pansou_ledger_path = data_dir / 'pansou_ledger.json'
@@ -2437,24 +2911,27 @@ def chase_fix(params, context=None):
         pansou_ledger = {}
     for ent in pansou_ledger.values():
         if isinstance(ent, dict) and ent.get('transferred'):
-            key = _have_key(ent.get('subscription_id'),
-                            ent.get('target'), ent.get('season'))
             _pep = _ep_int(ent.get('episode')) or 0
-            _peps = {v for v in (_ep_int(x) for x in
-                                 ent.get('episodes') or [])
-                     if v and v != COMPLETE_UNKNOWN_EP}
-            if _pep and _pep != COMPLETE_UNKNOWN_EP:
-                have[key] = max(have.get(key, 0), _pep)
-            _record_episodes(
-                context, episodes, key,
-                _peps or ({_pep} if _pep
-                          and _pep != COMPLETE_UNKNOWN_EP else set()),
-                stock_floor=progress.get(key, 0))
+            for _pseason, _peps in _ledger_eps_by_season(ent).items():
+                key = _have_key(ent.get('subscription_id'),
+                                ent.get('target'), _pseason)
+                if _peps:
+                    have[key] = max(have.get(key, 0), max(_peps))
+                elif _pseason == _season_key(ent.get('season')) \
+                        and _pep and _pep != COMPLETE_UNKNOWN_EP:
+                    have[key] = max(have.get(key, 0), _pep)
+                _record_episodes(
+                    context, episodes, key,
+                    _peps or ({_pep} if _pep
+                              and _pep != COMPLETE_UNKNOWN_EP
+                              and _pseason == _season_key(
+                                  ent.get('season')) else set()),
+                    stock_floor=progress.get(key, 0))
     if auto_stop:
         # 存量已转全集从严派生停止（缺口未补齐不停止）；
         # 本体漏标完结的包再用 TMDB 权威状态交叉验证
         _derive_stopped(context, subs, cands, stopped,
-                        episodes=episodes, have=have)
+                        episodes=episodes, have=have, fetch=req)
         _derive_stopped_tmdb(context, subs, stopped, episodes, req)
     if progress_dirty:
         try:
@@ -2522,12 +2999,10 @@ def chase_fix(params, context=None):
                        cand.get('provider') or '').strip()
             if _src:
                 st['sources'].add(_source_label(_src))
-            if _season_mismatch(subs[sid], info['season']):
-                _reason(st, '季号不符')
-                continue
-            if auto_stop and _season_stopped(stopped, sid,
-                                             info['season']):
-                _reason(st, '该季已完结已停止')
+            if _all_segments_blocked(info, _candidate_text(cand),
+                                     subs[sid], stopped, auto_stop):
+                _reason(st, '该季已完结已停止'
+                        if auto_stop else '季号不符')
                 continue
             pref = {**_pref_dict(subs[sid]), **_pref_dict(rule)}
             sharer = (pref.get('sharer') or '').strip()
@@ -2541,12 +3016,10 @@ def chase_fix(params, context=None):
             cap = _cap_for(subs[sid], rule)
             st['cap'] = cap
             _qual = _quality_of(cand, _wash_strategy(params, target))
-            _kind, _cand_eps, _gaps = _classify_episode(
+            _kind, _cand_eps, _gaps = _classify_segments(
                 info, _candidate_text(cand), episodes, sid, target,
-                _effective_have(have, sid, target, info['season']),
-                _qual, _effective_quality(quality, sid, target,
-                                          info['season']),
-                _has_complete(complete, sid, target, info['season']))
+                have, _qual, quality, complete, stopped=stopped,
+                auto_stop=auto_stop, sub=subs[sid])
             _wash = _kind == 'wash'
             if _kind == 'skip':
                 _reason(st, '已有全集（集数未知），无更好版本不重复转整包'
@@ -2632,12 +3105,11 @@ def chase_fix(params, context=None):
                         st['latest'] = max(
                             st['latest'],
                             (-1 if _season is None else _season, e))
-                    if _season_mismatch(sub, info['season']):
-                        _reason(st, '季号不符')
-                        continue
-                    if auto_stop and _season_stopped(
-                            stopped, sid, info['season']):
-                        _reason(st, '该季已完结已停止')
+                    if _all_segments_blocked(
+                            info, _candidate_text(row), sub,
+                            stopped, auto_stop):
+                        _reason(st, '该季已完结已停止'
+                                if auto_stop else '季号不符')
                         continue
                     if (pansou_ledger.get(url) or {}).get('transferred'):
                         _reason(st, '该链接已转存')
@@ -2658,15 +3130,11 @@ def chase_fix(params, context=None):
                         _reason(st, '集数未知')
                         continue
                     _qual = _quality_of(row, _wash_strategy(params, target))
-                    _kind, _cand_eps, _gaps = _classify_episode(
+                    _kind, _cand_eps, _gaps = _classify_segments(
                         info, _candidate_text(row), episodes, sid,
-                        target,
-                        _effective_have(have, sid, target,
-                                        info['season']),
-                        _qual, _effective_quality(
-                            quality, sid, target, info['season']),
-                        _has_complete(complete, sid, target,
-                                      info['season']))
+                        target, have, _qual, quality, complete,
+                        stopped=stopped, auto_stop=auto_stop,
+                        sub=sub)
                     _wash = _kind == 'wash'
                     if _kind == 'skip':
                         _reason(st, '已有集数高于候选且不覆盖缺口')
@@ -2708,20 +3176,14 @@ def chase_fix(params, context=None):
                 if '离线到' in (row.get('remark') or ''):
                     continue
                 info = _row_episode(row)
-                if _season_mismatch(sub, info['season']):
-                    continue
-                if auto_stop and _season_stopped(
-                        stopped, sid, info['season']):
+                if _all_segments_blocked(info, _candidate_text(row),
+                                         sub, stopped, auto_stop):
                     continue
                 _qual = _quality_of(row, _wash_strategy(params, target))
-                _kind, _cand_eps, _gaps = _classify_episode(
+                _kind, _cand_eps, _gaps = _classify_segments(
                     info, _candidate_text(row), episodes, sid, target,
-                    _effective_have(have, sid, target,
-                                    info['season']),
-                    _qual, _effective_quality(quality, sid, target,
-                                              info['season']),
-                    _has_complete(complete, sid, target,
-                                  info['season']))
+                    have, _qual, quality, complete, stopped=stopped,
+                    auto_stop=auto_stop, sub=sub)
                 if _kind == 'skip':
                     continue
                 _price, _owned, cost = _price_of(row)
@@ -2761,15 +3223,13 @@ def chase_fix(params, context=None):
             if len(results) >= 4:
                 break
             # 成功一份后重判：已覆盖且非更好画质洗版的跳过
-            _kind, _eps, _gaps = _classify_episode(
+            _kind, _eps, _gaps = _classify_segments(
                 ent['info'],
                 _candidate_text(ent.get('cand') or ent.get('row')
                                 or {}),
-                episodes, sid, target,
-                _effective_have(have, sid, target, ent['season']),
-                ent['qual'], _effective_quality(
-                    quality, sid, target, ent['season']),
-                _has_complete(complete, sid, target, ent['season']))
+                episodes, sid, target, have, ent['qual'], quality,
+                complete, stopped=stopped, auto_stop=auto_stop,
+                sub=subs.get(sid))
             if results and _kind == 'skip':
                 continue
             if results and _kind == 'wash' and any(
@@ -2780,7 +3240,7 @@ def chase_fix(params, context=None):
             ep_txt = _ep_text(ent['season'], ent['e'],
                               ent['comp_unknown'])
             if ent['gap'] and _eps:
-                _miss = sorted(_eps & _gaps)
+                _miss = sorted(_flatten_eps(_eps) & _gaps)
                 if _miss:
                     ep_txt += '（补缺口第%s集）' % '、'.join(
                         str(x) for x in _miss[:10])
@@ -2809,37 +3269,20 @@ def chase_fix(params, context=None):
                              % (ent['source_label'], wash_txt, ep_txt,
                                 ent['pts'], exc))
                 continue
-            hkey = _have_key(sid, target, ent['season'])
-            _before = _effective_have(have, sid, target,
-                                      ent['season'])
-            if ent['comp_unknown']:
-                _mark_complete(complete, hkey, None)
-                try:
-                    _save_complete(context, complete)
-                except Exception:
-                    pass
-            elif ent['e'] > have.get(hkey, 0):
-                have[hkey] = ent['e']
-                progress[hkey] = ent['e']
-                try:
-                    _save_progress(context, progress)
-                except Exception:
-                    pass
-            _record_episodes(context, episodes, hkey,
-                             ent.get('cand_eps') or set(),
-                             stock_floor=_before)
-            _record_quality(context, quality, hkey,
-                            (_effective_have(have, sid, target,
-                                             ent['season'])
-                             or complete.get(hkey) or 0)
-                            if ent['comp_unknown'] else ent['e'],
-                            ent['qual'], ent['source_label'],
-                            ent['comp_unknown'])
+            _txt_ent = _candidate_text(ent.get('cand')
+                                       or ent.get('row') or {})
+            _record_segments(
+                context, episodes, have, progress, complete,
+                quality, sid, target, ent['info'], _txt_ent,
+                ent.get('cand_eps') or {}, qual=ent['qual'],
+                source=ent['source_label'])
             if ent['kind'] == 'pansou':
                 pansou_ledger[ent['url']] = {
                     'transferred': True, 'subscription_id': sid,
                     'target': target, 'season': ent['season'],
-                    'episodes': sorted(ent.get('cand_eps') or []),
+                    'episodes': sorted(_flatten_eps(
+                        ent.get('cand_eps'))),
+                    'segments': ent['info'].get('segments') or [],
                     'episode': 0 if ent['comp_unknown'] else ent['e']}
                 try:
                     pansou_ledger_path.parent.mkdir(
@@ -2848,33 +3291,22 @@ def chase_fix(params, context=None):
                                       pansou_ledger)
                 except Exception:
                     pass
-            _stopped_now = False
-            if auto_stop and _strict_complete(
-                    ent['info'],
-                    _candidate_text(ent.get('cand')
-                                    or ent.get('row') or {}),
-                    subs.get(sid)) and not _gap_eps(
-                        episodes, sid, target, ent['season'],
-                        max(_effective_have(have, sid, target,
-                                            ent['season']),
-                            _known_end(ent['info']))):
-                # 缺口未补齐不算完结停止
-                if _mark_stopped(stopped, sid, ent['season'],
-                                 _known_end(ent['info']) or None):
-                    try:
-                        _save_stopped(context, stopped)
-                    except Exception:
-                        pass
-                _stopped_now = True
+            _stopped_now = _stop_segments(
+                context, stopped, sid, subs.get(sid), ent['info'],
+                _txt_ent, episodes, target, have, fetch=req,
+                auto_stop=auto_stop)
             msg = r.get('message', '已转存') if isinstance(r, dict) \
                 else '已转存'
             result = ('%s已%s转存%s，%s分：%s'
                       % (ent['source_label'], wash_txt, ep_txt,
                          ent['pts'], msg))
-            if _stopped_now:
+            _whole_now = _stopped_now and (
+                _stop_whole(subs.get(sid) or {}, stopped)
+                or _season_stopped(stopped, sid, ent['season']))
+            if _whole_now:
                 result += '；已完结，自动停止追更'
             results.append(result)
-            if _stopped_now:
+            if _whole_now:
                 break
         out = results + (['顺位兜底，前选失败：%s' % '；'.join(fails)]
                          if fails and results else fails)
@@ -2966,17 +3398,14 @@ def chase_fix(params, context=None):
     for bkey in sorted(defer):
         sid, target = bkey
         entries = [e for e in pool.get(bkey, [])
-                   if _classify_episode(
+                   if _classify_segments(
                        e['info'],
                        _candidate_text(e.get('cand')
                                        or e.get('row') or {}),
-                       episodes, sid, target,
-                       _effective_have(have, sid, target,
-                                       e['season']),
-                       e['qual'], _effective_quality(
-                           quality, sid, target, e['season']),
-                       _has_complete(complete, sid, target,
-                                     e['season']))[0] != 'skip']
+                       episodes, sid, target, have, e['qual'],
+                       quality, complete, stopped=stopped,
+                       auto_stop=auto_stop,
+                       sub=subs.get(sid))[0] != 'skip']
         if entries:
             result = transfer_pool(bkey, entries)
             if result:
@@ -3069,14 +3498,28 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 ent = {}
                 ledger[ledger_key] = ent
         _comp_unknown = (e == COMPLETE_UNKNOWN_EP)
-        _cand_eps = (_candidate_episodes(info, text)
-                     if info is not None else
-                     ({e} if e and not _comp_unknown else set()))
+        _segs = _segments_of(info, text) if info is not None else []
+        _eps_by_season = {}
+        for _sg in _segs:
+            if _sg['end'] and _sg['end'] != COMPLETE_UNKNOWN_EP:
+                _eps_by_season[_sg['season']] = set(range(
+                    _sg['start'] or _sg['end'], _sg['end'] + 1)) \
+                    if _sg['start'] else {_sg['end']}
+            else:
+                _eps_by_season[_sg['season']] = set()
+        if len(_segs) <= 1 and info is not None:
+            _eps_by_season = {season: _candidate_episodes(info, text)}
+        _cand_eps = _flatten_eps(_eps_by_season) or (
+            {e} if e and not _comp_unknown else set())
         ent.update({'slug': slug, 'account_scope': scope,
                     'subscription_id': sid, 'target': target,
                     'season': _season_key(season),
                     'episode': 0 if _comp_unknown else e,
                     'episodes': sorted(_cand_eps),
+                    'episodes_by_season': {
+                        '' if k is None else str(k): sorted(v)
+                        for k, v in _eps_by_season.items()},
+                    'segments': _segs,
                     'complete_unknown': _comp_unknown,
                     'share_url': url, 'access_code': code,
                     'at': int(time.time())})
@@ -3125,44 +3568,19 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             save_ledger()
         except Exception:
             saved = False
-        hkey = _have_key(sid, target, season)
-        if qual:
-            _record_quality(
-                context, quality, hkey,
-                (_effective_have(have, sid, target, season)
-                 or complete.get(hkey) or 0)
-                if _comp_unknown else e, qual, '栖影',
-                _comp_unknown)
-        if _comp_unknown:
-            # 哨兵只记完结标记，不写进度、不挡更高已知集数
-            _mark_complete(complete, hkey, None)
-            try:
-                _save_complete(context, complete)
-            except Exception:
-                pass
-        else:
-            _before = _effective_have(have, sid, target, season)
-            have[hkey] = max(have.get(hkey, 0), e)
-            try:
-                progress = _load_progress(context)
-                progress[hkey] = have[hkey]
-                _save_progress(context, progress)
-            except Exception:
-                pass
-            _record_episodes(context, episodes, hkey, _cand_eps,
-                             stock_floor=_before)
+        _progress_h = _load_progress(context)
+        _record_segments(
+            context, episodes, have, _progress_h, complete,
+            quality, sid, target,
+            info or {'season': season, 'start': None, 'end': e,
+                     'is_complete': _comp_unknown},
+            text, _eps_by_season, qual=qual, source='栖影')
         stop_txt = ''
-        if auto_stop and info is not None and _strict_complete(
-                info, text, sub) and not _gap_eps(
-                    episodes, sid, target, season,
-                    max(_effective_have(have, sid, target, season),
-                        _known_end(info))):
-            if _mark_stopped(stopped, sid, season,
-                             _known_end(info) or None):
-                try:
-                    _save_stopped(context, stopped)
-                except Exception:
-                    pass
+        if info is not None and _stop_segments(
+                context, stopped, sid, sub, info, text, episodes,
+                target, have, fetch=req, auto_stop=auto_stop) \
+                and (_stop_whole(sub or {}, stopped)
+                     or _season_stopped(stopped, sid, season)):
             stop_txt = '；已完结，自动停止追更'
         lines.append(desc + (
             ' 已复用已解锁链接转存：%s' if reused else ' 已解锁转存：%s')
@@ -3198,8 +3616,12 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                     disk_label.get(_target, _target), _ep_txt))
         if _sid in (params.get('_not_due_sids') or []):
             continue  # 未到期整轮不判不转，待转存等到期/手动
-        if auto_stop and _season_stopped(stopped, _sid, _season):
-            continue  # 该季已完结停止，待转存不再转
+        _pend_info = {'season': _season, 'start': None,
+                      'end': _ep, 'is_complete': _ep_unknown,
+                      'segments': _ent.get('segments') or []}
+        if _all_segments_blocked(_pend_info, '', _sub, stopped,
+                                 auto_stop):
+            continue  # 全部分段已完结停止，待转存不再转
         _ent_scope = _ledger_entry_scope(_key, _ent)
         if not scope or _ent_scope != scope:
             lines.append(_desc + (
@@ -3214,7 +3636,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 r['target_provider'] for r in rules_of(_sub)]:
             lines.append(_desc + ' 跳过：目标网盘规则已停用，链接保留')
             continue
-        if _season_mismatch(_sub, _season):
+        if _all_segments_blocked(_pend_info, '', _sub, stopped,
+                                 False):
             lines.append(_desc + ' 跳过：季号与订阅不符，链接保留')
             continue
         if _ep_unknown and _has_complete(complete, _sid, _target,
@@ -3257,6 +3680,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                     info={'season': _season,
                           'start': min(_pend_eps) if _pend_eps else None,
                           'end': _ep, 'is_complete': _ep_unknown,
+                          'segments': _ent.get('segments') or [],
                           'siblings': sorted(_pend_eps)},
                     text='', sub=_sub)
     if HDHAVEN_APP_KEY.startswith('__'):
@@ -3575,10 +3999,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                                 ('title', 'remark'))
                 # 只读本体结构化集数；订阅指定季且季号不符跳过
                 info = _row_episode(row)
-                if _season_mismatch(sub, info['season']):
-                    continue
-                if auto_stop and _season_stopped(
-                        stopped, sid, info['season']):
+                if _all_segments_blocked(info, _candidate_text(row),
+                                         sub, stopped, auto_stop):
                     continue
                 e = info['end']
                 price, owned, cost = _price_of(row)
@@ -3595,12 +4017,12 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                               row, info, price, owned, cost))
             # 排序：补缺口优先、再追新；同集数高画质优先、再比积分
             def _kind_of(c):
-                return _classify_episode(
+                return _classify_segments(
                     c[5], _candidate_text(c[4]), episodes, sid, target,
-                    _effective_have(have, sid, target, c[0]),
+                    have,
                     _quality_of(c[4], _wash_strategy(params, target)),
-                    _effective_quality(quality, sid, target, c[0]),
-                    _has_complete(complete, sid, target, c[0]))[0]
+                    quality, complete, stopped=stopped,
+                    auto_stop=auto_stop, sub=sub)[0]
             cands.sort(key=lambda x: _pool_key(
                 x[0], x[5], x[8], _quality_of(x[4], _wash_strategy(params, target)), x[2],
                 gap=_kind_of(x) == 'gap'))
@@ -3740,8 +4162,12 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 'subscription_id': sid, 'target': target,
                 'season': season,
                 'episode': 0 if _is_complete_unknown(info) else e,
-                'episodes': sorted(_candidate_episodes(
-                    info, _candidate_text(row))),
+                'episodes': sorted(_flatten_eps(
+                    _classify_segments(
+                        info, _candidate_text(row), episodes, sid,
+                        target, have, None, quality, complete,
+                        sub=sub)[1])),
+                'segments': info.get('segments') or [],
                 'complete_unknown': _is_complete_unknown(info),
                 'points': (ent or {}).get('points') or 0,
                 'points_listed': price, 'share_url': '', 'access_code': '',
@@ -4029,16 +4455,18 @@ def _list_subs(params, context):
                   or cand.get('provider') or c.get('provider') or '115')
         if c.get('status') == 'transferred':
             info = _cand_episode(c)
-            if _season_mismatch(sub_by_id.get(sid) or {}, info['season']):
+            _txt_l = _candidate_text(cand)
+            if _all_segments_blocked(info, _txt_l,
+                                     sub_by_id.get(sid) or {},
+                                     stopped, False):
                 continue
-            key = _have_key(sid, target, info['season'])
-            if info['is_complete']:
-                _mark_complete(complete, key, _known_end(info))
-            _record_episodes(
-                context, episodes, key,
-                _candidate_episodes(info, _candidate_text(cand)),
-                stock_floor=_progress0.get(key, 0))
-            have[key] = max(have.get(key, 0), _known_end(info))
+            _kind_l, _eps_l, _gaps_l = _classify_segments(
+                info, _txt_l, episodes, sid, target, have, None,
+                {}, complete, sub=sub_by_id.get(sid) or {})
+            _prog_l = dict(_progress0)
+            _record_segments(context, episodes, have, _prog_l,
+                             complete, {}, sid, target, info,
+                             _txt_l, _eps_l)
         elif c.get('status') == 'skipped':
             pending[sid] = pending.get(sid, 0) + 1
     # 栖影账本已转集数并入已有（不回传分享链接/提取码）
@@ -4051,26 +4479,42 @@ def _list_subs(params, context):
     if isinstance(ledger, dict):
         for ent in ledger.values():
             if isinstance(ent, dict) and ent.get('transferred'):
-                key = _have_key(ent.get('subscription_id'),
-                                ent.get('target'), ent.get('season'))
                 _lep = _ep_int(ent.get('episode')) or 0
-                if _lep == COMPLETE_UNKNOWN_EP or ent.get(
-                        'complete_unknown'):
-                    _mark_complete(complete, key, None)
-                else:
-                    have[key] = max(have.get(key, 0), _lep)
-                    _leps = {v for v in (_ep_int(x) for x in
-                                         ent.get('episodes') or [])
-                             if v and v != COMPLETE_UNKNOWN_EP}
+                for _lseason, _leps in _ledger_eps_by_season(
+                        ent).items():
+                    key = _have_key(ent.get('subscription_id'),
+                                    ent.get('target'), _lseason)
+                    _seg_complete = any(
+                        isinstance(sg, dict)
+                        and _season_key(sg.get('season')) == _lseason
+                        and sg.get('is_complete')
+                        for sg in ent.get('segments') or [])
+                    if _seg_complete or (
+                            _lseason == _season_key(ent.get('season'))
+                            and (_lep == COMPLETE_UNKNOWN_EP
+                                 or ent.get('complete_unknown'))):
+                        _mark_complete(
+                            complete, key,
+                            max(_leps) if _leps else None)
+                    if _leps:
+                        have[key] = max(have.get(key, 0), max(_leps))
+                    elif _lseason == _season_key(ent.get('season')) \
+                            and _lep and _lep != COMPLETE_UNKNOWN_EP:
+                        have[key] = max(have.get(key, 0), _lep)
                     _record_episodes(
                         context, episodes, key,
-                        _leps or ({_lep} if _lep else set()),
+                        _leps or ({_lep} if _lep
+                                  and _lep != COMPLETE_UNKNOWN_EP
+                                  and _lseason == _season_key(
+                                      ent.get('season')) else set()),
                         stock_floor=_progress0.get(key, 0))
     if _complete_auto_stop(params):
         # 存量已转全集从严派生（缺口未补齐不停止）；
         # 本体漏标完结的包再用 TMDB 权威状态交叉验证
-        _derive_stopped(context, sub_by_id, cands, stopped,
-                        episodes=episodes, have=have)
+        _derive_stopped(
+            context, sub_by_id, cands, stopped,
+            episodes=episodes, have=have,
+            fetch=lambda p: _page_req(params, p, timeout=3))
         _derive_stopped_tmdb(
             context, sub_by_id, stopped, episodes,
             lambda p: _page_req(params, p, timeout=3))
