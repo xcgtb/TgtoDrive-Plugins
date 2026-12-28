@@ -1,4 +1,4 @@
-/* ttd-drink-game v0.1.1：纯前端聚会小游戏 */
+/* ttd-drink-game v0.1.2：纯前端聚会小游戏 */
 'use strict';
 const stage=TTD.root.querySelector('#dg-stage');
 const esc=x=>String(x==null?'':x).replace(/[&<>"]/g,k=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[k]));
