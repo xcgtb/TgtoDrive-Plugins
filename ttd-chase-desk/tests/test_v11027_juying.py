@@ -1,4 +1,4 @@
-"""v1.10.28 回归：聚影联动勾选+透传。"""
+"""v1.10.29 回归：聚影联动勾选+透传。"""
 import importlib.util, io, json, tempfile, threading, time, unittest
 import urllib.request
 from pathlib import Path
@@ -152,7 +152,7 @@ class Juying(Case):
         meta = json.loads((ROOT / 'plugin.json').read_text())
         inp = [i for i in meta['inputs'] if i['name'] == 'juying_enabled']
         self.assertEqual(1, len(inp)); self.assertFalse(inp[0]['default'])
-        self.assertEqual('1.10.28', meta['version'])
+        self.assertEqual('1.10.29', meta['version'])
 
 if __name__ == '__main__':
     unittest.main()

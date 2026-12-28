@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.28"
+__version__ = "1.10.29"
 import contextlib
 import fcntl
 import hashlib
@@ -610,7 +610,7 @@ def _record_quality(context, quality, key, ep, qual, source,
         pass
 
 
-def _pool_key(season, info, pts, qual, pref_rank=0, gap=False):
+def _pool_key(season, info, pts, qual, pref_rank=0, gap=False, offline=False):
     """三路统一排序：补缺口优先于追新、集数优先于画质（高画质
     落后集数不选）；同集数按本体洗版画质阶梯（分辨率→动态
     范围杜比/HDR→帧率→色深→音频→编码→体积），再比积分。
@@ -623,9 +623,24 @@ def _pool_key(season, info, pts, qual, pref_rank=0, gap=False):
             -(-1 if s is None else s),
             1 if _is_complete_unknown(info) else 0,
             -_known_end(info),
+            1 if offline else 0,
             pref_rank,
             tuple(-x for x in rank),
             pts if pts is not None else 10 ** 9)
+
+
+def _offline_on(params):
+    return (params or {}).get('offline_enabled') is True
+
+
+def _is_offline_row(row):
+    row = row if isinstance(row, dict) else {}
+    url = str(row.get('share_url') or row.get('url') or row.get('link') or '').strip().lower()
+    return (url.startswith(('magnet:', 'ed2k:'))
+            or str(row.get('link_type') or '').lower() == 'offline'
+            or str(row.get('provider') or '').strip().lower() in ('magnet', 'ed2k')
+            or str(row.get('resource_type') or '').strip().lower() in ('magnet', 'ed2k')
+            or '离线到' in (row.get('remark') or ''))
 
 
 def _progress_path(context):
@@ -3242,10 +3257,14 @@ def chase_fix(params, context=None):
                 for row in rows:
                     if not isinstance(row, dict):
                         continue
-                    if (row.get('provider') or '').strip() != target:
+                    _off = _is_offline_row(row)
+                    if _off:
+                        if not _offline_on(params) or target != '115':
+                            continue
+                    elif (row.get('provider') or '').strip() != target:
                         continue
-                    url = str(row.get('share_url') or '').strip()
-                    if not url or url.startswith(('magnet:', 'ed2k:')):
+                    url = str(row.get('share_url') or row.get('url') or '').strip()
+                    if not url or (_off and not url.lower().startswith(('magnet:', 'ed2k:'))):
                         continue
                     st['count'] += 1
                     # 剧名包含校验防同名误匹配（盘搜按剧名搜）
@@ -3303,8 +3322,8 @@ def chase_fix(params, context=None):
                         'kind': 'pansou', 'source_label': '盘搜',
                         'key': _pool_key(_season, info, 0, _qual,
                                          _pref_rank(row, pref),
-                                         gap=_kind == 'gap'),
-                        'row': row, 'url': url, 'e': e, 'pts': 0,
+                                         gap=_kind == 'gap', offline=_off),
+                        'row': row, 'url': url, 'e': e, 'pts': 0, 'offline': _off,
                         'season': _season, 'gap': _kind == 'gap',
                         'cand_eps': _cand_eps,
                         'comp_unknown': _is_complete_unknown(info),
@@ -3343,7 +3362,11 @@ def chase_fix(params, context=None):
                     if not isinstance(row, dict):
                         continue
                     prov, url = _juying_provider(row)
-                    if prov != target or not url:
+                    _off = prov == 'offline'
+                    if _off:
+                        if not _offline_on(params) or target != '115' or not url:
+                            continue
+                    elif prov != target or not url:
                         continue
                     st['count'] += 1
                     if _norm_title(sub.get('title')) not in _norm_title(
@@ -3400,8 +3423,8 @@ def chase_fix(params, context=None):
                         'kind': 'juying', 'source_label': '聚影',
                         'key': _pool_key(_season, info, 0, _qual,
                                          _pref_rank(row, pref),
-                                         gap=_kind == 'gap'),
-                        'row': row, 'url': url, 'e': e, 'pts': 0,
+                                         gap=_kind == 'gap', offline=_off),
+                        'row': row, 'url': url, 'e': e, 'pts': 0, 'offline': _off,
                         'season': _season, 'gap': _kind == 'gap',
                         'cand_eps': _cand_eps,
                         'comp_unknown': _is_complete_unknown(info),
@@ -3427,7 +3450,8 @@ def chase_fix(params, context=None):
                     continue
                 if (row.get('provider') or '').strip() != target:
                     continue
-                if '离线到' in (row.get('remark') or ''):
+                _off = '离线到' in (row.get('remark') or '')
+                if _off and (not _offline_on(params) or target != '115'):
                     continue
                 info = _row_episode(row)
                 if _all_segments_blocked(info, _candidate_text(row),
@@ -3446,7 +3470,7 @@ def chase_fix(params, context=None):
                 _hpref = {**_pref_dict(sub), **_pref_dict(rule)}
                 cand_key = _pool_key(info['season'], info, cost,
                                      _qual, _pref_rank(row, _hpref),
-                                     gap=_kind == 'gap')
+                                     gap=_kind == 'gap', offline=_off)
                 bkey = (sid, target)
                 if bkey not in haven_best or \
                         cand_key < haven_best[bkey][0]:
@@ -3502,7 +3526,12 @@ def chase_fix(params, context=None):
                         str(x) for x in _miss[:10])
             wash_txt = '洗版' if ent['wash'] else ''
             try:
-                if ent['kind'] in ('pansou', 'juying'):
+                if ent['kind'] in ('pansou', 'juying') and ent.get('offline'):
+                    r = req('/api/media/resources/offline', 'POST',
+                            {'source': 'plugin:ttd-%s:%s' % (
+                                ent['kind'], ent['kind']),
+                             'provider': '115', 'link': ent['url']})
+                elif ent['kind'] in ('pansou', 'juying'):
                     body = {'source': 'plugin:ttd-%s:%s' % (
                                 ent['kind'], ent['kind']),
                             'provider': target,
@@ -3545,7 +3574,7 @@ def chase_fix(params, context=None):
                     'episodes': sorted(_flatten_eps(
                         ent.get('cand_eps'))),
                     'segments': ent['info'].get('segments') or [],
-                    'episode': 0 if ent['comp_unknown'] else ent['e']}
+                    'episode': 0 if ent['comp_unknown'] else ent['e'], 'offline': bool(ent.get('offline'))}
                 try:
                     _led_path.parent.mkdir(
                         parents=True, exist_ok=True)
@@ -3558,8 +3587,9 @@ def chase_fix(params, context=None):
                 auto_stop=auto_stop)
             msg = r.get('message', '已转存') if isinstance(r, dict) \
                 else '已转存'
-            result = ('%s已%s转存%s，%s分：%s'
-                      % (ent['source_label'], wash_txt, ep_txt,
+            result = ('%s已%s%s%s，%s分：%s'
+                      % (ent['source_label'], wash_txt,
+                         '离线提交到115' if ent.get('offline') else '转存', ep_txt,
                          ent['pts'], msg))
             _whole_now = _stopped_now and (
                 _stop_whole(subs.get(sid) or {}, stopped)
@@ -3814,10 +3844,15 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         ent['transfer_attempts'] = (
             _nonneg_int(ent.get('transfer_attempts')) or 0) + 1
         try:
-            r = req('/api/media/resources/transfer', 'POST',
-                    {'source': 'plugin:ttd-hdhaven:hdhaven',
-                     'provider': target, 'target_provider': target,
-                     'share_url': url})
+            if str(url).lower().startswith(('magnet:', 'ed2k:')):
+                r = req('/api/media/resources/offline', 'POST',
+                        {'source': 'plugin:ttd-hdhaven:hdhaven',
+                         'provider': '115', 'link': url})
+            else:
+                r = req('/api/media/resources/transfer', 'POST',
+                        {'source': 'plugin:ttd-hdhaven:hdhaven',
+                         'provider': target, 'target_provider': target,
+                         'share_url': url})
         except Exception as exc:
             ent['transferred'] = False
             ent['transfer_state'] = 'failed'
@@ -4281,8 +4316,9 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                     continue
                 if (row.get('provider') or '').strip() != pan_of[target]:
                     continue
-                if '离线到' in (row.get('remark') or ''):
-                    continue  # ED2K/磁力不进联动
+                if '离线到' in (row.get('remark') or '') and (
+                        not _offline_on(params) or target != '115'):
+                    continue  # 离线开关关/非115不进联动
                 text = ' '.join(str(row.get(k) or '') for k in
                                 ('title', 'remark'))
                 # 只读本体结构化集数；订阅指定季且季号不符跳过
@@ -4313,7 +4349,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                     auto_stop=auto_stop, sub=sub)[0]
             cands.sort(key=lambda x: _pool_key(
                 x[0], x[5], x[8], _quality_of(x[4], _wash_strategy(params, target)), x[2],
-                gap=_kind_of(x) == 'gap'))
+                gap=_kind_of(x) == 'gap',
+                offline='离线到' in (x[4].get('remark') or '')))
             def _is_new(c):
                 return _kind_of(c) != 'skip'
             new = [c for c in cands if _is_new(c)]
@@ -4683,6 +4720,7 @@ def _settings_dict(params, context):
         'hdhaven_enabled': params.get('hdhaven_enabled', True) is not False,
         'pansou_enabled': params.get('pansou_enabled', True) is not False,
         'juying_enabled': params.get('juying_enabled') is True,
+        'offline_enabled': params.get('offline_enabled') is True,
         'complete_auto_stop': _complete_auto_stop(params),
         'hdhaven_global_max_points': _global_cap(params),
         'token_saved': bool(str(params.get('token') or '').strip()),
@@ -5059,6 +5097,8 @@ def _save_settings(params, payload, context):
         new['pansou_enabled'] = bool(payload.get('pansou_enabled'))
     if 'juying_enabled' in payload:
         new['juying_enabled'] = bool(payload.get('juying_enabled'))
+    if 'offline_enabled' in payload:
+        new['offline_enabled'] = bool(payload.get('offline_enabled'))
     if 'complete_auto_stop' in payload:
         new['complete_auto_stop'] = bool(
             payload.get('complete_auto_stop'))
@@ -5091,6 +5131,7 @@ def _save_settings(params, payload, context):
         'hdhaven_enabled': new['hdhaven_enabled'],
         'pansou_enabled': new.get('pansou_enabled', True) is not False,
         'juying_enabled': new.get('juying_enabled') is True,
+        'offline_enabled': new.get('offline_enabled') is True,
         'complete_auto_stop': _complete_auto_stop(new),
         'hdhaven_global_max_points': pts,
         'token_saved': bool((new.get('token') or '').strip()),
