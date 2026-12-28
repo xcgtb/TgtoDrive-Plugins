@@ -147,14 +147,14 @@ function spinUI(){
  const items=wheelItems(),a=360/items.length;
  const cols=['#f5b34c','#ea7963','#80c6b3','#b7a4e4'];
  const fs=items.length<=8?17:items.length<=12?15:12;
- const slices=items.map((v,i)=>`<g transform="rotate(${a*i} 160 160)"><path d="M160 160L${160-146*Math.sin(a*Math.PI/360)} ${160-146*Math.cos(a*Math.PI/360)} A146 146 0 0 1 ${160+146*Math.sin(a*Math.PI/360)} ${160-146*Math.cos(a*Math.PI/360)}Z" fill="${cols[i%4]}" stroke="#201e20" stroke-width="2"/><text x="160" y="52" transform="rotate(-90 160 52)" font-size="${fs}" font-weight="900" fill="#201e20" text-anchor="middle">${esc(v.length>7?v.slice(0,7):v)}</text></g>`).join('');
+ const slices=items.map((v,i)=>`<g data-slice="${i}" transform="rotate(${a*i} 160 160)" opacity="${g.winner>=0&&!g.busy&&i!==g.winner?.45:1}"><path d="M160 160L${160-146*Math.sin(a*Math.PI/360)} ${160-146*Math.cos(a*Math.PI/360)} A146 146 0 0 1 ${160+146*Math.sin(a*Math.PI/360)} ${160-146*Math.cos(a*Math.PI/360)}Z" fill="${cols[i%4]}" stroke="${g.winner===i&&!g.busy?'#fb523e':'#201e20'}" stroke-width="${g.winner===i&&!g.busy?5:2}"/><text x="160" y="52" transform="rotate(-90 160 52)" font-size="${fs}" font-weight="900" fill="#201e20" text-anchor="middle">${esc(v.length>7?v.slice(0,7):v)}</text></g>`).join('');
  const done=g.winner>=0&&!g.busy;
  const editor=g.wheelTab==='custom'?`<textarea class="nb-input" data-custom-wheel rows="5" placeholder="每行一个选项，2–16 个&#10;如：喝一杯&#10;和{x}舌吻30秒&#10;全场一起喝">${esc(g.wheelDraft||'')}</textarea>
  <p class="nb-hint">写 {x} 会随机点名一位，{me} 是转的人。当前 ${g.customItems.length} 个选项。</p>
  ${btn('applyWheel','应用选项','ghost')}`:'';
  return `<section class="nb-panel center">${topbar()}${seg}${editor}
  <div class="nb-wheel"><div class="nb-rotor" style="transform:rotate(${g.angle}deg)"><svg viewBox="0 0 320 320"><circle cx="160" cy="160" r="156" fill="#fff0d1"/>${slices}</svg></div><i></i>${btn('spin','转','hub',g.busy||(g.wheelTab==='custom'&&g.customItems.length<2))}</div>
- ${done?`<div class="result"><strong>${person(g.turn)}</strong> ${esc(fill(g.task))}</div>
+ ${done?`<div class="result">转到「<strong>${esc(items[g.winner])}</strong>」<br><strong>${person(g.turn)}</strong> ${esc(fill(g.task))}</div>
  ${actions(primary('done','做完了，下一位'),btn('refuse:1','不敢，喝1杯'))}`
  :`<p class="nb-hint">${g.busy?'转动中…':'轮到 '+person(g.turn)+'，拖拽滑动转盘甩一下，或点中间开转'}</p>`}
  </section>`;
@@ -167,15 +167,22 @@ function spin(dir=1,power=1){
  g.busy=true;g.winner=-1;g.target=other();render();
  const el=$('.nb-rotor');if(!el){g.busy=false;return}
  void el.getBoundingClientRect();
- const dur=Math.round(2600+Math.min(power,2)*1100),turns=3+Math.min(power,2)*1.5;
+ const dur=Math.round(2600+Math.min(power,2)*1100),turns=4+Math.round(Math.min(power,2)); // 整圈数，非整圈会让落格偏半圈
  const target=(360-i*360/n)%360,cur=((g.angle%360)+360)%360;
  const delta=dir>0?(target-cur+360)%360:-((cur-target+360)%360);
  g.angle+=dir*360*turns+delta;
- el.style.transition=`transform ${dur}ms cubic-bezier(.12,.8,.08,1)`;
- el.style.transform=`rotate(${g.angle}deg)`;
+ const finalAngle=g.angle;
+ el.style.transition='none';el.style.transform=`rotate(${finalAngle-dir*360*turns-delta}deg)`;
+ void el.getBoundingClientRect();
+ requestAnimationFrame(()=>requestAnimationFrame(()=>{el.style.transition=`transform ${dur}ms cubic-bezier(.12,.8,.08,1)`;el.style.transform=`rotate(${finalAngle}deg)`}));
  const id=++flow;clearTimeout(delay);
- delay=setTimeout(()=>{if(id!==flow)return;g.busy=false;g.angle%=360;g.winner=i;
-  g.task=custom?items[i]:(g.edition==='adult'?wheelDetail[items[i]]:items[i]+'，对象是{x}。');tone(true);render()},dur+60);
+ delay=setTimeout(()=>{if(id!==flow)return;g.busy=false;
+  // 以指针（正上方）实际落格为准反推结果，保证显示与指针一致
+  const norm=((finalAngle%360)+360)%360;
+  g.winner=((Math.round((360-norm)/(360/n))%n)+n)%n;
+  g.angle=(360-g.winner*360/n)%360;
+  const w=g.winner;
+  g.task=custom?items[w]:(g.edition==='adult'?wheelDetail[items[w]]:items[w]+'，对象是{x}。');tone(true);render()},dur+120);
 }
 
 /* ---- 国王牌 ---- */

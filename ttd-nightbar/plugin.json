@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "ttd-nightbar",
   "name": "夜航酒馆 · 聚会游戏",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "author": "β",
   "entry": "plugin.py",
   "timeout": 30,
