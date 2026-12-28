@@ -14,7 +14,7 @@ for pid in PLUGINS:
     d=pathlib.Path(pid); meta=json.loads((d/"plugin.json").read_text())
     zname=out/f"{pid}-v{meta['version']}.zip"
     page=[f for f in ["page.html","page.css","page.js"] if (d/f).exists()]
-    files=["plugin.json","plugin.py","README.md"]+(page or sorted(f.name for f in d.glob("*.js")))
+    files=["plugin.json","plugin.py","README.md"]+(page or sorted(f.name for f in d.glob("*.js")))+sorted(str(f.relative_to(d)) for f in (d/"icons").glob("*") if f.is_file())
     with zipfile.ZipFile(zname,"w",zipfile.ZIP_DEFLATED) as z:
         for f in files:
             if (d/f).exists():
