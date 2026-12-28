@@ -565,20 +565,20 @@ class TestC9LatestOverCap(HavenCase):
         self.assertEqual([('e19', {'max_points': 5})],
                          harness.unlock_calls, text)
 
-    def test_zero_points_before_quality_same_episode(self):
-        # v1.10.20 用户口径：同集零分优先于画质偏好
+    def test_quality_before_points_same_episode(self):
+        # v1.10.23 用户口径：同集高画质优先，再比积分
         s = sub()
         s['rules'][0]['preferences']['resolutions'] = ['2160p', '1080p']
         harness = HavenHarness({101: [
             haven_row('hd', 1, 20, price=0, resolution=['1080p']),
             haven_row('uhd', 1, 20, price=5, resolution=['2160p'])]})
         text = self.run_haven(harness, {1: s})
-        self.assertEqual([('hd', {'max_points': 0})],
+        self.assertEqual([('uhd', {'max_points': 5})],
                          harness.unlock_calls, text)
 
 
 class TestC9Tg(TgCase):
-    def test_tg_picks_earlier_free(self):
+    def test_re0_picks_earlier_free(self):
         c20 = tg_cand(2, 'skipped', 1, 20, price=30)
         c19 = tg_cand(3, 'skipped', 1, 19, price=0)
         msg = self.run_chase([sub()], [

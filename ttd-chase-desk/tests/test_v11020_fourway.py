@@ -167,13 +167,16 @@ class Quality(unittest.TestCase):
             {'res': 4, 'tag': 4, 'size': 999},
             {'res': 0, 'tag': 0, 'size': 0}))
 
-    def test_pool_key_zero_first_newest_first(self):
+    def test_pool_key_quality_first_newest_first(self):
         info20 = {'season': 1, 'end': 20, 'is_complete': False}
         info21 = {'season': 1, 'end': 21, 'is_complete': False}
         q = {'res': 4, 'tag': 0}
         self.assertLess(plugin._pool_key(1, info21, 9, q),
                         plugin._pool_key(1, info20, 0, q))
-        self.assertLess(plugin._pool_key(1, info20, 0, {'res': 2}),
+        # v1.10.23：同集高画质优先于零分；同画质零分优先
+        self.assertLess(plugin._pool_key(1, info20, 5, q),
+                        plugin._pool_key(1, info20, 0, {'res': 2}))
+        self.assertLess(plugin._pool_key(1, info20, 0, q),
                         plugin._pool_key(1, info20, 5, q))
 
 
