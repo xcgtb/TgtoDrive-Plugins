@@ -131,3 +131,16 @@
 #nb-root .nb-card{border:2px solid #a04a7a;background:linear-gradient(160deg,#4a2440,#241626)}
 #nb-root .nb-wheel{filter:drop-shadow(0 10px 24px rgba(220,80,140,.35))}
 #nb-root button.primary{background:linear-gradient(90deg,#e75480,#b04ae0);color:#fff;border:none}
+/* couple play */
+#nb-root .nb-stage{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap}
+#nb-root .nb-stage button.done{opacity:.75;border-color:#e75480}
+#nb-root .nb-progress{height:8px;border-radius:99px;background:#ffffff1a;overflow:hidden}
+#nb-root .nb-progress i{display:block;height:100%;background:linear-gradient(90deg,#f5b34c,#e75480,#b04ae0);transition:width .4s}
+#nb-root .nb-dice{display:flex;align-items:center;justify-content:center;gap:14px;margin:10px 0}
+#nb-root .nb-dice>div{width:128px;height:128px;border-radius:22px;background:linear-gradient(160deg,#4a2440,#241626);border:2px solid #e75480;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;box-shadow:0 10px 24px rgba(220,80,140,.3)}
+#nb-root .nb-dice strong{font-size:28px;color:#fff0f6}
+#nb-root .nb-dice b{font-size:26px;color:#e75480}
+#nb-root .nb-dice .rolling{animation:nb-roll .18s linear infinite}
+#nb-root .nb-posecard{border-radius:20px;padding:34px 20px;background:linear-gradient(160deg,#4a2440,#241626);border:2px solid #a04a7a;animation:nb-flip .3s}
+#nb-root .nb-posecard h3{font-size:30px;margin:10px 0;color:#fff0f6}
+#nb-root .nb-posecard.back strong{font-size:64px}

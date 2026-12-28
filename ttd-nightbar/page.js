@@ -7,10 +7,10 @@ const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'
 const range=n=>Array.from({length:n},(_,i)=>i), rand=n=>Math.floor(Math.random()*n);
 function shuffle(a){a=a.slice();for(let i=a.length-1;i>0;i--){let j=rand(i+1);[a[i],a[j]]=[a[j],a[i]]}return a}
 const btn=(act,label,cls='',disabled=false)=>`<button type="button" class="${cls}" data-act="${act}" ${disabled?'disabled':''}>${label}</button>`;
-const titles=['幸运转盘','国王牌','真心话大冒险','成人飞行棋'];
-const subtitle=['转一下，看看今晚谁先举杯','暗抽身份，由国王发号施令','说个秘密，还是来点挑战？','2–8 人轮流掷骰，飞过 36 格'];
-const english=['LUCKY SPIN','THE KING','TRUTH OR DARE','NIGHT FLIGHT'];
-const colors=['#f5b34c','#ea7963','#80c6b3','#b7a4e4'];
+const titles=['幸运转盘','国王牌','真心话大冒险','成人飞行棋','情趣专场'];
+const subtitle=['转一下，看看今晚谁先举杯','暗抽身份，由国王发号施令','说个秘密，还是来点挑战？','2–8 人轮流掷骰，飞过 36 格','情趣骰子 · 体位卡 · 强度递进'];
+const english=['LUCKY SPIN','THE KING','TRUTH OR DARE','NIGHT FLIGHT','COUPLE PLAY'];
+const colors=['#f5b34c','#ea7963','#80c6b3','#b7a4e4','#e75480'];
 const ink='#201e20',paper='#fff0d1',red='#ef5c40',yellow='#ffbc44',mint='#83d3bc';
 const svg=(html,box='0 0 200 180')=>`<svg viewBox="${box}" fill="none" stroke="${ink}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${html}</svg>`;
 const star=(x,y,s=1)=>`<path transform="translate(${x} ${y}) scale(${s})" fill="${paper}" stroke-width="3" d="M0-16Q2-2 12 0Q2 2 0 16Q-2 2-12 0Q-2-2 0-16Z"/>`;
@@ -68,11 +68,11 @@ function home(){
 }
 function lobby(){
  return `<div class="nb-intro"><div><small>AFTER HOURS &nbsp; ✦ &nbsp; 18+</small><h1>今晚玩什么？</h1></div><span>同屏聚会 &nbsp; / &nbsp; 2–12 人</span></div>
- <div class="nb-grid">${titles.map((t,i)=>btn('setup:'+i,`<div class="nb-copy"><small>0${i+1}　${english[i]}</small><h2>${t}</h2><p>${subtitle[i]}</p><b>${['2–12','3–12','2–12','2–8'][i]} 人 ${icon('next')}</b></div><div class="nb-art">${art(i)}</div>`,'poster p'+i)).join('')}</div>
+ <div class="nb-grid">${titles.slice(0,4).map((t,i)=>btn('setup:'+i,`<div class="nb-copy"><small>0${i+1}　${english[i]}</small><h2>${t}</h2><p>${subtitle[i]}</p><b>${['2–12','3–12','2–12','2–8'][i]} 人 ${icon('next')}</b></div><div class="nb-art">${art(i)}</div>`,'poster p'+i)).join('')}</div>
  <footer>✦　饮品随意，清水也能碰杯。任何一轮都可以跳过。　✦</footer>`;
 }
 function setup(i){
- g={mode:i,edition,page:'setup',p:players.slice(0,i===3?2:12),hot:true,custom:'',extra:'',agree:true,drinks:true,bar:true};
+ g={mode:i,edition:i===4?'adult':edition,page:'setup',p:players.slice(0,i>=3?2:12),hot:true,custom:'',extra:'',agree:true,drinks:true,bar:true};
  if(i===1&&g.p.length<3)g.p.push(names[2]);
  render();
 }
@@ -82,10 +82,11 @@ function setupUI(){
  let i=g.mode;
  return `<section class="nb-panel"><small>${english[i]}　/　开局设置</small><h2>${titles[i]}</h2>
  <div class="nb-row"><strong>版本</strong>${actions(btn('edition:regular','常规版',g.edition==='regular'?'selected':''),btn('edition:adult','18+ 成人版',g.edition==='adult'?'selected':''))}</div>
- <p>${g.edition==='adult'?'18+ 成人版：刺激任务。':'常规版：正常酒桌任务，朋友局也能玩。'}</p>
- <div class="nb-row"><strong>在座玩家 · ${g.p.length} 人</strong>${actions(btn('minus','−','round',g.p.length<=(i===1?3:2)),btn('plus','＋','round',g.p.length>=(i===3?8:12)))}</div>
+ <p>${i===4?'情趣骰子（动作骰×部位骰）、体位卡、强度递进场景：挑逗→难耐→高潮。默认 2 人，可加人轮流。':g.edition==='adult'?'18+ 成人版：刺激任务。':'常规版：正常酒桌任务，朋友局也能玩。'}</p>
+ ${i!==4&&g.edition==='adult'?actions(btn('couple','🔞 情趣专场 · 情趣骰子/体位卡')):''}
+ <div class="nb-row"><strong>在座玩家 · ${g.p.length} 人</strong>${actions(btn('minus','−','round',g.p.length<=(i===1?3:2)),btn('plus','＋','round',g.p.length>=(i>=3?8:12)))}</div>
  <div class="nb-names">${g.p.map((n,j)=>`<label>${j+1}<input data-name="${j}" aria-label="玩家 ${j+1}" maxlength="10" value="${esc(n)}"></label>`).join('')}</div>
- ${i===3?'<p>默认 2 人，可加到 8 人。任务对象随机抽其他玩家。</p>':check('drinks','加入碰杯任务 · 饮品任选，跳过免罚',g.drinks)}
+ ${i>=3?'<p>默认 2 人，可加到 8 人。任务对象随机抽其他玩家。</p>':check('drinks','加入碰杯任务 · 饮品任选，跳过免罚',g.drinks)}
  ${i===0?`<details ${g.custom?'open':''}><summary>自定义转盘 · 默认抽玩家</summary><p>填写 2 至 12 个选项，每行一个。自定义转盘只抽选项。</p>${textArea('custom','谁来点歌\\n讲个笑话\\n休息一轮')}</details>`:''}
  ${i===2||i===1?`<details ${g.custom||g.extra?'open':''}><summary>添加自己的${i===1?'国王指令':'题目'}</summary><p>每行一条，优先抽取。${i===1?'用 A 和 B 代替两个号码。':''}</p>${i===1?'指令':'真心话'}${textArea('custom',i===1?'A 给 B 起一个外号':'最近一次心动是什么时候？')}${i===2?'大冒险'+textArea('extra','用三个词夸一下右边的人'):''}</details>`:''}
  ${i===0&&g.edition==='adult'?check('bar','酒桌专场 · 抽玩家玩逢七、接龙等小游戏',g.bar):''}
@@ -99,10 +100,11 @@ function start(){
  if(p.includes('')||new Set(p).size<p.length)return err('请填写不同的玩家昵称。');
  const items=lines(g.custom);
  if(g.mode===0&&items.length&&(items.length<2||items.length>12||items.some(x=>Array.from(x).length>24)))return err('请填写 2–12 个选项，每项最多 24 字。');
- g.p=p;if(g.mode!==3)players=p.slice();
+ g.p=p;players=p.slice();
  Object.assign(g,{round:1,page:'play',turn:rand(p.length),pile:{},busy:false});
  if(g.mode===0){g.items=items.length?items:p;g.angle=0;g.customSpin=!!items.length}
  if(g.mode===1)deal();
+ if(g.mode===4){Object.assign(g,{stage:0,sub:'dice',done:0,act:'?',part:'?',card:null,scene:'',busy:false})}
  if(g.mode===3){g.level=4;g.tags=tags.slice();Object.assign(g,{pos:p.map(()=>0),hands:p.map(()=>[]),deck:[],recent:[],noKiss:0,step:'ready',dice:0})}
  render();
 }
@@ -128,7 +130,7 @@ function draw(key,bank,custom=[]){
  if(!g.pile[key]?.length)g.pile[key]=shuffle(bank).concat(shuffle(custom));
  return g.pile[key].pop();
 }
-function panel(info,body){return `<section class="nb-panel center"><small>${g.edition==='adult'?'18+ 成人版':'常规版'}　/　${english[g.mode]}　/　第 ${g.round} 轮</small><h2>${info}</h2>${body}</section>`}
+function panel(info,body){return `<section class="nb-panel center"><small>${g.edition==='adult'?'18+ 成人版':'常规版'}　/　${english[g.mode]}　/　第 ${g.round} 轮</small><h2>${info}</h2>${g.edition==='adult'&&g.mode!==4?actions(btn('couple','🔞 情趣专场','chip')):''}${body}</section>`}
 const barGames=["逢七拍手。你从1开始顺时针报数，遇到7的倍数或带7的数就拍手。说错的人喝一杯。", "猜拳接力。你和左边的人猜拳，赢家继续挑战下一位，连赢三次的人指定一人喝。", "我没做过。每人伸三根手指，你先说一件没做过的事，做过的人放下一根。最先收完的人讲个趣事并喝一杯。", "开火车。你说一座城市，下一位用末字接另一座城市，谐音也算。卡住的人喝一杯当车长。", "数三十。你先报数，每人连报1至3个数。轮到说30的人喝一杯并点歌。", "禁用词。你选一个常用词，全桌聊天一分钟，最先说出这个词的人唱一句歌并喝。", "动作复读机。你做一个动作，下家重复并加一个，看谁最先忘记顺序，忘的人喝。", "十五二十。你和右边的人同时出双手，握拳算0、张开算5。轮流猜总和，先猜中两次的人赢，输家喝。", "类别接龙。你定一个类别，大家轮流举例，重复或卡住三秒的人模仿一种动物并喝。", "谁是卧底歌手？你哼一段旋律，其他人抢答。猜中的人接着哼，猜不中你喝。", "碰杯暗号。你指定一个手势，所有人模仿。最后完成的人给聚会起个名字并喝一杯。", "别说是或否。右边的人20秒内连续提问，你不能说「是」或「否」，说了就喝。", "真心话接龙。你问右边一个问题，他答完再问下一位，拒绝回答的人喝两杯。", "暧昧大冒险。你指定一位玩家做一个小挑战，不敢做就喝一杯。", "数字炸弹。心里想一个1到50的数，大家轮流猜，猜中的人喝一杯。", "谁最有可能。你出题「谁最有可能今晚带人走」，大家同时指人，被指最多的人喝。", "接吻猜拳。你和随机一位玩家猜拳，输家亲赢家脸颊一下。", "脱衣接龙。轮流说一件自己身上穿的东西，说重复的人脱一件或喝一杯。", "情话接龙。轮流说一句情话，说不出来的人喝一杯。", "眼神杀。你和对面的人对视，先笑的人喝一杯并亲对方手背。"];
 function spinUI(){
  const n=g.items.length,a=360/n, swatches=['#ffb74c','#ed7965','#8acdbb','#bbaaee','#ffda92','#83b3dd'];
@@ -298,13 +300,57 @@ function next(){
  if(g.mode===0){g.winner=undefined;g.task=''}
  if(g.mode===1)deal();
  if(g.mode===2)g.kind='';
+ if(g.mode===4){g.act='?';g.part='?';g.card=null;g.scene=''}
  if(g.mode===3){g.step='ready';g.noKiss=Math.max(0,g.noKiss-1);g.notice='';g.choose=null}
 }
+
+const stages=[['挑逗','眼神和指尖先热起来'],['难耐','衣服和距离一起消失'],['高潮','今晚做到尽兴为止']];
+const diceActs=[['轻吻','舔','抚摸','按摩','轻咬','吹气'],['舌吻','吸吮','揉捏','脱掉','磨蹭','含住'],['深吻','口活','手活','骑乘','冲刺','道具伺候']];
+const diceParts=[['耳垂','脖子','锁骨','手背','腰侧','大腿内侧'],['嘴唇','胸口','乳头','小腹','臀部','私处外侧'],['舌尖','私处','全身','最敏感处','对方指定处','你最想碰处']];
+const poseCards=[
+ [['面对面坐抱','跨坐腿上抱紧，额头贴额头慢慢晃，亲到呼吸乱掉。'],['背后环抱','从背后抱住，手掌贴小腹，嘴唇贴耳后说话。'],['壁咚贴近','按在墙上，一条腿挤进对方双腿间，深吻一分钟。'],['沙发依偎','并排躺下，腿缠在一起，手在衣服里慢慢游走。'],['膝上慢舞','坐腿上跟着音乐扭腰，手扶腰不许躲。'],['蒙眼寻吻','蒙眼坐好，对方在身上亲三处，猜中换人。']],
+ [['传教士贴紧','面对面贴紧慢慢磨，舌吻不停，手扣十指压在枕边。'],['后入环抱','从背后贴紧环抱，节奏由前面的人喊快慢。'],['女上位慢摇','跨坐上去自己掌控节奏，扶着胸口慢慢摇。'],['侧躺缠绵','侧躺腿缠腿，贴着耳朵喘，动作慢而深。'],['站立抱抬','抱起来抵墙，双腿缠腰，亲着脖子慢慢动。'],['69 互吻','头脚相对互相取悦，先到的人请喝一杯。']],
+ [['骑乘冲刺','跨坐加速冲刺，抓紧手腕，喊出对方名字。'],['后入深顶','跪姿扶腰深顶，每一下停一秒再继续。'],['站立深吻律动','站着抱紧律动，舌吻不停，腿软就靠墙。'],['道具加持','道具开中档伺候最敏感处，配合手活一起上。'],['主导命令','一人下令一人照做，姿势和速度全听命令。'],['高潮冲刺','选最舒服的姿势全力冲刺，到了抱紧别松开。']]];
+const sceneCards=[
+ ['酒吧初遇','假装刚在酒吧看对眼，三句话把对方撩到愿意跟你走。','深夜按摩店','一人躺好，另一人从肩按到大腿，越按越往里。','试衣间','挤在狭小空间里换衣服，拉链拉到一半停住对视。','雨夜借宿','浑身湿透借宿一晚，帮忙擦干时手停在腰上。'],
+ ['主人与仆人','主人下令仆人脱一件、跪下、亲手背，照做才有奖励。','医生检查','假装检查身体，听诊器一路往下，检查到私处。','老师与学生','答错一题脱一件，答对亲一下，看谁先光。','陌生来电','打错电话聊成深夜邀约，边说边脱给对方听。'],
+ ['新婚之夜','掀开想象中的头纱，一件件脱，慢慢来不许急。','偷情刺激','假装随时有人回来，压低声音贴紧快速做。','女王与奴隶','女王坐好发号施令，奴隶用嘴和手伺候到满意。','最后一夜','假装明天就分开，今晚把想做的全做一遍。']];
+function coupleTarget(){return (g.turn+1+rand(g.p.length-1))%g.p.length}
+function coupleUI(){
+ const st=g.stage;
+ const tabs=actions(...[['dice','🎲 情趣骰子'],['card','🃏 体位卡'],['scene','🎭 强度场景']].map(([k,v])=>btn('sub:'+k,v,g.sub===k?'selected':'')));
+ const stageBar=`<div class="nb-stage">${stages.map((v,i)=>btn('stage:'+i,`${i+1} ${v[0]}`,i===st?'selected':i<st?'done':'' )).join('<span>→</span>')}</div>
+ <div class="nb-progress"><i style="width:${(st*3+Math.min(g.done,3))/9*100}%"></i></div>
+ <p>${stages[st][1]} · 本阶段完成 ${Math.min(g.done,3)}/3${st<2?'，满 3 次自动升温':''}</p>`;
+ let body='';
+ if(g.sub==='dice'){
+  body=`<div class="nb-dice"><div class="${g.busy?'rolling':''}"><small>动作骰</small><strong>${esc(g.act)}</strong></div><b>×</b><div class="${g.busy?'rolling':''}"><small>部位骰</small><strong>${esc(g.part)}</strong></div></div>
+  ${g.act==='?'?'<p>掷两颗骰子，抽到什么做什么。</p>':`<div class="result"><strong>${person(g.turn)}</strong> 对 ${person(g.target)}：${esc(g.act)}${esc(g.part)}，持续 ${[30,60,120][st]} 秒。</div>`}
+  ${actions(primary('rollDice',g.busy?'滚动中…':g.act==='?'?'掷情趣骰子':'再掷一次',g.busy))}`;
+ }else if(g.sub==='card'){
+  body=g.card?`<div class="nb-posecard"><small>${stages[st][0]} · 体位卡</small><h3>${esc(g.card[0])}</h3><p>${esc(g.card[1])}</p><p>${person(g.turn)} × ${person(g.target)}</p></div>`
+   :'<div class="nb-posecard back"><strong>🃏</strong><p>抽一张体位卡，照着做。</p></div>';
+  body+=actions(primary('drawCard',g.card?'换一张':'抽体位卡'));
+ }else{
+  body=g.scene?`<div class="nb-posecard"><small>${stages[st][0]} · 场景</small><h3>${esc(g.scene[0])}</h3><p>${esc(g.scene[1])}</p><p>${person(g.turn)} × ${person(g.target)} · 演满 ${[1,2,3][st]} 分钟</p></div>`
+   :'<div class="nb-posecard back"><strong>🎭</strong><p>抽一个场景，入戏演下去。</p></div>';
+  body+=actions(primary('drawScene',g.scene?'换一个场景':'抽场景'));
+ }
+ const has=g.sub==='dice'?g.act!=='?':g.sub==='card'?!!g.card:!!g.scene;
+ return panel('轮到 '+person(g.turn),stageBar+tabs+body+(has?actions(primary('doneCouple','做完了，下一位'),btn('next','跳过')):''));
+}
+function coupleDone(){
+ g.done++;
+ if(g.done>=3&&g.stage<2){g.stage++;g.done=0;g.act='?';g.part='?';g.card=null;g.scene='';tone(true)}
+ next();
+}
+
 const rules=[
  '开局可切常规版 / 18+ 成人版，四个玩法都分版本。转盘等概率抽一位玩家带大家玩酒桌小游戏。关闭酒桌专场可改抽个人任务。也可以在开局设置中逐行填写自己的选项。长选项在盘面缩写，结果会显示全文。',
  '依次传手机看暗牌，一张国王，其余是号码。国王先选两个号码并宣布指令，再揭晓玩家。可以换指令或自己下令。',
  '随机决定先手，按名单顺序轮流选真心话或大冒险。可以换题、改选或跳过。自定义题目优先出现。',
- '2–8 人轮流掷骰，默认 2 人可加人。按蛇形路线前进，落在 ◆ 抽卡，最多持两张。任务对象随机抽其他玩家，落格直接做，可计时、换一个或跳过。先到或越过 36 格获胜。'
+ '2–8 人轮流掷骰，默认 2 人可加人。按蛇形路线前进，落在 ◆ 抽卡，最多持两张。任务对象随机抽其他玩家，落格直接做，可计时、换一个或跳过。先到或越过 36 格获胜。',
+ '18+ 情趣专场：情趣骰子动作骰×部位骰、体位卡、强度场景，挑逗→难耐→高潮递进，每阶段做满 3 次自动升温，也可手动切换阶段。入口在任意玩法开局设置或游戏内的「情趣专场」。'
 ];
 function render(){
  if(overlay){
@@ -313,7 +359,7 @@ function render(){
   ${help?rules.map((v,i)=>g.mode===undefined||i===g.mode?`<h3>${titles[i]}</h3><p>${v}</p>`:'').join('')+'<p>仅限成年人。饮品自选，无需罚酒。任何人都能叫停，离开本局即清除局内记录。</p>':overlay==='exit'?'<p>退出会清除本局进度。</p>':''}
   ${actions(primary('resume',help?'知道了':'继续'),help?'':btn('end','结束本局'))}</section>`);return
  }
- const body=g.page==='home'?lobby():g.page==='setup'?setupUI():g.page==='pref'?prefs():[spinUI,kingUI,truthUI,flight][g.mode]();
+ const body=g.page==='home'?lobby():g.page==='setup'?setupUI():g.page==='pref'?prefs():[spinUI,kingUI,truthUI,flight,coupleUI][g.mode]();
  screen(header()+body);
 }
 root.addEventListener('input',e=>{
@@ -371,6 +417,16 @@ root.addEventListener('click',e=>{
   case 'choose':stopClock();setTask(i);break;
   case 'clock':clock();break;
   case 'again':return setup(3);
+  case 'couple':players=g.p?g.p.slice():players;return setup(4);
+  case 'sub':g.sub=arg;break;
+  case 'stage':g.stage=i;g.done=0;g.act='?';g.part='?';g.card=null;g.scene='';break;
+  case 'rollDice':{
+   if(g.busy)return;g.busy=true;g.target=coupleTarget();render();
+   let n=0;const iv=setInterval(()=>{g.act=diceActs[g.stage][rand(6)];g.part=diceParts[g.stage][rand(6)];const el=root.querySelectorAll('.nb-dice strong');if(el[0])el[0].textContent=g.act;if(el[1])el[1].textContent=g.part;if(++n>=9){clearInterval(iv);g.busy=false;tone(true);render()}},90);
+   return}
+  case 'drawCard':g.target=coupleTarget();g.card=poseCards[g.stage][rand(6)];tone(true);break;
+  case 'drawScene':{g.target=coupleTarget();const a=sceneCards[g.stage],k=rand(4)*2;g.scene=[a[k],a[k+1]];tone(true);break}
+  case 'doneCouple':coupleDone();break;
  }
  render();
 });
