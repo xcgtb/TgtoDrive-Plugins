@@ -110,6 +110,13 @@
 #nb-root .nb-posecard strong{font-size:52px}
 #nb-root .nb-posecard h3{font-size:26px}
 #nb-root .nb-posecard p{color:#d8d0cb;line-height:1.65}
+#nb-root .nb-input{width:100%;background:#17171b;border:1px solid #ffffff2a;border-radius:12px;padding:11px 12px;color:#fff3df;font-size:16px}
+#nb-root textarea.nb-input{min-height:108px;resize:vertical;text-align:left;line-height:1.6}
+#nb-root .nb-editor{display:flex;flex-direction:column;gap:8px;text-align:left}
+#nb-root .nb-bomb{font-size:72px;line-height:1.2;animation:nb-pulse 1s ease-in-out infinite alternate}
+@keyframes nb-pulse{from{transform:scale(1)}to{transform:scale(1.12) rotate(-4deg)}}
+#nb-root .nb-wheel{touch-action:none;cursor:grab}
+#nb-root .nb-wheel:active{cursor:grabbing}
 @container nb (max-width:780px){
  #nb-root .nb-grid{grid-template-columns:1fr;gap:12px}
  #nb-root .nb-intro span{display:none}

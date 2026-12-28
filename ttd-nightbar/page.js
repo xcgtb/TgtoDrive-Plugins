@@ -40,6 +40,7 @@ const icons={
 };
 const icon=k=>`<svg width="21" height="21" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[k]}</svg>`;
 let edition='adult', players=['小麦','可乐','青柠','乌龙'], audio, sound=false, flow=0, timer, delay, g={}, overlay='';
+let customWheelText='', customTruth=[], customDare=[], drag=null, bombTimer;
 const names=['小麦','可乐','青柠','乌龙','气泡','椰子','白桃','葡萄','西柚','海盐','芒果','薄荷'];
 function tone(win=false){
  if(!sound)return;
@@ -60,10 +61,10 @@ function screen(html){
 }
 function header(){
  return `<header>${g.page==='home'?`<div class="nb-brand">${logo}夜航酒馆</div>`:btn('home',icon('back')+' 大厅','quiet')}
- <div>${g.page==='play'?btn('hide',icon('hide')+' 遮屏','quiet'):''}${btn('sound',icon(sound?'sound':'mute')+`<span class="sr">${sound?'静音':'开启音效'}</span>`,'round')}${btn('help',icon('help')+'<span class="sr">玩法说明</span>','round')}</div></header>`;
+ <div>${g.page!=='home'?btn('hide',icon('hide')+' 遮屏','quiet'):''}${btn('sound',icon(sound?'sound':'mute')+(sound?' 音效开':' 音效关'),'quiet')}${btn('help',icon('help')+'<span class="sr">玩法说明</span>','round')}</div></header>`;
 }
 function home(){
- stopClock();clearTimeout(delay);flow++;g={page:'home'};overlay='';render();
+ stopClock();clearTimeout(delay);clearInterval(bombTimer);bombTimer=undefined;flow++;g={page:'home'};overlay='';render();
 }
 function lobby(){
  return `<div class="nb-intro"><div><small>AFTER HOURS &nbsp; ✦ &nbsp; 18+</small><h1>今晚玩什么？</h1></div><span>同屏聚会 &nbsp; / &nbsp; 2–12 人</span></div>
@@ -90,7 +91,7 @@ function setupUI(){
  ${i<4?`<div class="nb-seg">${btn('edition:regular','常规版',g.edition==='regular'?'on':'')}${btn('edition:adult','18+ 成人版',g.edition==='adult'?'on':'')}</div>`:''}
  <div class="nb-row"><strong>玩家 ${g.p.length} 人</strong><span>${btn('minus','−','round',g.p.length<=min)} ${btn('plus','＋','round',g.p.length>=max)}</span></div>
  <div class="nb-names">${g.p.map((n,j)=>`<label>${j+1}<input data-name="${j}" maxlength="8" value="${esc(n)}"></label>`).join('')}</div>
- <p class="nb-hint">${['点转盘，停哪格做哪格，不敢做喝一杯。','轮流看暗牌，国王选两个号码下令，再揭晓是谁。','轮到谁谁选真心话或大冒险，不答喝两杯。','轮流掷骰走蛇形棋盘，落哪格做哪格，先到终点赢。','情趣骰子、体位卡、场景，挑逗→难耐→高潮。'][i]}</p>
+ <p class="nb-hint">${['拖拽滑动或点中间转；可自定义选项，也可玩接龙炸弹。','轮流看暗牌，国王选两个号码下令，再揭晓是谁。','轮到谁谁选真心话或大冒险，可自加题目、抽搭档，不答喝两杯。','轮流掷骰走蛇形棋盘，落哪格做哪格，先到终点赢。','情趣骰子、体位卡、场景，挑逗→难耐→高潮。'][i]}</p>
  <p class="nb-error"></p>${primary('start','开始')}
  ${i<4&&g.edition==='adult'?btn('couple','🔞 情趣专场','ghost'):''}</section>`;
 }
@@ -99,43 +100,82 @@ function start(){
  if(p.includes('')||new Set(p).size<p.length){$('.nb-error').textContent='昵称不能空、不能重复。';return}
  g.p=p;players=p.slice();
  Object.assign(g,{page:'play',round:1,turn:rand(p.length),pile:{},cups:p.map(()=>0),busy:false,task:'',target:0});
- if(g.mode===0)Object.assign(g,{angle:0,winner:-1});
+ if(g.mode===0)Object.assign(g,{angle:0,winner:-1,wheelTab:'task',customItems:parseWheel(customWheelText),wheelDraft:customWheelText,bombStep:'ready',bombTheme:'',bombThemeDraft:'',bombHolder:g.turn,bombPasses:0,bombDeadline:0,bombRemain:0,bombPaused:false});
  if(g.mode===1)deal();
- if(g.mode===2)g.kind='';
+ if(g.mode===2){g.kind='';g.partner=-1;g.qMsg=''}
  if(g.mode===3)Object.assign(g,{pos:p.map(()=>0),step:'ready',dice:0,cell:-1,seconds:0,remaining:0});
  if(g.mode===4)Object.assign(g,{stage:0,sub:'dice',done:0,act:'?',part:'?',card:null,scene:null,target:other()});
  render();
 }
-function nextTurn(){stopClock();g.turn=(g.turn+1)%g.p.length;g.round++;g.task='';if(g.mode===2)g.kind='';if(g.mode===1)deal();if(g.mode===3)g.step='ready';if(g.mode===4){g.act='?';g.part='?';g.card=null;g.scene=null;g.target=other()}}
+function nextTurn(){stopClock();clearInterval(bombTimer);bombTimer=undefined;g.turn=(g.turn+1)%g.p.length;g.round++;g.task='';g.partner=-1;if(g.mode===0){g.winner=-1;g.bombStep='ready';g.bombPasses=0;g.bombPaused=false}if(g.mode===2)g.kind='';if(g.mode===1)deal();if(g.mode===3)g.step='ready';if(g.mode===4){g.act='?';g.part='?';g.card=null;g.scene=null;g.target=other()}}
 function refuse(n){g.cups[g.turn]+=n;nextTurn()}
 
-/* ---- 转盘：12 格任务，顺滑落点 ---- */
+/* ---- 转盘：任务 / 自定义选项 / 接龙炸弹，可拖拽滑动 ---- */
 const wheelAdult=['舌吻30秒','脱一件','坐腿30秒','种草莓','嘴对嘴喂酒','隔衣摸30秒','壁咚深吻','贴身慢舞','蒙眼猜吻','按摩大腿','跨坐舌吻','脱到内衣'];
 const wheelReg=['喝一杯','指定一人喝','全场一起喝','左边喝','右边喝','唱一句歌','讲个笑话','做十个深蹲','夸人三句','即兴跳15秒','猜拳定输赢','免喝一次'];
 const wheelDetail={
  '舌吻30秒':'和{x}舌吻30秒，捧住脸，中途分开重来。','脱一件':'脱掉一件扔到桌子中间，看着{x}脱。','坐腿30秒':'坐到{x}腿上，抱住脖子面对面30秒。','种草莓':'在{x}脖子上种一颗草莓，留印为止。','嘴对嘴喂酒':'含一口酒，嘴对嘴渡给{x}。','隔衣摸30秒':'隔衣摸{x}的胸或腹肌30秒，手掌贴紧慢慢走。','壁咚深吻':'把{x}按在墙上舌吻1分钟。','贴身慢舞':'贴着{x}跳30秒慢舞，腰贴腰。','蒙眼猜吻':'蒙眼，{x}在你身上亲一处，猜错再亲。','按摩大腿':'给{x}按摩大腿1分钟，手慢慢往上。','跨坐舌吻':'跨坐{x}身上，抱紧舌吻30秒。','脱到内衣':'脱到只剩内衣裤，站中间转一圈。'};
+function parseWheel(text){return String(text||'').split(/\n+/).map(v=>v.trim()).filter(Boolean).slice(0,16)}
+const wheelItems=()=>g.wheelTab==='custom'&&g.customItems.length>=2?g.customItems:(g.edition==='adult'?wheelAdult:wheelReg);
+const bombTopicsReg=['水果','城市','动物','颜色','饮料','电影','歌曲','职业','交通工具','零食','运动','乐器','蔬菜','家电','国家','花','球类','调料','文具','节日'];
+const bombTopicsHot=['身体部位','亲密动作','内衣颜色','接吻地点','情趣用品','姿势','挑逗方式','敏感部位','约会地点','暧昧称呼'];
+function bombUI(){
+ if(g.bombStep==='run')return `<div class="nb-bomb">💣</div>
+  <h3>${person(g.bombHolder)} 拿着炸弹</h3>
+  <div class="result">主题：<strong>${esc(g.bombTheme)}</strong> · 已传 ${g.bombPasses} 次<br>说出一个词，马上把手机传给下一位。倒计时藏着，炸了喝 1 杯。</div>
+  ${primary('bombPass','说完了，传给下一位')}`;
+ if(g.bombStep==='boom')return `<div class="nb-bomb">💥</div>
+  <h3>${person(g.bombHolder)} 炸了！</h3>
+  <div class="result">主题「${esc(g.bombTheme)}」传了 ${g.bombPasses} 次，${person(g.bombHolder)} 喝 1 杯（已记杯）。</div>
+  ${actions(primary('bombAgain','再来一局'),btn('done','下一位'))}`;
+ return `<div class="nb-bomb">💣</div>
+  <div class="result">${g.bombTheme?`主题：<strong>${esc(g.bombTheme)}</strong>`:'先抽一个主题词，或自己写一个'}</div>
+  <input class="nb-input" data-bomb-theme maxlength="20" placeholder="自拟主题（可选，如：火锅食材）" value="${esc(g.bombThemeDraft||'')}">
+  <p class="nb-hint">${person(g.bombHolder)} 先说，隐藏倒计时 20–60 秒，轮流接龙传递，炸在谁手里谁喝 1 杯。</p>
+  ${actions(btn('bombTheme',g.bombTheme?'换主题':'抽主题'),primary('bombStart','开始接龙',!g.bombTheme&&!(g.bombThemeDraft||'').trim()))}`;
+}
+function startBombTimer(){
+ clearInterval(bombTimer);
+ bombTimer=setInterval(()=>{
+  if(Date.now()<g.bombDeadline)return;
+  clearInterval(bombTimer);bombTimer=undefined;g.bombStep='boom';g.turn=g.bombHolder;g.cups[g.bombHolder]++;tone(true);render();
+ },200);
+}
 function spinUI(){
- const items=g.edition==='adult'?wheelAdult:wheelReg,a=360/items.length;
+ const seg=`<div class="nb-seg">${[['task','任务转盘'],['custom','自定义'],['bomb','💣 接龙炸弹']].map(([k,v])=>btn('wheelTab:'+k,v,g.wheelTab===k?'on':'')).join('')}</div>`;
+ if(g.wheelTab==='bomb')return `<section class="nb-panel center">${topbar()}${seg}${bombUI()}</section>`;
+ const items=wheelItems(),a=360/items.length;
  const cols=['#f5b34c','#ea7963','#80c6b3','#b7a4e4'];
- const slices=items.map((v,i)=>`<g transform="rotate(${a*i} 160 160)"><path d="M160 160L${160-146*Math.sin(a*Math.PI/360)} ${160-146*Math.cos(a*Math.PI/360)} A146 146 0 0 1 ${160+146*Math.sin(a*Math.PI/360)} ${160-146*Math.cos(a*Math.PI/360)}Z" fill="${cols[i%4]}" stroke="#201e20" stroke-width="2"/><text x="160" y="52" transform="rotate(-90 160 52)" font-size="15" font-weight="900" fill="#201e20" text-anchor="middle">${v}</text></g>`).join('');
+ const fs=items.length<=8?17:items.length<=12?15:12;
+ const slices=items.map((v,i)=>`<g transform="rotate(${a*i} 160 160)"><path d="M160 160L${160-146*Math.sin(a*Math.PI/360)} ${160-146*Math.cos(a*Math.PI/360)} A146 146 0 0 1 ${160+146*Math.sin(a*Math.PI/360)} ${160-146*Math.cos(a*Math.PI/360)}Z" fill="${cols[i%4]}" stroke="#201e20" stroke-width="2"/><text x="160" y="52" transform="rotate(-90 160 52)" font-size="${fs}" font-weight="900" fill="#201e20" text-anchor="middle">${esc(v.length>7?v.slice(0,7):v)}</text></g>`).join('');
  const done=g.winner>=0&&!g.busy;
- return `<section class="nb-panel center">${topbar()}
- <div class="nb-wheel"><div class="nb-rotor" style="transform:rotate(${g.angle}deg)"><svg viewBox="0 0 320 320"><circle cx="160" cy="160" r="156" fill="#fff0d1"/>${slices}</svg></div><i></i>${btn('spin','转','hub',g.busy)}</div>
+ const editor=g.wheelTab==='custom'?`<textarea class="nb-input" data-custom-wheel rows="5" placeholder="每行一个选项，2–16 个&#10;如：喝一杯&#10;和{x}舌吻30秒&#10;全场一起喝">${esc(g.wheelDraft||'')}</textarea>
+ <p class="nb-hint">写 {x} 会随机点名一位，{me} 是转的人。当前 ${g.customItems.length} 个选项。</p>
+ ${btn('applyWheel','应用选项','ghost')}`:'';
+ return `<section class="nb-panel center">${topbar()}${seg}${editor}
+ <div class="nb-wheel"><div class="nb-rotor" style="transform:rotate(${g.angle}deg)"><svg viewBox="0 0 320 320"><circle cx="160" cy="160" r="156" fill="#fff0d1"/>${slices}</svg></div><i></i>${btn('spin','转','hub',g.busy||(g.wheelTab==='custom'&&g.customItems.length<2))}</div>
  ${done?`<div class="result"><strong>${person(g.turn)}</strong> ${esc(fill(g.task))}</div>
  ${actions(primary('done','做完了，下一位'),btn('refuse:1','不敢，喝1杯'))}`
- :`<p class="nb-hint">${g.busy?'转动中…':'轮到 '+person(g.turn)+'，点中间开转'}</p>`}
+ :`<p class="nb-hint">${g.busy?'转动中…':'轮到 '+person(g.turn)+'，拖拽滑动转盘甩一下，或点中间开转'}</p>`}
  </section>`;
 }
-function spin(){
- if(g.busy)return;
- const items=g.edition==='adult'?wheelAdult:wheelReg,n=items.length,i=rand(n);
+function spin(dir=1,power=1){
+ if(g.busy||g.wheelTab==='bomb')return;
+ const items=wheelItems(),n=items.length;
+ if(g.wheelTab==='custom'&&g.customItems.length<2)return;
+ const i=rand(n),custom=g.wheelTab==='custom';
  g.busy=true;g.winner=-1;g.target=other();render();
- const el=$('.nb-rotor');void el.getBoundingClientRect();
- g.angle+=1800+((360-i*360/n-g.angle%360+360)%360);
+ const el=$('.nb-rotor');if(!el){g.busy=false;return}
+ void el.getBoundingClientRect();
+ const dur=Math.round(2600+Math.min(power,2)*1100),turns=3+Math.min(power,2)*1.5;
+ const target=(360-i*360/n)%360,cur=((g.angle%360)+360)%360;
+ const delta=dir>0?(target-cur+360)%360:-((cur-target+360)%360);
+ g.angle+=dir*360*turns+delta;
+ el.style.transition=`transform ${dur}ms cubic-bezier(.12,.8,.08,1)`;
  el.style.transform=`rotate(${g.angle}deg)`;
  const id=++flow;clearTimeout(delay);
  delay=setTimeout(()=>{if(id!==flow)return;g.busy=false;g.angle%=360;g.winner=i;
-  g.task=g.edition==='adult'?wheelDetail[items[i]]:items[i]+'，对象是{x}。';tone(true);render()},4250);
+  g.task=custom?items[i]:(g.edition==='adult'?wheelDetail[items[i]]:items[i]+'，对象是{x}。');tone(true);render()},dur+60);
 }
 
 /* ---- 国王牌 ---- */
@@ -156,7 +196,8 @@ function kingUI(){
   <p class="nb-hint">选两个号码，宣布指令，再揭晓是谁</p>
   <div class="nb-pair"><div>${chips(0)}</div><b>×</b><div>${chips(1)}</div></div>
   <div class="result">${esc(g.order.replaceAll('A',g.pair[0]+' 号').replaceAll('B',g.pair[1]+' 号'))}</div>
-  ${actions(btn('order','换一条'),primary('reveal','揭晓身份'))}</section>`;
+  <input class="nb-input" data-custom-order maxlength="60" placeholder="自拟指令（可选，A 和 B 代表两个号码）" value="${esc(g.customOrderDraft||'')}">
+  ${actions(btn('order','换指令'),btn('useOrder','用自拟指令'),primary('reveal','揭晓身份'))}</section>`;
  }
  return `<section class="nb-panel center">${topbar()}
  <div class="nb-vs">${g.pair.map(v=>`<div>${v} 号<strong>${person(g.cards.indexOf(v))}</strong></div>`).join('<b>×</b>')}</div>
@@ -170,17 +211,22 @@ const dareReg=['用新闻腔念一段菜单。','向椅子单膝跪地表白。'
 const truthHot=['最难抵抗哪种调情？说具体动作。','幻想过和朋友接吻吗？什么场景？','最喜欢被亲哪里？','身体最敏感的部位？','最想和在场谁舌吻？点名。','试过情趣道具吗？哪种最上头？','更喜欢上面还是下面？为什么？','最放纵的一次经历？','被绑过或绑过别人吗？','最想被怎么对待？说画面。','第一次在哪里？','同时对两人心动过吗？','最难忘的一次高潮？','愿意尝试三个人吗？和谁？','脱衣服先脱哪件？','最喜欢对方穿什么勾引你？','公共场合做过亲密事吗？在哪？','今晚只能带走一人，选谁？','叫床会说什么？学一句。','能接受最刺激的场合？'];
 const dareHot=['和{x}舌吻30秒。','贴{x}跳15秒性感慢舞。','贴{x}耳边说理想约会。','脱一件扔给{x}。','坐{x}腿上面对面30秒。','在{x}脖子种草莓。','隔衣摸{x}胸或腹肌30秒。','嘴对嘴喂{x}喝一口。','壁咚{x}，脸凑到1厘米停10秒。','蒙眼让{x}亲一下猜位置。','给{x}按摩大腿1分钟。','舌尖舔{x}的手指。','跨坐{x}舌吻30秒。','脱到内衣转一圈。','在{x}耳边喘三声。','含酒嘴对嘴渡给{x}。','手伸进{x}衣服摸30秒。','和{x}演主人与仆人1分钟。','解开{x}一颗扣子慢慢解。','表演30秒脱衣舞。'];
 function truthUI(){
+ const editor=`<div class="nb-editor"><input class="nb-input" data-custom-q maxlength="60" placeholder="自加题目（可选，{x} 随机点名）" value="${esc(g.customQDraft||'')}">
+ <div class="nb-actions">${btn('addQ:truth','加到真心话')}${btn('addQ:dare','加到大冒险')}</div>
+ <p class="nb-hint">已自加：真心话 ${customTruth.length} 题 · 大冒险 ${customDare.length} 题${g.qMsg?' · '+esc(g.qMsg):''}${customTruth.length+customDare.length?' '+btn('clearQ','清空自加','quiet'):''}</p></div>`;
  if(!g.kind)return `<section class="nb-panel center">${topbar()}
   <p class="nb-hint">轮到 ${person(g.turn)}，选一个</p>
   <div class="nb-pick">${btn('truth','<strong>♥</strong>真心话')}${btn('dare','<strong>ϟ</strong>大冒险')}</div>
-  ${btn('random','随机一张','ghost')}</section>`;
+  ${btn('random','随机一张','ghost')}${editor}</section>`;
  const t=g.kind==='truth';
  return `<section class="nb-panel center">${topbar()}
- <div class="nb-q"><small>${t?'♥ 真心话':'ϟ 大冒险'} · ${person(g.turn)}</small><h3>${esc(fill(g.task))}</h3></div>
- ${actions(btn('change','换一题'),btn(t?'dare':'truth',t?'改大冒险':'改真心话'))}
- ${actions(primary('done','做完了，下一位'),btn('refuse:2','不答，喝2杯'))}</section>`;
+ <div class="nb-q"><small>${t?'♥ 真心话':'ϟ 大冒险'} · ${person(g.turn)}${g.partner>=0?' × 搭档 '+person(g.partner):''}</small><h3>${esc(fill(g.task))}</h3></div>
+ ${g.partner>=0?`<div class="result">搭档配对：<strong>${person(g.turn)}</strong> × <strong>${person(g.partner)}</strong></div>`:''}
+ ${actions(btn('partner',g.partner>=0?'重抽搭档':'🎲 抽搭档'),btn('change','换一题'),btn(t?'dare':'truth',t?'改大冒险':'改真心话'))}
+ ${actions(primary('done','做完了，下一位'),btn('refuse:2','不答，喝2杯'))}
+ ${editor}</section>`;
 }
-function question(k){g.kind=k;g.target=other();g.task=draw(k,g.edition==='adult'?(k==='truth'?truthHot:dareHot):(k==='truth'?truthReg:dareReg))}
+function question(k){g.kind=k;g.partner=-1;g.target=other();const bank=(g.edition==='adult'?(k==='truth'?truthHot:dareHot):(k==='truth'?truthReg:dareReg)).concat(k==='truth'?customTruth:customDare);g.task=draw(k,bank)}
 
 /* ---- 成人飞行棋：蛇形 36 格 ---- */
 const boardAdult=[['对视','和{x}鼻尖贴鼻尖对视30秒，先笑喝一杯。'],['耳语','贴{x}耳边说今晚最想对他做的事，轻咬耳垂。'],['十指相扣','和{x}十指相扣30秒，谁先松手谁喝。'],['喂酒','喂{x}喝一口，手托下巴，擦掉嘴角的酒。'],['脸颊吻','亲{x}脸颊停留3秒，再换另一边。'],['紧紧抱','和{x}胸贴胸抱30秒，手放腰上。'],['脖子吻','沿{x}脖子亲到锁骨，每处停2秒。'],['嘴唇吻','和{x}嘴对嘴亲10秒，捧住脸。'],['舌吻','和{x}舌吻30秒，分开重来。'],['脱一件','脱一件扔中间，看着{x}脱。'],['贴身慢舞','贴{x}跳30秒慢舞，腰贴腰。'],['蒙眼猜吻','蒙眼，{x}亲你一处，猜错再亲。'],['坐腿','坐{x}腿上抱脖子30秒，脸贴近。'],['脱衣舞','对{x}跳30秒脱衣舞，脱一件甩给他。'],['按摩','给{x}按摩肩背1分钟，手往下探到腰。'],['种草莓','在{x}脖子种草莓，留印展示。'],['隔衣摸','隔衣摸{x}胸或腹肌30秒。'],['壁咚深吻','把{x}按墙上舌吻1分钟。'],['脱到内衣','脱到只剩内衣裤转一圈，不许遮。'],['手伸进去','手伸进{x}衣服里摸30秒。'],['舔到耳后','从{x}锁骨舔到耳后，耳边喘一口气。'],['说幻想','说最想和在场谁做、什么姿势，说具体。'],['跨坐舌吻','跨坐{x}身上舌吻1分钟，贴紧。'],['蒙眼摸人','蒙眼摸{x}从脸到腰，猜摸到哪。'],['脱光站好','脱光只用手遮，站中间30秒看着{x}。'],['抚摸私处','隔内裤抚摸{x}私处30秒。'],['手活','给{x}用手弄1分钟。'],['口活','给{x}口1分钟，抬头看着他。'],['道具','拿道具用在{x}身上1分钟。'],['裸体相拥','和{x}都脱光抱1分钟，皮肤贴皮肤。'],['私密愿望','说最想试的姿势，点名和谁试。'],['主人仆人','和{x}演主人与仆人1分钟，仆人跪下亲手背。'],['摆姿势','{x}选一个姿势，你们摆出来保持30秒。'],['蒙眼三吻','蒙眼，{x}亲你三处，最后一处舌吻收尾。'],['私密菜单','各说一个今晚最想做的，挑共同的开始。'],['最后一邀','挑一个愿望，现在就和{x}去做。']];
@@ -263,20 +309,46 @@ function clock(){
   if(!g.remaining){stopClock();tone(true);render()}},1000);
  render();
 }
-const rules=['点转盘停哪格做哪格，不敢喝一杯。','轮流看暗牌，国王选两个号码下令再揭晓。','轮到谁谁选真心话或大冒险，不答喝两杯。','轮流掷骰走蛇形36格，落哪格做哪格，先到终点赢。','情趣骰子、体位卡、场景，挑逗→难耐→高潮递进。'];
+const rules=['拖拽滑动或点中间转盘，停哪格做哪格；可自定义选项（每行一个），也可玩接龙炸弹：按主题接龙传递，隐藏倒计时炸了喝一杯。','轮流看暗牌，国王选两个号码下令，可换指令或自拟指令，再揭晓。','轮到谁谁选真心话或大冒险，可自加题目、抽搭档配对，不答喝两杯。','轮流掷骰走蛇形36格，落哪格做哪格，先到终点赢。','情趣骰子、体位卡、场景，挑逗→难耐→高潮递进。'];
 function render(){
  if(overlay){
   const help=overlay==='help';
   screen(`<section class="nb-panel ${help?'':'center'}"><small>AFTER HOURS</small><h2>${help?'玩法说明':overlay==='hide'?'已遮屏':'离开本局？'}</h2>
-  ${help?rules.map((v,i)=>g.mode===undefined||i===g.mode?`<h3>${titles[i]}</h3><p>${v}</p>`:'').join('')+'<p>常规版 / 18+ 成人版开局可切。饮品自选，任何人都能叫停。</p>':overlay==='exit'?'<p>退出会清除本局进度。</p>':''}
-  ${actions(primary('resume',help?'知道了':'继续'),help?'':btn('end','结束本局'))}</section>`);return;
+  ${help?rules.map((v,i)=>g.mode===undefined||i===g.mode?`<h3>${titles[i]}</h3><p>${v}</p>`:'').join('')+'<p>常规版 / 18+ 成人版开局可切。右上角可遮屏（点任意处继续）和开关音效。饮品自选，任何人都能叫停。</p>':overlay==='exit'?'<p>退出会清除本局进度。</p>':''}
+  ${overlay==='hide'?'<p class="nb-hint">点任意处继续</p>':''}${actions(primary('resume',help?'知道了':'继续'),help?'':btn('end','结束本局'))}</section>`);return;
  }
  const body=g.page==='home'?lobby():g.page==='setup'?setupUI():[spinUI,kingUI,truthUI,flightUI,coupleUI][g.mode]();
  screen(header()+body);
 }
-root.addEventListener('input',e=>{const d=e.target.dataset;if(d.name!==undefined)g.p[+d.name]=e.target.value});
-function curtain(type){stopClock();overlay=type;if(g.mode===1&&g.step==='pass'&&type==='hide')g.seen=false;render()}
+root.addEventListener('input',e=>{const d=e.target.dataset;if(d.name!==undefined)g.p[+d.name]=e.target.value;if(d.customWheel!==undefined)g.wheelDraft=e.target.value;if(d.customOrder!==undefined)g.customOrderDraft=e.target.value;if(d.customQ!==undefined)g.customQDraft=e.target.value;if(d.bombTheme!==undefined)g.bombThemeDraft=e.target.value});
+function curtain(type){stopClock();overlay=type;if(g.bombStep==='run'&&bombTimer){g.bombRemain=Math.max(0,g.bombDeadline-Date.now());clearInterval(bombTimer);bombTimer=undefined;g.bombPaused=true}if(g.mode===1&&g.step==='pass'&&type==='hide')g.seen=false;render()}
+function resumeBomb(){if(g.bombPaused&&g.bombStep==='run'){g.bombPaused=false;g.bombDeadline=Date.now()+g.bombRemain;startBombTimer()}}
+root.addEventListener('pointerdown',e=>{
+ const w=e.target.closest('.nb-wheel');
+ if(!w||e.target.closest('button')||g.mode!==0||g.page!=='play'||g.busy||g.wheelTab==='bomb')return;
+ const r=w.getBoundingClientRect(),cx=r.left+r.width/2,cy=r.top+r.height/2;
+ drag={id:e.pointerId,cx,cy,last:Math.atan2(e.clientY-cy,e.clientX-cx)*180/Math.PI,total:0,vel:0,t:Date.now()};
+ try{w.setPointerCapture(e.pointerId)}catch{}
+});
+root.addEventListener('pointermove',e=>{
+ if(!drag||e.pointerId!==drag.id)return;
+ const a=Math.atan2(e.clientY-drag.cy,e.clientX-drag.cx)*180/Math.PI;
+ let d=a-drag.last;if(d>180)d-=360;if(d<-180)d+=360;
+ const now=Date.now(),dt=Math.max(now-drag.t,1);
+ drag.vel=d/dt*16;drag.t=now;drag.last=a;drag.total+=d;g.angle+=d;
+ const el=$('.nb-rotor');if(el){el.style.transition='none';el.style.transform=`rotate(${g.angle}deg)`}
+ e.preventDefault();
+});
+const endDrag=e=>{
+ if(!drag||e.pointerId!==drag.id)return;
+ const {total,vel}=drag;drag=null;
+ if(Math.abs(total)>12||Math.abs(vel)>0.6)spin((vel||total)<0?-1:1,Math.min(Math.abs(vel)/6+Math.abs(total)/360,.4)+.6);
+ else render();
+};
+root.addEventListener('pointerup',endDrag);
+root.addEventListener('pointercancel',endDrag);
 root.addEventListener('click',e=>{
+ if(overlay==='hide'&&!e.target.closest('[data-act="end"]')){overlay='';resumeBomb();render();return}
  const b=e.target.closest('button[data-act]');if(!b||b.disabled||!root.contains(b))return;
  const parts=b.dataset.act.split(':'),act=parts[0],arg=parts[1],i=+arg;
  if(act!=='sound')tone();
@@ -284,14 +356,24 @@ root.addEventListener('click',e=>{
   case 'setup':return setup(i);
   case 'edition':edition=arg;g.edition=arg;break;
   case 'start':return start();
-  case 'sound':sound=!sound;tone(true);b.innerHTML=icon(sound?'sound':'mute')+`<span class="sr">${sound?'静音':'开启音效'}</span>`;return;
+  case 'sound':sound=!sound;tone(true);b.innerHTML=icon(sound?'sound':'mute')+(sound?' 音效开':' 音效关');return;
   case 'help':case 'hide':return curtain(act);
-  case 'resume':overlay='';break;
+  case 'resume':overlay='';resumeBomb();break;
   case 'home':if(g.page==='play')return curtain('exit');return home();
   case 'end':return home();
   case 'plus':g.p.push(names.find(n=>!g.p.includes(n))||'玩家'+(g.p.length+1));break;
   case 'minus':g.p.pop();break;
   case 'couple':players=g.p?g.p.slice():players;return setup(4);
+  case 'wheelTab':g.wheelTab=arg;g.winner=-1;break;
+  case 'applyWheel':customWheelText=g.wheelDraft||'';g.customItems=parseWheel(customWheelText);g.winner=-1;g.angle=0;break;
+  case 'bombTheme':g.bombTheme=(g.edition==='adult'?bombTopicsReg.concat(bombTopicsHot):bombTopicsReg)[rand(g.edition==='adult'?bombTopicsReg.length+bombTopicsHot.length:bombTopicsReg.length)];g.bombThemeDraft='';break;
+  case 'bombStart':if((g.bombThemeDraft||'').trim())g.bombTheme=g.bombThemeDraft.trim();if(!g.bombTheme)break;g.bombStep='run';g.bombHolder=g.turn;g.bombPasses=0;g.bombPaused=false;g.bombDeadline=Date.now()+(20+rand(41))*1000;startBombTimer();break;
+  case 'bombPass':g.bombPasses++;g.bombHolder=(g.bombHolder+1)%g.p.length;break;
+  case 'bombAgain':g.bombStep='ready';g.bombTheme='';g.bombThemeDraft='';g.bombHolder=(g.bombHolder+1)%g.p.length;g.turn=g.bombHolder;break;
+  case 'useOrder':if((g.customOrderDraft||'').trim()){g.order=g.customOrderDraft.trim();g.customOrderDraft=''}break;
+  case 'addQ':{const v=(g.customQDraft||'').trim();if(v){(arg==='truth'?customTruth:customDare).push(v);g.customQDraft='';g.qMsg='已加入'+(arg==='truth'?'真心话':'大冒险');g.pile[arg]=[]}break}
+  case 'clearQ':customTruth=[];customDare=[];g.pile.truth=[];g.pile.dare=[];g.qMsg='自加题目已清空';break;
+  case 'partner':{let t=other();if(g.p.length>2)while(t===g.partner)t=other();g.partner=t;g.target=t;tone(true);break}
   case 'spin':return spin();
   case 'done':nextTurn();break;
   case 'refuse':refuse(i);break;

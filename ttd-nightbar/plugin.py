@@ -12,5 +12,5 @@ def run(params, context):
     return {"message": message, "ui": [
         {"type": "heading", "text": "夜航酒馆"},
         {"type": "text", "text": message},
-        {"type": "text", "text": "幸运转盘、真心话大冒险 2–12 人，国王牌 3–12 人，成人飞行棋 2–8 人。"}
+        {"type": "text", "text": "幸运转盘（拖拽滑动/自定义/接龙炸弹）、真心话大冒险（自加题目/抽搭档）2–12 人，国王牌（换指令/自拟）3–12 人，成人飞行棋蛇形36格 2–8 人。"}
     ]}
