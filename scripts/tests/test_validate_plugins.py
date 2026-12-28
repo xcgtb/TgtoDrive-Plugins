@@ -46,7 +46,7 @@ def make_root(td):
     sub = dict(meta, manifest="https://raw.githubusercontent.com/xcgtb/TgtoDrive-Plugins/main/tgto-aptv/plugin.json")
     (aptv / "subscription.json").write_text(json.dumps({"plugins": [sub]}), encoding="utf-8")
     main_js = "const x = 1;\n"
-    digest = base64.b64encode(hashlib.sha256(main_js.encode()).digest()).decode()
+    digest = "sha256-" + base64.b64encode(hashlib.sha256(main_js.encode()).digest()).decode()
     pkg_manifest = dict(meta, entry="main.js", integrity={"files": {"main.js": digest}})
     (aptv / "packages" / "aptv.idjplugin").write_text(json.dumps({"manifest": pkg_manifest, "files": {"main.js": main_js}}), encoding="utf-8")
     with open(root / "README.md", "a", encoding="utf-8") as f:
