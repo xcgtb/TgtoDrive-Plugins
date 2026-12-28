@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "ttd-pansou",
   "name": "盘搜 PanSou",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "author": "β",
   "entry": "plugin.py",
   "timeout": 30,
@@ -54,18 +54,6 @@
       "icon": "plugin://icons/pansou.png"
     }
   ],
-  "settings_section": {
-    "title": "盘搜检索",
-    "description": "服务地址留空自动读本体盘搜配置，没部署用公共实例。",
-    "fields": [
-      "api_base",
-      "enable_115",
-      "enable_123",
-      "enable_magnet",
-      "enable_ed2k",
-      "token"
-    ]
-  },
   "sidebar": {
     "label": "盘搜资源",
     "icon": "plugin://icons/pansou.png",
