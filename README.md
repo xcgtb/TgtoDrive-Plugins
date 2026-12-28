@@ -5,7 +5,7 @@ TgtoDrive（TTD）插件合集，作者 β（电视直播原仓库 xcgtb/tgto-ap
 | 插件 | 版本 | 干什么的 | 下载 |
 |---|---|---|---|
 | [栖影 HDHaven](ttd-hdhaven/) | v0.7.17 | 栖影资源站适配：影视探索搜 115/光鸭/ED2K/磁力并转存或离线，含每日签到、基础配置设置卡与机器人 `/hdhaven` 搜片。 | [ttd-hdhaven-v0.7.17.zip](releases/ttd-hdhaven-v0.7.17.zip) |
-| [追更订阅](ttd-chase-desk/) | v1.10.17 | 追剧自动搜新集转存，115/光鸭/123 可多选、集数最新优先不重复解锁，可联动栖影，自动心跳。 | [ttd-chase-desk-v1.10.17.zip](releases/ttd-chase-desk-v1.10.17.zip) |
+| [追更订阅](ttd-chase-desk/) | v1.10.19 | 追剧自动搜新集转存，115/光鸭/123 可多选、集数最新优先不重复解锁，可联动栖影，自动心跳。 | [ttd-chase-desk-v1.10.19.zip](releases/ttd-chase-desk-v1.10.19.zip) |
 | [聚影 Juying](ttd-juying/) | v1.1.3 | 聚影资源站适配（作者 G od、执风）：影视探索搜 115/光鸭/磁力/电驴，含每日签到与通知，填自己的聚影 API Key。 | [ttd-juying-v1.1.3.zip](releases/ttd-juying-v1.1.3.zip) |
 | [随机选片转盘](ttd-wheel/) | v0.7.4 | 最近入库 50 部抽 8 部上海报转盘，停哪部看哪部，只读不转存、无需令牌。 | [ttd-wheel-v0.7.4.zip](releases/ttd-wheel-v0.7.4.zip) |
 | [盘搜 PanSou](ttd-pansou/) | v0.2.6 | 盘搜资源接入影视探索+侧边栏搜索（作者 β）：检索115/123/磁力/ED2K并转存，服务地址自动读本体配置。 | [ttd-pansou-v0.2.6.zip](releases/ttd-pansou-v0.2.6.zip) |

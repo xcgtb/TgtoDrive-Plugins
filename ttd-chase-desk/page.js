@@ -80,9 +80,11 @@ function cardHtml(x) {
   const badges = '<span class="cd-badge' + state[1] + '"><i></i>' + state[0] + '</span>' +
     (x.targets || []).map((t) =>
       '<span class="cd-badge">' + esc(DISKS[t.provider] || t.provider) + ' · ' +
-      (t.have_ep >= 999 ? '全集' : t.have_ep > 0
-        ? '已到 ' + (t.have_season ? 'S' + String(t.have_season).padStart(2, '0') + 'E' + t.have_ep : '第 ' + t.have_ep + ' 集')
-        : '暂无转存') + '</span>').join('');
+      (t.have_ep > 0
+        ? '已到 ' + (t.have_season ? 'S' + String(t.have_season).padStart(2, '0') + 'E' + t.have_ep : '第 ' + t.have_ep + ' 集') +
+          (t.have_complete_unknown ? ' · 全集（集数未知）' : t.have_complete ? ' · 全集' : '')
+        : t.have_complete_unknown ? '全集（集数未知）'
+        : t.have_complete ? '全集' : '暂无转存') + '</span>').join('');
   const meta = x.enabled && x.next_check_at
     ? '<div class="cd-meta">下次检查 ' + esc(fmtTime(x.next_check_at)) + '</div>' : '';
   return '<article class="cd-card' + (x.enabled ? '' : ' off') +
@@ -248,12 +250,13 @@ function renderHistory(h) {
         '<span class="cd-badge' + (e.transferred ? ' on' : ' warn') + '"><i></i>' +
         (e.transferred ? '已转存' : '待转存') + '</span><time>' +
         esc(fmtTime(e.at)) + '</time>' + chev + '</div><p>' +
-        esc(DISKS[e.target] || e.target || '') + ' ' + (e.episode > 0
+        esc(DISKS[e.target] || e.target || '') + ' ' + (e.complete_unknown
+          ? '全集（集数未知）' : e.episode > 0
           ? (e.season ? 'S' + String(e.season).padStart(2, '0') + 'E' + e.episode : '第 ' + e.episode + ' 集')
           : '集数未知') +
         ' 集 · ' + (e.points || 0) + ' 分</p>' +
         detail([['时间', fmtTime(e.at)], ['网盘', DISKS[e.target] || e.target || ''],
-          ['集数', e.episode > 0 ? (e.season ? 'S' + String(e.season).padStart(2, '0') + 'E' + e.episode : '第 ' + e.episode + ' 集') : '未知'],
+          ['集数', e.complete_unknown ? '全集（集数未知）' : e.episode > 0 ? (e.season ? 'S' + String(e.season).padStart(2, '0') + 'E' + e.episode : '第 ' + e.episode + ' 集') : '未知'],
           ['积分', (e.points || 0) + ' 分'],
           ['状态', e.transferred ? '已转存' : '待转存']]) + '</div>').join('') + '</div>';
   }

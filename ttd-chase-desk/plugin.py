@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.18"
+__version__ = "1.10.19"
 import contextlib
 import fcntl
 import hashlib
@@ -45,7 +45,8 @@ def _structured_episode(*objs):
     每个对象先看嵌套 episode 对象（season_num/episode_num/
     end_episode_num），再看顶层 season/episode_start/
     episode_end/is_complete。字段为 None/非法视为缺失；只知最新集
-    （只有 episode_end）也认；is_complete 且集数未知按全集哨兵 999。"""
+    （只有 episode_end）也认；is_complete 且集数未知用内部哨兵
+    999 标记全集（集数未知），不显示、不写进度、不参与集数比较。"""
     season = start = end = None
     complete = False
     siblings = []
@@ -95,6 +96,29 @@ def _structured_episode(*objs):
 
 
 
+COMPLETE_UNKNOWN_EP = 999
+
+
+def _is_complete_unknown(info):
+    """全集但本体没给终点集数：内部哨兵，不是真集数。"""
+    return bool(info and info.get('is_complete')
+                and info.get('end') == COMPLETE_UNKNOWN_EP)
+
+
+def _known_end(info):
+    """可参与比较/写进度的真实集数；全集哨兵返回 0。"""
+    return 0 if _is_complete_unknown(info) else ((info or {}).get('end') or 0)
+
+
+def _ep_text(season, e, complete_unknown=False):
+    """集数文案：哨兵一律显示全集（集数未知），不漏 999。"""
+    if complete_unknown or e == COMPLETE_UNKNOWN_EP:
+        return ('S%02d全集（集数未知）' % season
+                if season is not None else '全集（集数未知）')
+    return ('S%02d第%s集' % (season, e)) if season is not None \
+        else '第%s集' % e
+
+
 def _cand_episode(c):
     """候选集数：只读本体结构化字段（candidate 内嵌套/顶层，
     其次外层包装），集数识别由本体做，插件不解析文本。
@@ -141,12 +165,20 @@ def _have_key(sid, target, season):
 def _have_map(have, sid, target):
     """某订阅某网盘各季已有集数 {季或None: 集}。"""
     return {k[2]: v for k, v in (have or {}).items()
-            if len(k) == 3 and k[0] == sid and k[1] == target and v}
+            if len(k) == 3 and k[0] == sid and k[1] == target and v
+            and v != COMPLETE_UNKNOWN_EP}
 
 
-def _have_text(have, sid, target):
+def _complete_map(complete, sid, target):
+    """某订阅某网盘完结标记 {季或None: 已知终点集或None}。"""
+    return {k[2]: v for k, v in (complete or {}).items()
+            if len(k) == 3 and k[0] == sid and k[1] == target}
+
+
+def _have_text(have, sid, target, complete=None):
     m = _have_map(have, sid, target)
-    if not m:
+    cm = _complete_map(complete, sid, target)
+    if not m and not cm:
         return '暂无'
     parts = []
     for season in sorted(m, key=lambda s: (s is None, s or 0)):
@@ -154,7 +186,16 @@ def _have_text(have, sid, target):
             parts.append('第%s集（季未知）' % m[season])
         else:
             parts.append('S%02d第%s集' % (season, m[season]))
-    return '、'.join(parts)
+    for season in sorted(cm, key=lambda s: (s is None, s or 0)):
+        ep = cm[season]
+        if ep and m.get(season, 0) >= ep:
+            continue  # 已知终点已含在已有集数里，不重复报
+        if ep:
+            parts.append(('S%02d全集第%s集' % (season, ep))
+                         if season is not None else '全集第%s集' % ep)
+        else:
+            parts.append(_ep_text(season, COMPLETE_UNKNOWN_EP, True))
+    return '、'.join(parts) or '暂无'
 
 
 def _quality_rank(obj, pref):
@@ -196,7 +237,8 @@ def _load_progress(context):
                 sid = parts[0]
             season = _season_key(parts[2]) if parts[2] else None
             ep = _ep_int(ep)
-            if ep:
+            # 存量哨兵 999 不是真集数：不进进度，改由完结标记承接
+            if ep and ep != COMPLETE_UNKNOWN_EP:
                 out[(sid, parts[1], season)] = ep
     return out
 
@@ -204,10 +246,77 @@ def _load_progress(context):
 def _save_progress(context, progress):
     import json
     doc = {'%s|%s|%s' % (sid, target, '' if season is None else season): ep
-           for (sid, target, season), ep in (progress or {}).items() if ep}
+           for (sid, target, season), ep in (progress or {}).items()
+           if ep and ep != COMPLETE_UNKNOWN_EP}
     path = _progress_path(context)
     path.parent.mkdir(parents=True, exist_ok=True)
     _save_json_locked(path, doc)
+
+
+def _complete_path(context):
+    return Path((context or {}).get('data_dir') or '.') \
+        / 'chase_complete.json'
+
+
+def _parse_ledger_key(key):
+    parts = str(key).split('|')
+    if len(parts) != 3:
+        return None
+    try:
+        sid = int(parts[0])
+    except ValueError:
+        sid = parts[0]
+    season = _season_key(parts[2]) if parts[2] else None
+    return (sid, parts[1], season)
+
+
+def _load_complete(context):
+    """完结标记账本 {(订阅,网盘,季): 已知终点集或None}：全集包
+    转过一次就记标记防重复转整包，不占已有集数；存量进度里的
+    哨兵 999 在此迁移成集数未知标记。"""
+    import json
+    out = {}
+    try:
+        doc = json.loads(_complete_path(context).read_text(
+            encoding='utf-8'))
+    except Exception:
+        doc = {}
+    if isinstance(doc, dict):
+        for key, ep in doc.items():
+            k = _parse_ledger_key(key)
+            if k:
+                ep = _ep_int(ep)
+                out[k] = ep if ep and ep != COMPLETE_UNKNOWN_EP else None
+    try:
+        raw = json.loads(_progress_path(context).read_text(
+            encoding='utf-8'))
+    except Exception:
+        raw = {}
+    if isinstance(raw, dict):
+        for key, ep in raw.items():
+            if _ep_int(ep) == COMPLETE_UNKNOWN_EP:
+                k = _parse_ledger_key(key)
+                if k and k not in out:
+                    out[k] = None
+    return out
+
+
+def _save_complete(context, complete):
+    import json
+    doc = {'%s|%s|%s' % (sid, target, '' if season is None else season): ep
+           for (sid, target, season), ep in (complete or {}).items()}
+    path = _complete_path(context)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _save_json_locked(path, doc)
+
+
+def _mark_complete(complete, key, ep):
+    """记完结标记；已知终点优先于集数未知，返回是否变化。"""
+    ep = ep if ep and ep != COMPLETE_UNKNOWN_EP else None
+    if key in complete and (complete[key] or 0) >= (ep or 0):
+        return False
+    complete[key] = ep
+    return True
 
 
 def _manual_flag_path(context):
@@ -1047,7 +1156,9 @@ def chase_fix(params, context=None):
     # 本地进度账本先并入：已转记录掉出最近 200 条候选也不重复转。
     progress = _load_progress(context)
     have = dict(progress)
+    complete = _load_complete(context)
     progress_dirty = False
+    complete_dirty = False
     for c in cands:
         if c['status'] == 'transferred' and c['subscription_id'] in subs:
             info = _cand_episode(c)
@@ -1056,9 +1167,14 @@ def chase_fix(params, context=None):
             key = _have_key(c['subscription_id'],
                             cand_target(c, subs[c['subscription_id']]),
                             info['season'])
-            if info['end'] > have.get(key, 0):
-                have[key] = info['end']
-                progress[key] = info['end']
+            if info['is_complete']:
+                # 整包已转：记完结标记防未知全集包重复转；
+                # 哨兵不写进度，已知终点照常记已有集数
+                if _mark_complete(complete, key, _known_end(info)):
+                    complete_dirty = True
+            if _known_end(info) > have.get(key, 0):
+                have[key] = _known_end(info)
+                progress[key] = _known_end(info)
                 progress_dirty = True
     # 栖影账本：本插件经栖影转存过的集数并入已有集数，跨来源去重
     data_dir = Path(context.get('data_dir') or '.')
@@ -1074,11 +1190,21 @@ def chase_fix(params, context=None):
             # 旧账本无季号 -> 未知季桶，不挡已知季新集
             key = _have_key(ent.get('subscription_id'), ent.get('target'),
                             ent.get('season'))
-            have[key] = max(have.get(key, 0),
-                            _ep_int(ent.get('episode')) or 0)
+            _lep = _ep_int(ent.get('episode')) or 0
+            if _lep == COMPLETE_UNKNOWN_EP or ent.get(
+                    'complete_unknown'):
+                if _mark_complete(complete, key, None):
+                    complete_dirty = True
+            else:
+                have[key] = max(have.get(key, 0), _lep)
     if progress_dirty:
         try:
             _save_progress(context, progress)
+        except Exception:
+            pass
+    if complete_dirty:
+        try:
+            _save_complete(context, complete)
         except Exception:
             pass
     best = {}
@@ -1092,7 +1218,8 @@ def chase_fix(params, context=None):
             detail[(_sid, _rule['target_provider'])] = {
                 'count': 0, 'latest': (-1, 0), 'sources': set(),
                 'reasons': {}, 'min_pts': None, 'cap': _cap,
-                'have': _have_text(have, _sid, _rule['target_provider'])}
+                'have': _have_text(have, _sid, _rule['target_provider'],
+                                   complete)}
     def _reason(st, why):
         st['reasons'][why] = st['reasons'].get(why, 0) + 1
     for c in cands:
@@ -1124,11 +1251,14 @@ def chase_fix(params, context=None):
                 'count': 0, 'latest': (-1, 0), 'sources': set(),
                 'reasons': {}, 'min_pts': None,
                 'cap': _cap_for(subs[sid], rule),
-                'have': _have_text(have, sid, target)})
+                'have': _have_text(have, sid, target, complete)})
             st['count'] += 1
             _season = _season_key(info['season'])
-            st['latest'] = max(st['latest'],
-                               (-1 if _season is None else _season, e))
+            if _is_complete_unknown(info):
+                st['latest_complete'] = True
+            else:
+                st['latest'] = max(st['latest'],
+                                   (-1 if _season is None else _season, e))
             _src = str(cand.get('source') or c.get('source') or
                        cand.get('provider') or '').strip()
             if _src:
@@ -1150,7 +1280,18 @@ def chase_fix(params, context=None):
                 continue
             cap = _cap_for(subs[sid], rule)
             st['cap'] = cap
-            if e <= have.get(_have_key(sid, target, info['season']), 0):
+            _hkey = _have_key(sid, target, info['season'])
+            if _is_complete_unknown(info):
+                # 全集集数未知：已有完结标记或已有集数时不重复转
+                # 整包（等已知集数候选追更高集）；一集没有时转
+                # 一次并记标记
+                if _hkey in complete:
+                    _reason(st, '已有全集（集数未知），不重复转整包')
+                    continue
+                if have.get(_hkey, 0):
+                    _reason(st, '已有集数，全集集数未知不重复转整包')
+                    continue
+            elif e <= have.get(_hkey, 0):
                 _reason(st, '已有集数不低于候选')
                 continue
             if pts is None:
@@ -1163,11 +1304,14 @@ def chase_fix(params, context=None):
                 _reason(st, '积分超上限')
                 continue
             _season = _season_key(info['season'])
-            key = (-(-1 if _season is None else _season), -e,
-                   _quality_rank(cand, pref), pts)
+            # 已知集数优先于未知全集包，同季先选真实集数
+            key = (-(-1 if _season is None else _season),
+                   1 if _is_complete_unknown(info) else 0,
+                   -_known_end(info), _quality_rank(cand, pref), pts)
             bkey = (sid, target)
             if bkey not in best or key < best[bkey][0]:
-                best[bkey] = (key, c, e, pts, _season)
+                best[bkey] = (key, c, e, pts, _season,
+                              _is_complete_unknown(info))
     lines = []
     if manual:
         lines.append('手动立即追更：栖影不受检查间隔限制，'
@@ -1176,10 +1320,10 @@ def chase_fix(params, context=None):
         lines.append('本体检索失败（%s）：以下为已有候选结果，'
                      '不代表本轮已检索到最新集' % run_due_err)
     transfer_result = {}
-    for (sid, target), (key, c, e, pts, season) in sorted(best.items()):
+    for (sid, target), (key, c, e, pts, season,
+                        comp_unknown) in sorted(best.items()):
         cand = c.get('candidate') or {}
-        ep_txt = ('S%02d第%s集' % (season, e)) if season is not None \
-            else '第%s集' % e
+        ep_txt = _ep_text(season, e, comp_unknown)
         try:
             r = req('/api/media/resources/transfer', 'POST',
                     {'source': cand.get('source'), 'provider': cand.get('provider'),
@@ -1189,12 +1333,20 @@ def chase_fix(params, context=None):
             transfer_result[(sid, target)] = (
                 '已转存%s，%s分：%s' % (ep_txt, pts, r.get('message', '已转存')))
             hkey = _have_key(sid, target, season)
-            have[hkey] = max(have.get(hkey, 0), e)
-            progress[hkey] = have[hkey]
-            try:
-                _save_progress(context, progress)
-            except Exception:
-                pass
+            if comp_unknown:
+                # 哨兵只记完结标记，不写进度、不挡更高已知集数
+                _mark_complete(complete, hkey, None)
+                try:
+                    _save_complete(context, complete)
+                except Exception:
+                    pass
+            else:
+                have[hkey] = max(have.get(hkey, 0), e)
+                progress[hkey] = have[hkey]
+                try:
+                    _save_progress(context, progress)
+                except Exception:
+                    pass
         except Exception as exc:
             transfer_result[(sid, target)] = (
                 '%s转存失败（%s分）：%s' % (ep_txt, pts, exc))
@@ -1214,10 +1366,13 @@ def chase_fix(params, context=None):
                 'count': 0, 'latest': (-1, 0), 'sources': set(),
                 'reasons': {}, 'min_pts': None,
                 'cap': _cap_for(sub, rule),
-                'have': _have_text(have, sid, target)}
+                'have': _have_text(have, sid, target, complete)}
             _ls, _le = st['latest']
-            latest = (('S%02d第%s集' % (_ls, _le)) if _ls >= 0
-                      else '第%s集' % _le) if _le else '集数未知'
+            latest = _ep_text(_ls if _ls >= 0 else None, _le) \
+                if _le else '集数未知'
+            if st.get('latest_complete'):
+                latest = (latest + '、全集（集数未知）'
+                          if _le else '全集（集数未知）')
             src = '、'.join(sorted(st['sources'])) or 'TG/Re0'
             pts_txt = ('新集候选最低%s分，上限%s分'
                        % (st['min_pts'], st['cap'])
@@ -1238,7 +1393,7 @@ def chase_fix(params, context=None):
                             src, st['count'], latest, st['have'],
                             pts_txt, result))
     lines += hdhaven_chase(params, context, subs, have, _rules_of, disk_label,
-                           req, ledger, ledger_path)
+                           req, ledger, ledger_path, complete)
     return '追更完成：\n' + '\n'.join(lines)
 
 
@@ -1274,7 +1429,7 @@ def _global_cap(params):
 
 
 def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
-                  req, ledger, ledger_path):
+                  req, ledger, ledger_path, complete=None):
     """栖影联动：按订阅 TMDB 查栖影，只追新集，积分三级上限内解锁转存。
 
     额度优化：按订阅 interval_minutes 到期才查（心跳 5 分钟只扫到期），
@@ -1292,6 +1447,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
     if params.get('hdhaven_enabled', True) is False:
         return ['栖影联动已关闭，跳过']
     manual_force = bool(params.get('manual_force'))
+    if complete is None:
+        complete = _load_complete(context)
     lines = []
     token = _hdhaven_token(params, context)
     scope = _haven_account_scope(token)
@@ -1312,9 +1469,12 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             if not isinstance(ent, dict):
                 ent = {}
                 ledger[ledger_key] = ent
+        _comp_unknown = (e == COMPLETE_UNKNOWN_EP)
         ent.update({'slug': slug, 'account_scope': scope,
                     'subscription_id': sid, 'target': target,
-                    'season': _season_key(season), 'episode': e,
+                    'season': _season_key(season),
+                    'episode': 0 if _comp_unknown else e,
+                    'complete_unknown': _comp_unknown,
                     'share_url': url, 'access_code': code,
                     'at': int(time.time())})
         ent['transfer_attempts'] = (
@@ -1363,13 +1523,21 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         except Exception:
             saved = False
         hkey = _have_key(sid, target, season)
-        have[hkey] = max(have.get(hkey, 0), e)
-        try:
-            progress = _load_progress(context)
-            progress[hkey] = have[hkey]
-            _save_progress(context, progress)
-        except Exception:
-            pass
+        if _comp_unknown:
+            # 哨兵只记完结标记，不写进度、不挡更高已知集数
+            _mark_complete(complete, hkey, None)
+            try:
+                _save_complete(context, complete)
+            except Exception:
+                pass
+        else:
+            have[hkey] = max(have.get(hkey, 0), e)
+            try:
+                progress = _load_progress(context)
+                progress[hkey] = have[hkey]
+                _save_progress(context, progress)
+            except Exception:
+                pass
         lines.append(desc + (
             ' 已复用已解锁链接转存：%s' if reused else ' 已解锁转存：%s')
             % (r.get('message', '已转存') if isinstance(r, dict)
@@ -1393,8 +1561,11 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         _sub = subs.get(_sid)
         _ep = _ep_int(_ent.get('episode')) or 0
         _season = _season_key(_ent.get('season'))
-        _ep_txt = ('S%02d第%s集' % (_season, _ep)) if _season is not None \
-            else '第%s集' % _ep
+        _ep_unknown = (_ep == COMPLETE_UNKNOWN_EP
+                       or bool(_ent.get('complete_unknown')))
+        if _ep_unknown:
+            _ep = COMPLETE_UNKNOWN_EP
+        _ep_txt = _ep_text(_season, _ep, _ep_unknown)
         _desc = ('栖影·《%s》→%s：待转存%s（已解锁链接）'
                  % ((_sub or {}).get('title') or '订阅',
                     disk_label.get(_target, _target), _ep_txt))
@@ -1415,7 +1586,16 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         if _season_mismatch(_sub, _season):
             lines.append(_desc + ' 跳过：季号与订阅不符，链接保留')
             continue
-        if _ep and _ep <= have.get(_have_key(_sid, _target, _season), 0):
+        if _ep_unknown and _have_key(_sid, _target, _season) in complete:
+            _ent['transfer_state'] = 'superseded'
+            try:
+                save_ledger()
+            except Exception:
+                pass
+            lines.append(_desc + ' 跳过：已有全集（集数未知），不再重复转存')
+            continue
+        if not _ep_unknown and _ep and _ep <= have.get(
+                _have_key(_sid, _target, _season), 0):
             _ent['transfer_state'] = 'superseded'
             try:
                 save_ledger()
@@ -1752,17 +1932,23 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                               cost if cost is not None else 10 ** 9,
                               row, info, price, owned, cost))
             # 先过滤不可用候选再选：最新集超限/未知价/余额不足时
-            # 改选可用新集；排序季>集>画质偏好>价格
+            # 改选可用新集；排序季>已知集数>未知全集包>画质>价格
             cands.sort(key=lambda x: (-(-1 if x[0] is None else x[0]),
-                                      -x[1], x[2], x[3]))
-            new = [c for c in cands
-                   if c[1] > have.get(_have_key(sid, target, c[0]), 0)]
-            have_txt = _have_text(have, sid, target)
+                                      1 if _is_complete_unknown(x[5])
+                                      else 0,
+                                      -_known_end(x[5]), x[2], x[3]))
+            def _is_new(c):
+                _k = _have_key(sid, target, c[0])
+                if _is_complete_unknown(c[5]):
+                    return _k not in complete and not have.get(_k, 0)
+                return c[1] > have.get(_k, 0)
+            new = [c for c in cands if _is_new(c)]
+            have_txt = _have_text(have, sid, target, complete)
             if not new:
                 top = cands[0] if cands else None
-                top_txt = ('S%02d第%s集' % (top[0], top[1])
-                           if top and top[0] is not None
-                           else '第%s集' % (top[1] if top else 0))
+                top_txt = (_ep_text(top[0], top[1],
+                                    _is_complete_unknown(top[5]))
+                           if top else '第0集')
                 lines.append('栖影·《%s》→%s：来源栖影，候选%d条，'
                              '最新%s，已有%s，上限%s分；无新集，跳过'
                              % (sub.get('title'), label, len(cands),
@@ -1773,8 +1959,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             detail_checks = 0
             for cand in new:
                 season, e, _qr, _sc, row, info, price, owned, cost = cand
-                ep_txt = ('S%02d第%s集' % (season, e)) \
-                    if season is not None else '第%s集' % e
+                ep_txt = _ep_text(season, e,
+                                  _is_complete_unknown(info))
                 slug = str(row.get('slug') or '')
                 ent_key, ent, foreign, foreign_scope = \
                     _find_ledger(ledger, scope, slug) if slug \
@@ -1855,8 +2041,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 continue
             (season, e, _qr, _sc, row, info, price, owned, cost), \
                 slug, ent_key, ent, unknown_retry = chosen
-            ep_txt = ('S%02d第%s集' % (season, e)) \
-                if season is not None else '第%s集' % e
+            ep_txt = _ep_text(season, e, _is_complete_unknown(info))
             desc = ('栖影·《%s》→%s：来源栖影，候选%d条，最新%s（%s）'
                     '%s %s分 分享者%s 已有%s 上限%s分'
                     % (sub.get('title'), label, len(cands), ep_txt,
@@ -1887,7 +2072,10 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             ledger[ledger_key] = {
                 **(ent or {}), 'slug': slug, 'account_scope': scope,
                 'subscription_id': sid, 'target': target,
-                'season': season, 'episode': e, 'points': (ent or {}).get('points') or 0,
+                'season': season,
+                'episode': 0 if _is_complete_unknown(info) else e,
+                'complete_unknown': _is_complete_unknown(info),
+                'points': (ent or {}).get('points') or 0,
                 'points_listed': price, 'share_url': '', 'access_code': '',
                 'transferred': False, 'unlock_state': 'attempting',
                 'unlock_attempts': (
@@ -2032,7 +2220,7 @@ def _page_req(params, path, method='GET', data=None, timeout=10):
 
 def _cand_ep(c):
     """页面已有集数：只读本体结构化字段（见 _cand_episode）。"""
-    return _cand_episode(c)['end']
+    return _known_end(_cand_episode(c))
 
 
 def _record_history(context, message):
@@ -2157,6 +2345,7 @@ def _list_subs(params, context):
             if ent.get('caps'):
                 s.update(_restore_caps(s, ent['caps']))
     have, pending = dict(_load_progress(context)), {}
+    complete = _load_complete(context)
     sub_by_id = {s.get('id'): s for s in subs}
     for c in cands:
         sid = c.get('subscription_id')
@@ -2168,7 +2357,9 @@ def _list_subs(params, context):
             if _season_mismatch(sub_by_id.get(sid) or {}, info['season']):
                 continue
             key = _have_key(sid, target, info['season'])
-            have[key] = max(have.get(key, 0), info['end'])
+            if info['is_complete']:
+                _mark_complete(complete, key, _known_end(info))
+            have[key] = max(have.get(key, 0), _known_end(info))
         elif c.get('status') == 'skipped':
             pending[sid] = pending.get(sid, 0) + 1
     # 栖影账本已转集数并入已有（不回传分享链接/提取码）
@@ -2183,8 +2374,12 @@ def _list_subs(params, context):
             if isinstance(ent, dict) and ent.get('transferred'):
                 key = _have_key(ent.get('subscription_id'),
                                 ent.get('target'), ent.get('season'))
-                have[key] = max(have.get(key, 0),
-                                _ep_int(ent.get('episode')) or 0)
+                _lep = _ep_int(ent.get('episode')) or 0
+                if _lep == COMPLETE_UNKNOWN_EP or ent.get(
+                        'complete_unknown'):
+                    _mark_complete(complete, key, None)
+                else:
+                    have[key] = max(have.get(key, 0), _lep)
     cache_path = data_dir / 'poster_cache.json'
     try:
         poster_cache = json.loads(cache_path.read_text(encoding='utf-8'))
@@ -2215,6 +2410,7 @@ def _list_subs(params, context):
             if mp is None:
                 mp = _pref_dict(s).get('max_points')
             seasons = _have_map(have, s['id'], t)
+            cmap = _complete_map(complete, s['id'], t)
             want = _season_key((s.get('metadata') or {}).get('season'))
             if want:
                 have_season, have_ep = want, seasons.get(want, 0)
@@ -2224,12 +2420,20 @@ def _list_subs(params, context):
                     seasons, key=lambda x: (-1 if x is None else x,
                                             seasons[x]))
                 have_ep = seasons[have_season]
+            elif cmap:
+                have_season = max(
+                    cmap, key=lambda x: -1 if x is None else x)
+                have_ep = 0
             else:
                 have_season, have_ep = None, 0
+            comp_ep = cmap.get(have_season, False)
             targets.append({'provider': t, 'have_ep': have_ep,
                             'have_season': have_season,
                             'have_seasons': {str(k): v for k, v
                                              in seasons.items()},
+                            'have_complete': comp_ep is not False,
+                            'have_complete_ep': comp_ep or None,
+                            'have_complete_unknown': comp_ep is None,
                             'max_points': mp})
         poster = posters.get(s['id'], '')
         out.append({
@@ -2285,7 +2489,14 @@ def _history(params, context):
                 ledger_rows.append({
                     'at': ent.get('at'), 'target': ent.get('target'),
                     'season': _season_key(ent.get('season')),
-                    'episode': ent.get('episode'),
+                    'episode': (None if _ep_int(ent.get('episode'))
+                                == COMPLETE_UNKNOWN_EP or ent.get(
+                                    'complete_unknown')
+                                else ent.get('episode')),
+                    'complete_unknown': bool(
+                        _ep_int(ent.get('episode'))
+                        == COMPLETE_UNKNOWN_EP
+                        or ent.get('complete_unknown')),
                     'points': ent.get('points'),
                     'transferred': bool(ent.get('transferred')),
                     'subscription_id': ent.get('subscription_id')})
@@ -2347,7 +2558,7 @@ def _cand_detail(c):
         if info['is_complete']:
             ep += '整包'
     elif info['is_complete']:
-        ep = ('S%02d' % season if season else '') + '整包'
+        ep = _ep_text(season, end, True)
     elif season:
         ep = 'S%02d集数未知' % season
     else:
