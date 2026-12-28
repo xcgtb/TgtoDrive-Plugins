@@ -272,49 +272,223 @@ def _size_bytes(obj):
     return 0
 
 
-def _quality_of(obj):
-    """候选画质（洗版判断）：只读结构化字段+备注/标题里的画质词，
-    集数仍只认本体结构化字段。返回 {res,tag,size,label}，
-    res/tag 0=识别不出。"""
+# 本体 115 整理画质洗版策略（用户当前设置，2026-12-28 实读
+# /api/env ENV_115_ORGANIZE_WASH_STRATEGY_JSON）：mode=overwrite，
+# order=release_group(off)→source_type(off)→resolution→
+# dynamic_range→frame_rate→bit_depth→audio→release_version→
+# video_codec→file_size；resolution 4320p>2160p>1440p>1080p>
+# >720p>sd，dynamic dovi_p7>p5>p8>dovi>hdr10_plus>hdr_vivid
+# >hdr10>hdr>sdr。追更每轮经 OpenAPI /api/env 读实际设置复用
+# （按网盘取各自策略），读不到用下面照抄的 115 设置兜底。
+_WASH_FALLBACK = {
+    'order': ['resolution', 'dynamic_range', 'frame_rate',
+              'bit_depth', 'audio', 'video_codec', 'file_size'],
+    'rules': {
+        'resolution': {'enabled': True, 'priorities': [
+            '4320p', '2160p', '1440p', '1080p', '720p', 'sd',
+            'other']},
+        'dynamic_range': {'enabled': True, 'priorities': [
+            'dovi_p7', 'dovi_p5', 'dovi_p8', 'dovi', 'hdr10_plus',
+            'hdr_vivid', 'hdr10', 'hdr', 'sdr', 'other']},
+        'frame_rate': {'enabled': True, 'priorities': [
+            '240', '165', '144', '120', '100', '90', '72', '60',
+            '50', '48', '30', '25', '24', 'other']},
+        'bit_depth': {'enabled': True, 'priorities': [
+            '12bit', '10bit', '8bit', 'other']},
+        'audio': {'enabled': True, 'priorities': [
+            'lossless_immersive', 'lossless_hd', 'lossless_pcm',
+            'audio_vivid', 'ddp_atmos', 'ddp', 'dts', 'ac3', 'aac',
+            'other']},
+        'video_codec': {'enabled': True, 'priorities': [
+            'av1', 'h265', 'h264', 'other']},
+        'file_size': {'enabled': True,
+                      'priorities': ['larger', 'smaller']},
+    }}
+
+
+def _wash_strategy(params, target):
+    """当前网盘洗版策略：params 里本轮 /api/env 读到的实际设置，
+    没有就用照抄的 115 设置兜底。"""
+    doc = (params or {}).get('_wash_strategies') or {}
+    strat = doc.get(target) or doc.get('115')
+    return strat if isinstance(strat, dict) and strat.get('rules') \
+        else _WASH_FALLBACK
+
+
+def _fetch_wash_strategies(req):
+    """经本体 OpenAPI 读整理洗版策略（/api/env），按网盘返回
+    {115/guangya/123: strategy}；读不到返回 {} 走兜底阶梯。"""
+    import json as _json
+    try:
+        data = req('/api/env')
+    except Exception:
+        return {}
+    items = {}
+
+    def walk(o):
+        if isinstance(o, dict):
+            if 'key' in o and 'value' in o:
+                items[o['key']] = o['value']
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+    walk(data.get('data', data) if isinstance(data, dict) else data)
+    out = {}
+    for target, key in (
+            ('115', 'ENV_115_ORGANIZE_WASH_STRATEGY_JSON'),
+            ('guangya', 'ENV_GUANGYA_ORGANIZE_WASH_STRATEGY_JSON'),
+            ('123', 'ENV_123_ORGANIZE_WASH_STRATEGY_JSON')):
+        raw = items.get(key)
+        try:
+            strat = _json.loads(raw) if isinstance(raw, str) else raw
+        except Exception:
+            strat = None
+        if isinstance(strat, dict) and strat.get('rules'):
+            out[target] = strat
+    return out
+
+
+def _quality_attrs(obj):
+    """候选画质属性（照本体洗版维度识别）：分辨率/动态范围/
+    帧率/色深/音频/编码/资源类型/发布组。"""
     obj = obj if isinstance(obj, dict) else {}
     parts = []
     for k in ('resolution', 'resolutions', 'source_tags', 'tags',
-              'quality', 'title', 'remark'):
+              'quality', 'title', 'remark', 'release_group'):
         v = obj.get(k)
         if isinstance(v, list):
             parts += [str(x) for x in v]
         elif v:
             parts.append(str(v))
+    if obj.get('dolby_vision'):
+        parts.append('dolby vision')
     text = ' '.join(parts).lower()
-    res = 0
-    for rank, words in ((4, ('2160', '4k', 'uhd')),
-                        (3, ('1080',)), (2, ('720',)),
-                        (1, ('480', '576'))):
+    resolution = 'other'
+    for name, words in (('4320p', ('4320', '8k')),
+                        ('2160p', ('2160', '4k', 'uhd')),
+                        ('1440p', ('1440', '2k')),
+                        ('1080p', ('1080',)), ('720p', ('720',)),
+                        ('sd', ('480', '576', '540'))):
         if any(w in text for w in words):
-            res = rank
+            resolution = name
             break
-    tag = 0
-    for rank, words in ((5, ('remux', '原盘')),
-                        (4, ('dolby vision', '杜比视界', ' dv', 'dv ')),
-                        (3, ('hdr10', 'hdr')),
-                        (2, ('hq', '高码', 'high bitrate')),
-                        (1, ('web-dl', 'webdl'))):
+    dynamic = 'other'
+    for name, pat in (
+            ('dovi_p7', r'dovi\s*p7|dolby\s*vision[^a-z0-9]*p7|profile\s*7'),
+            ('dovi_p5', r'dovi\s*p5|dolby\s*vision[^a-z0-9]*p5|profile\s*5'),
+            ('dovi_p8', r'dovi\s*p8|dolby\s*vision[^a-z0-9]*p8|profile\s*8'),
+            ('dovi', r'dolby\s*vision|dovi|杜比视界'),
+            ('hdr10_plus', r'hdr10\s*\+|hdr10plus|hdr10\s*plus'),
+            ('hdr_vivid', r'hdr\s*vivid|菁彩'),
+            ('hdr10', r'hdr10'),
+            ('hdr', r'hdr|高动态'),
+            ('sdr', r'sdr')):
+        if re.search(pat, text):
+            dynamic = name
+            break
+    m = re.search(r'(\d{2,3})\s*fps', text)
+    frame_rate = m.group(1) if m else 'other'
+    bit_depth = 'other'
+    for name in ('12bit', '10bit', '8bit'):
+        if name in text.replace('-', '').replace(' ', ''):
+            bit_depth = name
+            break
+    audio = 'other'
+    for name, words in (
+            ('lossless_immersive', ('truehd atmos', 'dts:x', 'dtsx')),
+            ('lossless_hd', ('truehd', 'dts-hd', 'dtshd')),
+            ('lossless_pcm', ('pcm', 'flac', 'lpcm')),
+            ('audio_vivid', ('audio vivid', '菁彩声')),
+            ('ddp_atmos', ('ddp atmos', 'dd+ atmos', 'atmos')),
+            ('ddp', ('ddp', 'dd+', 'eac3', 'e-ac-3')),
+            ('dts', ('dts',)), ('ac3', ('ac3', 'ac-3', 'dd5', 'dd 5')),
+            ('aac', ('aac',))):
         if any(w in text for w in words):
-            tag = rank
+            audio = name
             break
-    label = {4: '2160p', 3: '1080p', 2: '720p', 1: '480p'}.get(res, '')
-    return {'res': res, 'tag': tag, 'size': _size_bytes(obj),
-            'label': label}
+    codec = 'other'
+    for name, words in (('av1', ('av1',)),
+                        ('h265', ('h.265', 'h265', 'hevc', 'x265')),
+                        ('h264', ('h.264', 'h264', 'avc', 'x264'))):
+        if any(w in text for w in words):
+            codec = name
+            break
+    source_type = 'other'
+    for name, words in (
+            ('uhd_remux', ('uhd remux', '2160p remux', '4k remux')),
+            ('remux', ('remux', '原盘')),
+            ('uhd_bluray', ('uhd bluray', 'uhd blu-ray', 'bdmv')),
+            ('bluray', ('bluray', 'blu-ray')),
+            ('web_dl', ('web-dl', 'webdl')),
+            ('web_rip', ('webrip', 'web-rip')),
+            ('hdtv', ('hdtv',)), ('dvd', ('dvd',))):
+        if any(w in text for w in words):
+            source_type = name
+            break
+    return {'resolution': resolution, 'dynamic_range': dynamic,
+            'frame_rate': frame_rate, 'bit_depth': bit_depth,
+            'audio': audio, 'video_codec': codec,
+            'source_type': source_type,
+            'release_group': str(obj.get('release_group') or ''),
+            'file_size': _size_bytes(obj)}
+
+
+def _quality_rank(attrs, strategy):
+    """按洗版策略 order+enabled+priorities 算画质排序元组
+    （越大越好）；file_size larger 时体积越大越好。"""
+    strat = strategy if isinstance(strategy, dict) \
+        and strategy.get('rules') else _WASH_FALLBACK
+    rank = []
+    for rule_key in strat.get('order') or []:
+        rule = (strat.get('rules') or {}).get(rule_key) or {}
+        if not rule.get('enabled'):
+            continue
+        if rule_key == 'file_size':
+            rank.append(attrs.get('file_size') or 0)
+            continue
+        priorities = rule.get('priorities') or []
+        value = attrs.get(rule_key) or 'other'
+        rank.append(len(priorities) - priorities.index(value)
+                    if value in priorities else 0)
+    return tuple(rank)
+
+
+def _quality_of(obj, strategy=None):
+    """候选画质：res/tag 兼容旧账本，rank 照本体 115 整理
+    洗版策略（实际设置优先、兜底照抄）算排序元组。"""
+    obj = obj if isinstance(obj, dict) else {}
+    attrs = _quality_attrs(obj)
+    res = {'4320p': 5, '2160p': 4, '1440p': 4, '1080p': 3,
+           '720p': 2, 'sd': 1}.get(attrs['resolution'], 0)
+    tag = {'dovi_p7': 5, 'dovi_p5': 5, 'dovi_p8': 5, 'dovi': 5,
+           'hdr10_plus': 4, 'hdr_vivid': 4, 'hdr10': 3,
+           'hdr': 3}.get(attrs['dynamic_range'], 0)
+    if attrs['source_type'] in ('uhd_remux', 'remux'):
+        tag = max(tag, 5)
+    label = attrs['resolution'] if attrs['resolution'] != 'other' \
+        else ''
+    return {'res': res, 'tag': tag, 'size': attrs['file_size'],
+            'label': label, 'attrs': attrs,
+            'rank': _quality_rank(attrs, strategy)}
 
 
 def _quality_better(new, old):
-    """洗版判断：能识别出更好才 True。旧版画质没记录/识别不出
-    不洗（不乱转）；分辨率更低不洗；同分辨率画质标签更高、
-    或同画质体积明显更大（≥1.5 倍）才洗。"""
+    """洗版判断：能识别出更好才 True。两边都有洗版 rank 时按
+    本体阶梯比（同阶梯体积明显更大才洗，防同规格反复洗）；
+    旧账本无 rank 退回 res/tag 口径。旧版没记录不洗。"""
     if not isinstance(new, dict) or not isinstance(old, dict):
         return False
-    if not old.get('res') and not old.get('tag') and not old.get('size'):
+    if not old.get('res') and not old.get('tag') and not old.get('size') \
+            and not old.get('rank'):
         return False
+    if new.get('rank') and old.get('rank'):
+        nr, orr = tuple(new['rank']), tuple(old['rank'])
+        # 末位可能是体积：规格部分先比，规格同再看体积倍数
+        if nr[:-1] != orr[:-1]:
+            return nr[:-1] > orr[:-1]
+        return bool(orr[-1] and nr[-1] >= orr[-1] * 1.5)
     if new.get('res', 0) < old.get('res', 0):
         return False
     if old.get('res') and new.get('res', 0) > old['res']:
@@ -374,6 +548,8 @@ def _record_quality(context, quality, key, ep, qual, source,
     quality[key] = {'episode': ep or 0, 'res': qual.get('res', 0),
                     'tag': qual.get('tag', 0),
                     'size': qual.get('size', 0), 'source': source,
+                    'rank': list(qual.get('rank') or []),
+                    'attrs': qual.get('attrs') or {},
                     'complete_unknown': bool(complete_unknown)}
     try:
         _save_quality(context, quality)
@@ -382,15 +558,17 @@ def _record_quality(context, quality, key, ep, qual, source,
 
 
 def _pool_key(season, info, pts, qual, pref_rank=0, gap=False):
-    """三路统一排序：补缺口优先于追新；同集数画质高优先
-    （分辨率>杜比/HDR/高码标签），再比积分零分优先、画质偏好；
-    来源先后不作为排序依据。不为追新选低画质包。"""
+    """三路统一排序：补缺口优先于追新、集数优先于画质（高画质
+    落后集数不选）；同集数按本体洗版画质阶梯（分辨率→动态
+    范围杜比/HDR→帧率→色深→音频→编码→体积），再比积分。"""
     s = _season_key(season)
+    rank = (qual or {}).get('rank') or (
+        (qual or {}).get('res', 0), (qual or {}).get('tag', 0))
     return (0 if gap else 1,
             -(-1 if s is None else s),
             1 if _is_complete_unknown(info) else 0,
             -_known_end(info),
-            -(qual or {}).get('res', 0), -(qual or {}).get('tag', 0),
+            tuple(-x for x in rank),
             pts if pts is not None else 10 ** 9,
             pref_rank)
 
@@ -2005,6 +2183,8 @@ def chase_fix(params, context=None):
     complete = _load_complete(context)
     quality = _load_quality(context)
     episodes = _load_episodes(context)
+    # 复用本体整理画质洗版设置（按网盘），读不到照抄115阶梯兜底
+    params['_wash_strategies'] = _fetch_wash_strategies(req)
     progress_dirty = False
     complete_dirty = False
     for c in cands:
@@ -2033,7 +2213,8 @@ def chase_fix(params, context=None):
                 progress_dirty = True
             # 已转候选画质入账作洗版基准（只记不低于已有集的）
             if _known_end(info) >= have.get(key, 0):
-                _q = _quality_of(c.get('candidate') or {})
+                _q = _quality_of(c.get('candidate') or {},
+                                 _wash_strategy(params, key[1]))
                 if _q['res'] or _q['tag'] or _q['size']:
                     _record_quality(
                         context, quality, key, _known_end(info), _q,
@@ -2180,7 +2361,7 @@ def chase_fix(params, context=None):
                 continue
             cap = _cap_for(subs[sid], rule)
             st['cap'] = cap
-            _qual = _quality_of(cand)
+            _qual = _quality_of(cand, _wash_strategy(params, target))
             _kind, _cand_eps, _gaps = _classify_episode(
                 info, _candidate_text(cand), episodes, sid, target,
                 _effective_have(have, sid, target, info['season']),
@@ -2297,7 +2478,7 @@ def chase_fix(params, context=None):
                     if not e:
                         _reason(st, '集数未知')
                         continue
-                    _qual = _quality_of(row)
+                    _qual = _quality_of(row, _wash_strategy(params, target))
                     _kind, _cand_eps, _gaps = _classify_episode(
                         info, _candidate_text(row), episodes, sid,
                         target,
@@ -2353,7 +2534,7 @@ def chase_fix(params, context=None):
                 if auto_stop and _season_stopped(
                         stopped, sid, info['season']):
                     continue
-                _qual = _quality_of(row)
+                _qual = _quality_of(row, _wash_strategy(params, target))
                 _kind, _cand_eps, _gaps = _classify_episode(
                     info, _candidate_text(row), episodes, sid, target,
                     _effective_have(have, sid, target,
@@ -3238,11 +3419,11 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 return _classify_episode(
                     c[5], _candidate_text(c[4]), episodes, sid, target,
                     _effective_have(have, sid, target, c[0]),
-                    _quality_of(c[4]),
+                    _quality_of(c[4], _wash_strategy(params, target)),
                     _effective_quality(quality, sid, target, c[0]),
                     _has_complete(complete, sid, target, c[0]))[0]
             cands.sort(key=lambda x: _pool_key(
-                x[0], x[5], x[8], _quality_of(x[4]), x[2],
+                x[0], x[5], x[8], _quality_of(x[4], _wash_strategy(params, target)), x[2],
                 gap=_kind_of(x) == 'gap'))
             def _is_new(c):
                 return _kind_of(c) != 'skip'
@@ -3367,7 +3548,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                     url += ('&' if '?' in url else '?') + 'password=' + code
                 do_transfer(desc, sid, target, e, slug, url, code, True,
                             season=season, ledger_key=ent_key,
-                            qual=_quality_of(row), info=info,
+                            qual=_quality_of(row, _wash_strategy(params, target)), info=info,
                             text=_candidate_text(row), sub=sub)
                 continue
             # 发请求前预留本轮名额与子预算，并落账解锁尝试：
@@ -3473,7 +3654,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             save_state()
             do_transfer(desc, sid, target, e, slug, url, code, False,
                         season=season, ledger_key=ledger_key,
-                        qual=_quality_of(row), info=info,
+                        qual=_quality_of(row, _wash_strategy(params, target)), info=info,
                         text=_candidate_text(row), sub=sub)
     save_state()
     used = state.get('quota_used', 0)

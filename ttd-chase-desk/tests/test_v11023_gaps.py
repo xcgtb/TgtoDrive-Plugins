@@ -200,3 +200,51 @@ class QualityLadder(unittest.TestCase):
     def test_gap_beats_new(self):
         self.assertLess(self.key(15, 3, 0, gap=True),
                         self.key(29, 4, 4))
+
+
+class WashStrategyReuse(unittest.TestCase):
+    """复用本体115整理洗版设置：实际设置经 /api/env 读取，
+    兜底照抄用户当前115设置阶梯。"""
+
+    def rank(self, remark, strategy=None):
+        return plugin._quality_of(
+            {'remark': remark, 'resolution': '2160p'},
+            strategy)['rank']
+
+    def test_dynamic_ladder_115(self):
+        # 用户115设置：dovi_p7>p5>p8>dovi>hdr10_plus>hdr_vivid
+        # >hdr10>hdr>sdr
+        order = ['2160p DoVi P7', '2160p DoVi P5', '2160p DoVi P8',
+                 '2160p Dolby Vision', '2160p HDR10+',
+                 '2160p HDR Vivid', '2160p HDR10', '2160p HDR',
+                 '2160p SDR']
+        ranks = [self.rank(x) for x in order]
+        self.assertEqual(sorted(ranks, reverse=True), ranks)
+
+    def test_resolution_before_dynamic(self):
+        # 本体 order 分辨率在动态范围前：4K SDR > 1080p DoVi
+        self.assertGreater(self.rank('2160p SDR'),
+                           plugin._quality_of(
+                               {'remark': '1080p Dolby Vision',
+                                'resolution': '1080p'})['rank'])
+
+    def test_fetch_and_per_provider(self):
+        strat115 = {'order': ['dynamic_range'], 'rules': {
+            'dynamic_range': {'enabled': True, 'priorities': [
+                'dovi', 'sdr', 'other']}}}
+        strat_gy = {'order': ['dynamic_range'], 'rules': {
+            'dynamic_range': {'enabled': True, 'priorities': [
+                'sdr', 'dovi', 'other']}}}
+        env = {'data': {'sections': [{'items': [
+            {'key': 'ENV_115_ORGANIZE_WASH_STRATEGY_JSON',
+             'value': json.dumps(strat115)},
+            {'key': 'ENV_GUANGYA_ORGANIZE_WASH_STRATEGY_JSON',
+             'value': json.dumps(strat_gy)}]}]}}
+        got = plugin._fetch_wash_strategies(lambda path: env)
+        self.assertEqual(strat115, got['115'])
+        # 光鸭实际设置动态范围反序，照用户设置复用不自创
+        self.assertGreater(
+            self.rank('2160p SDR', got['guangya']),
+            self.rank('2160p Dolby Vision', got['guangya']))
+        self.assertEqual({}, plugin._fetch_wash_strategies(
+            lambda path: (_ for _ in ()).throw(RuntimeError('x'))))
