@@ -142,8 +142,9 @@ class OauthErrorCode(unittest.TestCase):
                     plugin, "_exchange_code",
                     side_effect=plugin.HavenError("INVALID_GRANT", "bad")):
                 out = plugin.handle_oauth_callback("code1", "s", ctx)
-            self.assertEqual(out, {"authorized": False,
-                                   "error_code": "invalid_grant"})
+            self.assertEqual(out["authorized"], False)
+            self.assertEqual(out["error_code"], "invalid_grant")
+            self.assertIn("bad", out["message"])  # 站点原始 error 带出排查
 
 
 class HeartbeatRun(unittest.TestCase):

@@ -71,3 +71,79 @@ class TestSidebarNoDuplicateSettings(unittest.TestCase):
                          ["auto_checkin", "checkin_mode", "checkin_time"])
         self.assertIn("sp-open-settings", html)
         self.assertIn("openSettings", page)
+
+
+class OAuthPendingPerStateTest(unittest.TestCase):
+    def test_second_click_does_not_overwrite_first(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = {"data_dir": d}
+            plugin.build_oauth_url({**base, "state": "s1",
+                "redirect_uri": "http://192.168.1.2:8892/cb"})
+            plugin.build_oauth_url({**base, "state": "s2",
+                "redirect_uri": "https://example.org/cb"})
+            a1 = plugin._pending_attempt(base, "s1")
+            a2 = plugin._pending_attempt(base, "s2")
+            self.assertEqual(a1["redirect_uri"], "http://192.168.1.2:8892/cb")
+            self.assertEqual(a2["redirect_uri"], "https://example.org/cb")
+            self.assertNotEqual(a1["code_verifier"], a2["code_verifier"])
+
+    def test_exchange_reuses_initiate_redirect_and_verifier(self):
+        with tempfile.TemporaryDirectory() as d:
+            ctx = {"data_dir": d, "state": "s1",
+                   "redirect_uri": "http://192.168.1.2:8892/cb"}
+            plugin.build_oauth_url(ctx)
+            plugin.build_oauth_url({"data_dir": d, "state": "s2",
+                                    "redirect_uri": "https://example.org/cb"})
+            seen = {}
+            orig = plugin._request
+            plugin._request = lambda m, u, body=None, timeout=10, **k: (
+                seen.update(body) or {"access_token": "t"})
+            try:
+                plugin._exchange_code("code1", {"data_dir": d},
+                    redirect_uri="https://other.host/cb", state="s1")
+            finally:
+                plugin._request = orig
+            self.assertEqual(seen["redirect_uri"], "http://192.168.1.2:8892/cb")
+            self.assertTrue(seen["code_verifier"])
+
+    def test_missing_pending_fails_clear_without_burning_code(self):
+        with tempfile.TemporaryDirectory() as d:
+            called = []
+            orig = plugin._request
+            plugin._request = lambda *a, **k: called.append(1)
+            try:
+                r = plugin.handle_oauth_callback(
+                    "code1", "nope", {"data_dir": d,
+                                      "redirect_uri": "https://x/cb"})
+            finally:
+                plugin._request = orig
+            self.assertFalse(r["authorized"])
+            self.assertEqual(called, [])
+            self.assertIn("重新登录", r["message"])
+
+    def test_oauth_error_fields_surface(self):
+        e = plugin.HavenError("invalid_grant",
+                              "栖影接口错误 invalid_grant：redirect_uri mismatch")
+        self.assertEqual(plugin._oauth_error_code(e), "redirect_uri_mismatch")
+
+
+class OAuthRetryCallbackUriTest(unittest.TestCase):
+    def test_retry_with_callback_uri_on_invalid_grant(self):
+        with tempfile.TemporaryDirectory() as d:
+            plugin.build_oauth_url({"data_dir": d, "state": "s1",
+                "redirect_uri": "http://127.0.0.1:8892/cb"})
+            calls = []
+            orig = plugin._request
+            def fake(m, u, body=None, timeout=10, **k):
+                calls.append(body["redirect_uri"])
+                if len(calls) == 1:
+                    raise plugin.HavenError("invalid_grant", "redirect mismatch")
+                return {"access_token": "t"}
+            plugin._request = fake
+            try:
+                plugin._exchange_code("c", {"data_dir": d},
+                    redirect_uri="https://nas.example.org/cb", state="s1")
+            finally:
+                plugin._request = orig
+            self.assertEqual(calls, ["http://127.0.0.1:8892/cb",
+                                     "https://nas.example.org/cb"])
