@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.24"
+__version__ = "1.10.25"
 import contextlib
 import fcntl
 import hashlib
@@ -1055,6 +1055,20 @@ def _stop_whole(sub, stopped):
 
 def _season_stopped(stopped, sid, season):
     return _season_key(season) in _stopped_seasons(stopped, sid)
+
+
+def _card_complete(comp_ep, sub, stopped, have_season, auto_stop=True):
+    """卡片全集字样自动识别：包带完结标记，或已完结停止
+    （含 TMDB 交叉验证停的，如九门包没标记）都显示全集，
+    不靠包标记；完结自动停止关时只认包标记。"""
+    if comp_ep is not False:
+        return True
+    if not auto_stop:
+        return False
+    if _stop_whole(sub, stopped):
+        return True
+    return have_season is not None and _season_stopped(
+        stopped, (sub or {}).get('id'), have_season)
 
 
 def _derive_stopped(context, subs_by_id, cands, stopped,
@@ -4114,7 +4128,9 @@ def _list_subs(params, context):
                             'have_season': have_season,
                             'have_seasons': {str(k): v for k, v
                                              in seasons.items()},
-                            'have_complete': comp_ep is not False,
+                            'have_complete': _card_complete(
+                                comp_ep, s, stopped, have_season,
+                                _complete_auto_stop(params)),
                             'have_complete_ep': comp_ep or None,
                             'have_complete_unknown': comp_ep is None,
                             'max_points': mp})
