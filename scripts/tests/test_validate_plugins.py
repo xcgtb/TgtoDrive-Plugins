@@ -8,7 +8,7 @@ import unittest
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-AUTO = ["ttd-juying", "ttd-wheel", "ttd-share-gate", "strm-incremental-sync"]
+AUTO = ["ttd-juying", "ttd-wheel", "ttd-share-gate", "strm-incremental-sync","ttd-drink-game"]
 
 
 def make_root(td):
