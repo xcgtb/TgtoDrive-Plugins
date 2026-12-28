@@ -1,7 +1,7 @@
 import json, os, re, urllib.request
 from datetime import datetime
 
-VERSION = "0.2.1"
+VERSION = "0.2.3"
 DEFAULT_BASE = "https://pansou.259952.xyz"
 TYPE_LABEL = {"115": "115", "123": "123", "magnet": "磁力", "ed2k": "ED2K"}
 
@@ -173,7 +173,7 @@ def _fetch(params, kw, wanted=None, context=None):
     return items[:60]
 
 def run(params, context):
-    return "打开侧边栏「盘搜」搜索，或在影视探索作品详情里看盘搜资源。"
+    return "打开侧边栏「盘搜资源」搜索，或在影视探索作品详情里看盘搜资源。"
 
 def search_resources(query, params, context):
     items = _fetch(params, query.get("title") or "", context=context)
@@ -208,7 +208,7 @@ def handle_page_action(action, payload, context):
                 "source": "plugin:ttd-pansou:pansou", "provider": provider, "share_url": url}
             if payload.get("password"):
                 body["password"] = payload["password"]
-        base = (params.get("base") or "http://127.0.0.1:12366").rstrip("/")
+        base = "http://127.0.0.1:12366"  # 插件在本体里跑，写死本地
         req = urllib.request.Request(base + path, method="POST",
             data=json.dumps(body).encode(),
             headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})

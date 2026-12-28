@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "ttd-pansou",
   "name": "盘搜 PanSou",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "author": "β",
   "entry": "plugin.py",
   "timeout": 30,
@@ -45,13 +45,6 @@
       "label": "OpenAPI 令牌（侧边栏转存用）",
       "required": false,
       "default": ""
-    },
-    {
-      "name": "base",
-      "type": "text",
-      "label": "本体地址",
-      "required": false,
-      "default": "http://127.0.0.1:12366"
     }
   ],
   "media_sources": [
@@ -70,8 +63,7 @@
       "enable_123",
       "enable_magnet",
       "enable_ed2k",
-      "token",
-      "base"
+      "token"
     ]
   },
   "sidebar": {
