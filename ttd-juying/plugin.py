@@ -994,9 +994,39 @@ def handle_command(command, args, context):
     items = []
     for it in ((result or {}).get("items") or [])[:100]:
         if isinstance(it, dict):
-            # 复制条目再标价，缓存里的原条目不污染
-            items.append({**it, "unlock_points": 0, "points_known": True})
+            # 复制条目再标价，缓存里的原条目不污染；link_type=resolve
+            # 让本体点选时回调 resolve_resource 统一转存/回执
+            pan = _pan_of(it)
+            provider = (pan[1] if pan else "") or (
+                "115" if params.get("enable_115", True) else "guangya")
+            items.append({**it, "link_type": "resolve",
+                          "provider": provider,
+                          "unlock_points": 0, "points_known": True})
     return {"items": items}
+
+
+def resolve_resource(item, action, context):
+    """点选确认后回公开链接：聚影无积分解锁，检索已拿到链接，
+    不再打接口（不吃额度、不触发限流），points_spent 恒 0。
+    磁力/电驴按离线协议交本体提交，复制只回链接。"""
+    item = item or {}
+    url = str(item.get("url") or item.get("share_url")
+              or item.get("link") or "").strip()
+    if not url:
+        raise RuntimeError("资源链接缺失，重新检索再转存。")
+    if MAGNET_RE.match(url) or ED2K_RE.match(url):
+        provider = _canonical_provider(item.get("provider"))
+        if provider not in ("115", "guangya"):
+            provider = "115"
+        if action == "copy_link":
+            return {"share_url": url, "link_type": "offline",
+                    "points_spent": 0}
+        return {"link_type": "offline", "provider": provider,
+                "link": url, "points_spent": 0}
+    out = {"share_url": url, "points_spent": 0}
+    if item.get("password"):
+        out["password"] = item["password"]
+    return out
 
 
 def handle_message(message, context):

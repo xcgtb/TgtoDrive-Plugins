@@ -55,6 +55,8 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(item["url"], "https://115.com/s/abc")
         self.assertEqual(item["unlock_points"], 0)
         self.assertTrue(item["points_known"])
+        self.assertEqual(item["link_type"], "resolve")
+        self.assertEqual(item["provider"], "115")
         # 只读检索：只有影片/资源 GET，无签到调用
         self.assertTrue(all(m == "GET" for m, _ in self.calls))
         self.assertFalse(any("checkin" in p for _, p in self.calls))
@@ -95,6 +97,27 @@ class CommandTest(unittest.TestCase):
         out = plugin.handle_command("juying", "测试片", self.ctx())
         self.assertEqual(out["error_code"], "unauthorized")
         self.assertIn("更新 Key", out["summary"])
+
+
+    def test_resolve_share_and_offline_no_api(self):
+        out = plugin.resolve_resource(
+            {"url": "https://115.com/s/abc", "password": "1234"},
+            "transfer", self.ctx())
+        self.assertEqual(out, {"share_url": "https://115.com/s/abc",
+                               "points_spent": 0, "password": "1234"})
+        magnet = "magnet:?xt=urn:btih:0123456789abcdef"
+        out = plugin.resolve_resource(
+            {"url": magnet, "provider": "guangya"}, "transfer",
+            self.ctx())
+        self.assertEqual(out["link_type"], "offline")
+        self.assertEqual(out["provider"], "guangya")
+        self.assertEqual(out["link"], magnet)
+        out = plugin.resolve_resource({"url": magnet}, "copy_link",
+                                      self.ctx())
+        self.assertEqual(out["share_url"], magnet)
+        with self.assertRaises(RuntimeError):
+            plugin.resolve_resource({}, "transfer", self.ctx())
+        self.assertEqual(self.calls, [])
 
 
 if __name__ == "__main__":
