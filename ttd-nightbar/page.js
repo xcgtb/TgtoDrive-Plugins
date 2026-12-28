@@ -6,10 +6,10 @@ const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'
 const range=n=>Array.from({length:n},(_,i)=>i), rand=n=>Math.floor(Math.random()*n);
 function shuffle(a){a=a.slice();for(let i=a.length-1;i>0;i--){let j=rand(i+1);[a[i],a[j]]=[a[j],a[i]]}return a}
 const btn=(act,label,cls='',disabled=false)=>`<button type="button" class="${cls}" data-act="${act}" ${disabled?'disabled':''}>${label}</button>`;
-const titles=['幸运转盘','国王牌','真心话大冒险','成人飞行棋'];
-const subtitle=['转一下，看看今晚谁先举杯','暗抽身份，由国王发号施令','说个秘密，还是来点挑战？','2–8 人轮流掷骰，飞过 36 格'];
-const english=['LUCKY SPIN','THE KING','TRUTH OR DARE','NIGHT FLIGHT'];
-const colors=['#f5b34c','#ea7963','#80c6b3','#b7a4e4'];
+const titles=['幸运转盘','真心话大冒险','成人飞行棋'];
+const subtitle=['转一下，看看今晚谁先举杯','说个秘密，还是来点挑战？','2–8 人轮流掷骰，飞过 36 格'];
+const english=['LUCKY SPIN','TRUTH OR DARE','NIGHT FLIGHT'];
+const colors=['#f5b34c','#80c6b3','#b7a4e4'];
 const ink='#201e20',paper='#fff0d1',red='#ef5c40',yellow='#ffbc44',mint='#83d3bc';
 const svg=(html,box='0 0 200 180')=>`<svg viewBox="${box}" fill="none" stroke="${ink}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${html}</svg>`;
 const star=(x,y,s=1)=>`<path transform="translate(${x} ${y}) scale(${s})" fill="${paper}" stroke-width="3" d="M0-16Q2-2 12 0Q2 2 0 16Q-2 2-12 0Q-2-2 0-16Z"/>`;
@@ -19,16 +19,12 @@ function art(i){
  <path d="M82 133L66 164H146L130 134" fill="${ink}"/><circle cx="107" cy="95" r="68" fill="${ink}"/><circle cx="103" cy="88" r="68" fill="${paper}"/>
  <circle cx="103" cy="88" r="57" fill="${mint}"/>${range(12).map(j=>`<g transform="rotate(${j*30} 103 88)"><path d="M103 88V31A57 57 0 0 1 131.5 38.64Z" fill="${[red,paper,ink,yellow][j%4]}" stroke-width="2"/><circle cx="103" cy="25.5" r="1.8" fill="${ink}" stroke="none"/></g>`).join('')}
  <circle cx="103" cy="88" r="19" fill="${yellow}"/><path d="M103 78L106 85L114 86L108 92L109 99L103 95L96 99L98 92L92 86L100 85Z" fill="${ink}" stroke="none"/><path d="M91 15H115L103 44Z" fill="${red}"/></g>`;
- const king=`<g transform="rotate(-13 92 90)"><rect x="37" y="34" width="93" height="128" rx="10" fill="${mint}"/><rect x="45" y="42" width="77" height="112" rx="6" stroke-width="2"/></g>
- <g transform="rotate(13 112 90)"><rect x="74" y="24" width="92" height="132" rx="10" fill="${ink}"/><rect x="68" y="18" width="92" height="132" rx="10" fill="${paper}"/>
- <path d="M80 30V45M90 30L80 38L90 45M148 138V123M138 138L148 130L138 123"/><path fill="${red}" stroke="none" d="M85 63Q70 49 85 52Q100 49 85 63ZM143 105Q128 119 143 116Q158 119 143 105Z"/>
- <path d="M84 69L100 79L114 57L128 79L144 69L135 100H93Z" fill="${yellow}"/><path d="M95 107H133"/><circle cx="114" cy="86" r="6" fill="${red}" stroke-width="2"/></g>`;
  const truth=`<g transform="rotate(-10 100 90)"><path d="M24 80Q23 21 95 22Q163 23 160 80Q157 128 83 130L44 149L49 119Q24 106 24 80Z" fill="${ink}" transform="translate(4 6)"/><path d="M24 80Q23 21 95 22Q163 23 160 80Q157 128 83 130L44 149L49 119Q24 106 24 80Z" fill="${paper}"/>
  <path fill="${red}" d="M91 108C79 96 44 74 63 57Q79 45 91 63C119 31 146 72 91 108Z"/></g>
  <path d="M131 66L163 81L138 106L167 112L106 164L124 124L98 120Z" fill="${yellow}"/>`;
  const plane=`<path stroke-dasharray="6 8" d="M3 155Q110 169 78 125C53 99 26 158 94 133Q117 124 117 98" stroke-width="3"/>
  <g transform="rotate(12 98 87)"><path fill="${ink}" d="M18 92L173 15L144 153L85 117L61 143L56 107Z" transform="translate(3 6)"/><path d="M18 92L173 15L144 153L85 117L61 143L56 107Z" fill="${paper}"/><path d="M56 107L173 15L85 117L61 143Z" fill="${red}"/><path d="M61 143L74 110L85 117Z" fill="${yellow}"/><path d="M74 110L173 15" stroke-width="2"/></g>`;
- return svg(star(24,38,.82)+star(178,126,.76)+star(166,38,.56)+[wheel,king,truth,plane][i]);
+ return svg(star(24,38,.82)+star(178,126,.76)+star(166,38,.56)+[wheel,truth,plane][i]);
 }
 const icons={
  sound:'<path d="M3 9h4l5-4v14l-5-4H3zM16 8q4 4 0 8M19 5q7 7 0 14"/>',
@@ -68,7 +64,7 @@ function home(){
 }
 function lobby(){
  return `<div class="nb-intro"><div><small>AFTER HOURS &nbsp; ✦ &nbsp; 18+</small><h1>今晚玩什么？</h1></div><span>同屏聚会 &nbsp; / &nbsp; 2–12 人</span></div>
- <div class="nb-grid">${titles.slice(0,4).map((t,i)=>btn('setup:'+i,`<div class="nb-copy"><small>0${i+1}　${english[i]}</small><h2>${t}</h2><p>${subtitle[i]}</p><b>${['2–12','3–12','2–12','2–8'][i]} 人 ${icon('next')}</b></div><div class="nb-art">${art(i)}</div>`,'poster p'+i)).join('')}</div>
+ <div class="nb-grid">${titles.map((t,i)=>btn('setup:'+i,`<div class="nb-copy"><small>0${i+1}　${english[i]}</small><h2>${t}</h2><p>${subtitle[i]}</p><b>${['2–12','2–12','2–8'][i]} 人 ${icon('next')}</b></div><div class="nb-art">${art(i)}</div>`,'poster p'+i)).join('')}</div>
  <footer>✦　饮品随意，清水也能碰杯。任何一轮都可以跳过。　✦</footer>`;
 }
 /* ===== 内部玩法 v2：清爽一屏版，封面主页未动 ===== */
@@ -81,17 +77,16 @@ function topbar(){
  <div class="nb-strip">${g.p.map((n,i)=>`<span class="${i===g.turn&&g.page==='play'?'on':''}">${esc(n)}${g.cups?` · ${g.cups[i]}杯`:''}</span>`).join('')}</div>`;
 }
 function setup(i){
- g={mode:i,edition:i===3?'adult':edition,page:'setup',p:players.slice(0,i===3?2:Math.min(4,players.length))};
- if(i===1&&g.p.length<3)g.p.push(names.find(n=>!g.p.includes(n)));
+ g={mode:i,edition:i===2?'adult':edition,page:'setup',p:players.slice(0,i===2?2:Math.min(4,players.length))};
  render();
 }
 function setupUI(){
- const i=g.mode,min=i===1?3:2,max=i===3?8:12;
+ const i=g.mode,min=2,max=i===2?8:12;
  return `<section class="nb-panel">${topbar()}
- ${i<3?`<div class="nb-seg">${btn('edition:regular','常规版',g.edition==='regular'?'on':'')}${btn('edition:adult','18+ 成人版',g.edition==='adult'?'on':'')}</div>`:'<p class="nb-hint">成人飞行棋只有 18+ 成人版，没有常规版。</p>'}
+ ${i<2?`<div class="nb-seg">${btn('edition:regular','常规版',g.edition==='regular'?'on':'')}${btn('edition:adult','18+ 成人版',g.edition==='adult'?'on':'')}</div>`:'<p class="nb-hint">成人飞行棋只有 18+ 成人版，没有常规版。</p>'}
  <div class="nb-row"><strong>玩家 ${g.p.length} 人</strong><span>${btn('minus','−','round',g.p.length<=min)} ${btn('plus','＋','round',g.p.length>=max)}</span></div>
  <div class="nb-names">${g.p.map((n,j)=>`<label>${j+1}<input data-name="${j}" maxlength="8" value="${esc(n)}"></label>`).join('')}</div>
- <p class="nb-hint">${['拖拽滑动或点中间转；可自定义选项，也可玩接龙炸弹。','轮流看暗牌，国王选两个号码下令，再揭晓是谁。','轮到谁谁选真心话或大冒险，可自加题目、抽搭档，不答喝两杯。','两人情侣最对味：任务只对对方做，越往后越刺激；也可加人轮流飞。落哪格做哪格，掷到6再飞一次，先到终点赢。'][i]}</p>
+ <p class="nb-hint">${['拖拽滑动或点中间转；可自定义选项，也可玩接龙炸弹。','轮到谁谁选真心话或大冒险，可自加题目、抽搭档，不答喝两杯。','两人情侣最对味：任务只对对方做，越往后越刺激；也可加人轮流飞。落哪格做哪格，掷到6再飞一次，先到终点赢。'][i]}</p>
  <p class="nb-error"></p>${primary('start','开始')}
  </section>`;
 }
@@ -101,12 +96,11 @@ function start(){
  g.p=p;players=p.slice();
  Object.assign(g,{page:'play',round:1,turn:rand(p.length),pile:{},cups:p.map(()=>0),busy:false,task:'',target:0});
  if(g.mode===0)Object.assign(g,{angle:0,winner:-1,wheelTab:'task',customItems:parseWheel(customWheelText),wheelDraft:customWheelText,bombStep:'ready',bombTheme:'',bombThemeDraft:'',bombHolder:g.turn,bombPasses:0,bombDeadline:0,bombRemain:0,bombPaused:false});
- if(g.mode===1)deal();
- if(g.mode===2)Object.assign(g,{kind:'',partner:-1,qMsg:'',stage:0,done:0,act:'?',part:'?',card:null,scene:null});
- if(g.mode===3)Object.assign(g,{pos:p.map(()=>0),step:'ready',dice:0,cell:-1,seconds:0,remaining:0});
+ if(g.mode===1)Object.assign(g,{kind:'',partner:-1,qMsg:'',stage:0,done:0,act:'?',part:'?',card:null,scene:null});
+ if(g.mode===2)Object.assign(g,{pos:p.map(()=>0),step:'ready',dice:0,cell:-1,seconds:0,remaining:0});
  render();
 }
-function nextTurn(){stopClock();clearInterval(bombTimer);bombTimer=undefined;g.turn=(g.turn+1)%g.p.length;g.round++;g.task='';g.partner=-1;if(g.mode===0){g.winner=-1;g.bombStep='ready';g.bombPasses=0;g.bombPaused=false}if(g.mode===2){g.kind='';g.act='?';g.part='?';g.card=null;g.scene=null}if(g.mode===1)deal();if(g.mode===3)g.step='ready'}
+function nextTurn(){stopClock();clearInterval(bombTimer);bombTimer=undefined;g.turn=(g.turn+1)%g.p.length;g.round++;g.task='';g.partner=-1;if(g.mode===0){g.winner=-1;g.bombStep='ready';g.bombPasses=0;g.bombPaused=false}if(g.mode===1){g.kind='';g.act='?';g.part='?';g.card=null;g.scene=null}if(g.mode===2)g.step='ready'}
 function refuse(n){g.cups[g.turn]+=n;nextTurn()}
 
 /* ---- 转盘：任务 / 自定义选项 / 接龙炸弹，可拖拽滑动 ---- */
@@ -182,33 +176,6 @@ function spin(dir=1,power=1){
   g.angle=(360-g.winner*360/n)%360;
   const w=g.winner;
   g.task=custom?items[w]:(g.edition==='adult'?wheelDetail[items[w]]:items[w]+'，对象是{x}。');tone(true);render()},dur+120);
-}
-
-/* ---- 国王牌 ---- */
-const ordersAdult=['A 和 B 舌吻30秒','A 坐到 B 腿上面对面30秒','A 在 B 脖子上种草莓','A 嘴对嘴喂 B 喝一口','A 隔衣摸 B 的胸或腹肌30秒','A 把 B 壁咚深吻1分钟','A 给 B 按摩大腿1分钟','A 脱一件衣服扔给 B','A 蒙眼，B 亲 A 一下猜位置','A 跨坐 B 舌吻30秒','A 解开 B 一颗扣子，慢慢解','A 用舌尖舔 B 的手指','A 和 B 演主人与仆人1分钟','A 贴 B 跳30秒慢舞','A 亲 B 脖子一路到锁骨','A 把手伸进 B 衣服里摸30秒','A 在 B 耳边喘三声','A 脱到内衣，B 看着不许躲','A 蒙眼摸 B 从脸摸到腰','A 和 B 深吻1分钟','A 用嘴叼零食喂 B','A 从 B 指尖亲到肩膀','A 抱 B 转一圈再深吻','A 给 B 按摩小腿一路往上','A 蒙眼，B 在 A 身上写字猜','A 和 B 额头贴额头对视30秒'];
-const ordersReg=['A 和 B 交杯喝','A 夸 B 三句','A 给 B 起个外号','A 和 B 猜拳，输家喝一杯','A 模仿 B','A 给 B 按摩肩膀1分钟','A 和 B 合唱一句','A 和 B 击掌十下','A 用方言对 B 说一句话','A 给 B 倒一杯','A 和 B 比谁先笑','A 讲一个 B 的糗事','A 和 B 跳15秒即兴舞','A 用三个词形容 B','A 和 B 互换座位','A 给 B 表演表情包','A 和 B 一起做十个深蹲','A 指定 B 喝一杯或唱一句'];
-function deal(){g.cards=shuffle(range(g.p.length));g.idx=0;g.seen=false;g.step='pass';g.pair=[1,2];g.order=''}
-function kingUI(){
- if(g.step==='pass'){
-  const v=g.cards[g.idx];
-  return `<section class="nb-panel center">${topbar()}<p class="nb-hint">手机交给 ${person(g.idx)}，其他人移开视线</p>
-  <div class="nb-card ${g.seen?'face':''}">${g.seen?(v?`<strong>${v}</strong>号牌`:'<strong>♛</strong>国王'):'<strong>?</strong>点下面看牌'}</div>
-  ${primary(g.seen?'cover':'show',g.seen?(g.idx===g.p.length-1?'盖牌，国王下令':'盖牌，传给下一位'):'只看我的牌')}</section>`;
- }
- const king=g.cards.indexOf(0);
- if(g.step==='order'){
-  const chips=k=>range(g.p.length-1).map(j=>btn(`pair:${k}:${j+1}`,(j+1)+'号',g.pair[k]===j+1?'on chip':'chip')).join('');
-  return `<section class="nb-panel center">${topbar()}<h3>♛ 国王是 ${person(king)}</h3>
-  <p class="nb-hint">选两个号码，宣布指令，再揭晓是谁</p>
-  <div class="nb-pair"><div>${chips(0)}</div><b>×</b><div>${chips(1)}</div></div>
-  <div class="result">${esc(g.order.replaceAll('A',g.pair[0]+' 号').replaceAll('B',g.pair[1]+' 号'))}</div>
-  <input class="nb-input" data-custom-order maxlength="60" placeholder="自拟指令（可选，A 和 B 代表两个号码）" value="${esc(g.customOrderDraft||'')}">
-  ${actions(btn('order','换指令'),btn('useOrder','用自拟指令'),primary('reveal','揭晓身份'))}</section>`;
- }
- return `<section class="nb-panel center">${topbar()}
- <div class="nb-vs">${g.pair.map(v=>`<div>${v} 号<strong>${person(g.cards.indexOf(v))}</strong></div>`).join('<b>×</b>')}</div>
- <div class="result">${esc(g.order.replaceAll('A',person(g.cards.indexOf(g.pair[0]))).replaceAll('B',person(g.cards.indexOf(g.pair[1]))))}</div>
- ${actions(primary('done','做完了，重新发牌'),btn('done','跳过'))}</section>`;
 }
 
 /* ---- 真心话大冒险 ---- */
@@ -320,19 +287,19 @@ function clock(){
   if(!g.remaining){stopClock();tone(true);render()}},1000);
  render();
 }
-const rules=['拖拽滑动或点中间转盘，停哪格做哪格；可自定义选项（每行一个），也可玩接龙炸弹：按主题接龙传递，隐藏倒计时炸了喝一杯。','轮流看暗牌，国王选两个号码下令，可换指令或自拟指令，再揭晓。','轮到谁谁选真心话或大冒险，可自加题目、抽搭档配对，不答喝两杯；18+版另有情趣骰子、体位卡、场景，挑逗→难耐→高潮递进。','两人情侣最对味，任务只对对方做：蛇形36格分挑逗→升温→脱衣→尽兴四区，越往后越刺激。掷到6再飞一次，追上对方额外深吻，换一个只换同强度格，先到终点赢。只有18+成人版。'];
+const rules=['拖拽滑动或点中间转盘，停哪格做哪格；可自定义选项（每行一个），也可玩接龙炸弹：按主题接龙传递，隐藏倒计时炸了喝一杯。','轮到谁谁选真心话或大冒险，可自加题目、抽搭档配对，不答喝两杯；18+版另有情趣骰子、体位卡、场景，挑逗→难耐→高潮递进。','两人情侣最对味，任务只对对方做：蛇形36格分挑逗→升温→脱衣→尽兴四区，越往后越刺激。掷到6再飞一次，追上对方额外深吻，换一个只换同强度格，先到终点赢。只有18+成人版。'];
 function render(){
  if(overlay){
   const help=overlay==='help';
   screen(`<section class="nb-panel ${help?'':'center'}"><small>AFTER HOURS</small><h2>${help?'玩法说明':overlay==='hide'?'已遮屏':'离开本局？'}</h2>
-  ${help?rules.map((v,i)=>g.mode===undefined||i===g.mode?`<h3>${titles[i]}</h3><p>${v}</p>`:'').join('')+'<p>转盘、国王牌、真心话大冒险开局可切常规版 / 18+ 成人版；成人飞行棋只有18+版。右上角可遮屏（点任意处继续）和开关音效。饮品自选，任何人都能叫停。</p>':overlay==='exit'?'<p>退出会清除本局进度。</p>':''}
+  ${help?rules.map((v,i)=>g.mode===undefined||i===g.mode?`<h3>${titles[i]}</h3><p>${v}</p>`:'').join('')+'<p>转盘、真心话大冒险开局可切常规版 / 18+ 成人版；成人飞行棋只有18+版。右上角可遮屏（点任意处继续）和开关音效。饮品自选，任何人都能叫停。</p>':overlay==='exit'?'<p>退出会清除本局进度。</p>':''}
   ${overlay==='hide'?'<p class="nb-hint">点任意处继续</p>':''}${actions(primary('resume',help?'知道了':'继续'),help?'':btn('end','结束本局'))}</section>`);return;
  }
- const body=g.page==='home'?lobby():g.page==='setup'?setupUI():[spinUI,kingUI,truthUI,flightUI][g.mode]();
+ const body=g.page==='home'?lobby():g.page==='setup'?setupUI():[spinUI,truthUI,flightUI][g.mode]();
  screen(header()+body);
 }
-root.addEventListener('input',e=>{const d=e.target.dataset;if(d.name!==undefined)g.p[+d.name]=e.target.value;if(d.customWheel!==undefined)g.wheelDraft=e.target.value;if(d.customOrder!==undefined)g.customOrderDraft=e.target.value;if(d.customQ!==undefined)g.customQDraft=e.target.value;if(d.bombTheme!==undefined)g.bombThemeDraft=e.target.value});
-function curtain(type){stopClock();overlay=type;if(g.bombStep==='run'&&bombTimer){g.bombRemain=Math.max(0,g.bombDeadline-Date.now());clearInterval(bombTimer);bombTimer=undefined;g.bombPaused=true}if(g.mode===1&&g.step==='pass'&&type==='hide')g.seen=false;render()}
+root.addEventListener('input',e=>{const d=e.target.dataset;if(d.name!==undefined)g.p[+d.name]=e.target.value;if(d.customWheel!==undefined)g.wheelDraft=e.target.value;if(d.customQ!==undefined)g.customQDraft=e.target.value;if(d.bombTheme!==undefined)g.bombThemeDraft=e.target.value});
+function curtain(type){stopClock();overlay=type;if(g.bombStep==='run'&&bombTimer){g.bombRemain=Math.max(0,g.bombDeadline-Date.now());clearInterval(bombTimer);bombTimer=undefined;g.bombPaused=true}render()}
 function resumeBomb(){if(g.bombPaused&&g.bombStep==='run'){g.bombPaused=false;g.bombDeadline=Date.now()+g.bombRemain;startBombTimer()}}
 root.addEventListener('pointerdown',e=>{
  const w=e.target.closest('.nb-wheel');
@@ -380,18 +347,12 @@ root.addEventListener('click',e=>{
   case 'bombStart':if((g.bombThemeDraft||'').trim())g.bombTheme=g.bombThemeDraft.trim();if(!g.bombTheme)break;g.bombStep='run';g.bombHolder=g.turn;g.bombPasses=0;g.bombPaused=false;g.bombDeadline=Date.now()+(20+rand(41))*1000;startBombTimer();break;
   case 'bombPass':g.bombPasses++;g.bombHolder=(g.bombHolder+1)%g.p.length;break;
   case 'bombAgain':g.bombStep='ready';g.bombTheme='';g.bombThemeDraft='';g.bombHolder=(g.bombHolder+1)%g.p.length;g.turn=g.bombHolder;break;
-  case 'useOrder':if((g.customOrderDraft||'').trim()){g.order=g.customOrderDraft.trim();g.customOrderDraft=''}break;
   case 'addQ':{const v=(g.customQDraft||'').trim();if(v){(arg==='truth'?customTruth:customDare).push(v);g.customQDraft='';g.qMsg='已加入'+(arg==='truth'?'真心话':'大冒险');g.pile[arg]=[]}break}
   case 'clearQ':customTruth=[];customDare=[];g.pile.truth=[];g.pile.dare=[];g.qMsg='自加题目已清空';break;
   case 'partner':{let t=other();if(g.p.length>2)while(t===g.partner)t=other();g.partner=t;g.target=t;tone(true);break}
   case 'spin':return spin();
   case 'done':nextTurn();break;
   case 'refuse':refuse(i);break;
-  case 'show':g.seen=true;break;
-  case 'cover':g.seen=false;if(++g.idx===g.p.length){g.step='order';g.order=draw('orders',g.edition==='adult'?ordersAdult:ordersReg)}break;
-  case 'order':g.order=draw('orders',g.edition==='adult'?ordersAdult:ordersReg);break;
-  case 'pair':{const k=+arg,v=+parts[2];if(g.pair[1-k]===v)g.pair[1-k]=g.pair[k];g.pair[k]=v;break}
-  case 'reveal':g.step='result';tone(true);break;
   case 'truth':case 'dare':question(act);break;
   case 'change':question(g.kind);break;
   case 'random':question(rand(2)?'truth':'dare');break;
@@ -399,7 +360,7 @@ root.addEventListener('click',e=>{
   case 'swap':{stopClock();const band=Math.floor(g.cell/9);let c;do{c=band*9+rand(9)}while(c===g.cell);setCell(c);break}
   case 'flightDone':if(g.dice===6){stopClock();g.step='ready';g.dice=0}else nextTurn();break;
   case 'clock':return clock();
-  case 'again':return setup(3);
+  case 'again':return setup(2);
   case 'kind':g.kind=arg;g.act='?';g.part='?';g.card=null;g.scene=null;g.target=other();break;
   case 'pick':g.kind='';g.act='?';g.part='?';g.card=null;g.scene=null;break;
   case 'stage':g.stage=i;g.done=0;g.act='?';g.part='?';g.card=null;g.scene=null;break;
