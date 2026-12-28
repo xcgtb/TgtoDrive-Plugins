@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "id": "ttd-pansou",
+  "name": "盘搜 PanSou",
+  "version": "0.1.0",
+  "author": "β",
+  "entry": "plugin.py",
+  "timeout": 30,
+  "description": "盘搜资源接入影视探索，检索115/123/磁力/ED2K并转存。",
+  "inputs": [
+    {
+      "name": "api_base",
+      "type": "text",
+      "label": "盘搜服务地址",
+      "required": false,
+      "default": "https://pansou.259952.xyz"
+    },
+    {
+      "name": "enable_115",
+      "type": "switch",
+      "label": "115资源",
+      "default": true
+    },
+    {
+      "name": "enable_123",
+      "type": "switch",
+      "label": "123资源",
+      "default": true
+    },
+    {
+      "name": "enable_magnet",
+      "type": "switch",
+      "label": "磁力资源",
+      "default": true
+    },
+    {
+      "name": "enable_ed2k",
+      "type": "switch",
+      "label": "ED2K资源",
+      "default": true
+    }
+  ],
+  "media_sources": [
+    {
+      "id": "pansou",
+      "label": "盘搜"
+    }
+  ],
+  "settings_section": {
+    "title": "盘搜检索",
+    "description": "服务地址可换自建 PanSou。",
+    "fields": [
+      "api_base",
+      "enable_115",
+      "enable_123",
+      "enable_magnet",
+      "enable_ed2k"
+    ]
+  }
+}
