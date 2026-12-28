@@ -1,7 +1,7 @@
 import json, os, re, urllib.request
 from datetime import datetime
 
-VERSION = "0.2.3"
+VERSION = "0.2.4"
 DEFAULT_BASE = "https://pansou.259952.xyz"
 TYPE_LABEL = {"115": "115", "123": "123", "magnet": "磁力", "ed2k": "ED2K"}
 
@@ -11,10 +11,13 @@ def _body_env(context=None):
     """读本体盘搜聚合配置：进程环境 + /app/db/user.env 的 ENV_PANSOU_*。"""
     env = {k: v for k, v in os.environ.items() if k.startswith("ENV_PANSOU_")}
     paths = ["/app/db/user.env", "db/user.env", "/app/user.env"]
-    dd = (context or {}).get("data_dir")
-    if dd:
-        paths += [os.path.join(dd, "..", "..", "..", "user.env"),
-                  os.path.join(dd, "..", "..", "user.env")]
+    for start in ((context or {}).get("data_dir"), (context or {}).get("plugin_dir"),
+                  os.path.dirname(os.path.abspath(__file__))):
+        if start:
+            p = os.path.abspath(start)
+            for _ in range(6):
+                paths.append(os.path.join(p, "user.env"))
+                p = os.path.dirname(p)
     for path in paths:
         try:
             with open(path, encoding="utf-8", errors="ignore") as f:
@@ -92,13 +95,56 @@ def _date_key(s):
         return 0
 
 def _fetch(params, kw, wanted=None, context=None):
-    base = _resolve_base(params, context)
     types = _types(params, wanted)
     if not types or not kw:
         return []
+    custom = (params.get("api_base") or "").strip().rstrip("/")
+    base = _resolve_base(params, context)
+    try:
+        items = _fetch_base(base, params, kw, types, context)
+    except Exception:
+        if base == DEFAULT_BASE or (custom and custom not in OLD_DEFAULTS):
+            raise
+        items = []
+    # 本机盘搜常因 TG 不可达只有零星结果：读本体地址时与公共实例合并，
+    # 手填地址只用手填的。合并去重在 _fetch_base 返回后统一做。
+    if not (custom and custom not in OLD_DEFAULTS) and base != DEFAULT_BASE and len(items) < 20:
+        try:
+            seen = {re.sub(r"[?#].*$", "", it["url"]).rstrip("/").lower() for it in items}
+            for it in _fetch_base(DEFAULT_BASE, params, kw, types, context):
+                key = re.sub(r"[?#].*$", "", it["url"]).rstrip("/").lower()
+                if key not in seen:
+                    seen.add(key); items.append(it)
+            items.sort(key=_score, reverse=True)
+            items = items[:60]
+        except Exception:
+            if not items:
+                raise
+    return items
+
+def _score(it):
+    s = 0
+    if it["type"] == "115":
+        s += 40
+    elif it["type"] == "123":
+        s += 30
+    elif it["type"] == "magnet":
+        s += 10
+    tags = it.get("source_tags") or []
+    if "2160p" in tags:
+        s += 20
+    elif "1080p" in tags:
+        s += 12
+    if "BluRay REMUX" in tags:
+        s += 8
+    if it["_coll"]:
+        s -= 15
+    return (s, _date_key(it.get("published_at")))
+
+def _fetch_base(base, params, kw, types, context=None):
     payload = {"kw": kw, "res": "merged_by_type", "cloud_types": types}
     benv = _body_env(context)
-    if benv.get("ENV_PANSOU_ENABLE_CUSTOM_CHANNEL_PLUGIN") == "1":
+    if base != DEFAULT_BASE and benv.get("ENV_PANSOU_ENABLE_CUSTOM_CHANNEL_PLUGIN") == "1":
         for key, field in (("ENV_PANSOU_CHANNELS", "channels"), ("ENV_PANSOU_PLUGINS", "plugins")):
             vals = [x.strip() for x in (benv.get(key) or "").split(",") if x.strip()]
             if vals:
@@ -106,16 +152,8 @@ def _fetch(params, kw, wanted=None, context=None):
     body = json.dumps(payload).encode()
     req = urllib.request.Request(base + "/api/search", data=body,
         headers={"Content-Type": "application/json", "User-Agent": "ttd-pansou/" + VERSION})
-    try:
-        with urllib.request.urlopen(req, timeout=12) as r:
-            data = json.load(r)
-    except Exception:
-        if base == DEFAULT_BASE:
-            raise
-        req = urllib.request.Request(DEFAULT_BASE + "/api/search", data=body,
-            headers={"Content-Type": "application/json", "User-Agent": "ttd-pansou/" + VERSION})
-        with urllib.request.urlopen(req, timeout=12) as r:
-            data = json.load(r)
+    with urllib.request.urlopen(req, timeout=12) as r:
+        data = json.load(r)
     merged = (data.get("data") or {}).get("merged_by_type") or {}
     items, seen_url, seen_title = [], set(), set()
     for t in types:
@@ -151,25 +189,7 @@ def _fetch(params, kw, wanted=None, context=None):
             if chan:
                 item["sharer"] = chan
             items.append(item)
-    def score(it):
-        s = 0
-        if it["type"] == "115":
-            s += 40
-        elif it["type"] == "123":
-            s += 30
-        elif it["type"] == "magnet":
-            s += 10
-        tags = it.get("source_tags") or []
-        if "2160p" in tags:
-            s += 20
-        elif "1080p" in tags:
-            s += 12
-        if "BluRay REMUX" in tags:
-            s += 8
-        if it["_coll"]:
-            s -= 15
-        return (s, _date_key(it.get("published_at")))
-    items.sort(key=score, reverse=True)
+    items.sort(key=_score, reverse=True)
     return items[:60]
 
 def run(params, context):
@@ -193,7 +213,7 @@ def handle_page_action(action, payload, context):
         for it in items:
             it["collection"] = it.pop("_coll"); it.pop("_gb", None)
             it["type_label"] = TYPE_LABEL[it["type"]]
-        return {"items": items, "kw": kw}
+        return {"items": items, "kw": kw, "base": _resolve_base(params, context)}
     if action == "transfer":
         token = (params.get("token") or "").strip()
         if not token:
