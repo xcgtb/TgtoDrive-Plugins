@@ -916,6 +916,38 @@ def _remember_checkin_today(context, token=None, params=None):
         pass
 
 
+def _notify_pending(state, today):
+    """今日有待补发通知：签到请求超时/通知发送失败时记下，
+    且今天还没成功通知过。已通知日期单独记账，补发只发一次。"""
+    return (isinstance(state, dict)
+            and state.get("notify_pending_date") == today
+            and state.get("last_notified_date") != today)
+
+
+def _notify_done(result):
+    """通知已了结：发送成功，或通知关/未填令牌/未配置机器人
+    （这类重试也不会成功，不记待补发免得每轮心跳反复试）。
+    只有真发送失败才保留待补发。"""
+    return ("已发送" in result or "已关闭" in result
+            or "未填" in result or "未配置" in result)
+
+
+def _mark_notified(state_path, state, today, sent):
+    """通知发送成功记已通知日期并清待补发；失败/未发保留待补发，
+    下轮心跳确认已签后补发。返回更新后的 state。"""
+    merged = dict(state) if isinstance(state, dict) else {}
+    if sent:
+        merged["last_notified_date"] = today
+        merged.pop("notify_pending_date", None)
+    else:
+        merged["notify_pending_date"] = today
+    try:
+        _save_json(state_path, merged)
+    except OSError:
+        pass
+    return merged
+
+
 def _checkin(params, context, scheduled=False, quick=False):
     params = params or {}
     if scheduled and not params.get("auto_checkin", True):
@@ -926,19 +958,44 @@ def _checkin(params, context, scheduled=False, quick=False):
     state = _load_json(state_path, {})
     if not isinstance(state, dict):
         state = {}
+    mode = "gamble" if params.get("checkin_mode") == "gamble" else "normal"
     # 先读本地签到日期：今天已签直接跳过，不打签到接口也不打 /me
-    # （手动立即签到与定时心跳一致；旧版字段 last_date 兼容读）
+    # （手动立即签到与定时心跳一致；旧版字段 last_date 兼容读）。
+    # 例外：有待补发通知（上次签到超时/通知失败）时先补发再跳过，
+    # 补发只读 /me 拼文案、不重复签到；已通知过的不再发。
     if state.get("last_checkin_date") == today \
             or state.get("last_date") == today:
+        if _notify_pending(state, today):
+            me = {}
+            try:
+                token = _require_token(params, context)
+                me = _api("GET", "/me", token,
+                          timeout=2 if quick else 10) or {}
+            except Exception:
+                pass
+            data = {"points": me.get("points", state.get("points")),
+                    "checkin_streak": state.get("streak")}
+            result = _send_notify(
+                params, _notify_text(me, state.get("mode") or mode, data,
+                                     already=True), quick=quick)
+            _mark_notified(state_path, state, today,
+                           _notify_done(result))
+            return "栖影今日已签到（本地记录 %s），补发通知：%s" % (today, result)
         return "栖影今日已签到（本地记录 %s），跳过。" % today
     if scheduled:
         hh, mm = _checkin_time(params)
         if (now.hour, now.minute) < (hh, mm):
             return "未到签到时间 %02d:%02d，跳过。" % (hh, mm)
-    mode = "gamble" if params.get("checkin_mode") == "gamble" else "normal"
     token = _require_token(params, context)
     path = "/checkin/gamble" if mode == "gamble" else "/checkin"
-    data = _api("POST", path, token, body={}, timeout=3 if quick else 15)
+    try:
+        data = _api("POST", path, token, body={}, timeout=3 if quick else 15)
+    except Exception:
+        # 请求超时/网络错误：服务端可能已签成功只是响应没回来。
+        # 记待补发，下轮心跳重试确认已签（already）时补发通知；
+        # 若其实没签成，下轮正常签到成功发通知并清待补发。
+        _mark_notified(state_path, state, today, sent=False)
+        raise
     already = bool(data.get("already_checked_in"))
     earned = data.get("earned")
     streak = data.get("checkin_streak")
@@ -951,6 +1008,20 @@ def _checkin(params, context, scheduled=False, quick=False):
                    "at": int(time.time())})
     _save_json(state_path, merged)
     if already:
+        # 上次请求超时待补发、这轮确认已签：补发一次通知。
+        # 没有待补发标记（站内手动签的）保持原样不通知。
+        if _notify_pending(merged, today):
+            me = {}
+            try:
+                me = _api("GET", "/me", token,
+                          timeout=2 if quick else 10) or {}
+            except Exception:
+                pass
+            result = _send_notify(
+                params, _notify_text(me, mode, data, already=True),
+                quick=quick)
+            _mark_notified(state_path, merged, today, _notify_done(result))
+            return "栖影今日已签到，积分余额 %s。补发通知：%s" % (points, result)
         return "栖影今日已签到，积分余额 %s。" % points
     me = {}
     try:
@@ -964,7 +1035,10 @@ def _checkin(params, context, scheduled=False, quick=False):
     if streak:
         msg += "，连续签到 %s 天" % streak
     msg += "。"
-    msg += _send_notify(params, _notify_text(me, mode, data), quick=quick)
+    result = _send_notify(params, _notify_text(me, mode, data), quick=quick)
+    # 正常签到通知不变；发送成功记已通知日期，失败记待补发下轮补
+    _mark_notified(state_path, merged, today, _notify_done(result))
+    msg += result
     return msg
 
 
@@ -988,8 +1062,9 @@ def _maybe_checkin(params, context):
         def _claim(state):
             if not isinstance(state, dict):
                 state = {}
-            if state.get("last_checkin_date") == today \
-                    or state.get("last_date") == today:
+            if (state.get("last_checkin_date") == today
+                    or state.get("last_date") == today) \
+                    and not _notify_pending(state, today):
                 return state
             try:
                 last_attempt = float(state.get("last_attempt_at") or 0)

@@ -36,7 +36,7 @@ class ManifestV39(unittest.TestCase):
 
     def test_version_heartbeat_settings_card_commands(self):
         m = self.m
-        self.assertEqual(m["version"], "0.7.17")
+        self.assertEqual(m["version"], "0.7.19")
         self.assertEqual(m["heartbeat"], {"cron": "*/5 * * * *"})
         names = [i["name"] for i in m["inputs"]]
         fields = m["settings_section"]["fields"]
