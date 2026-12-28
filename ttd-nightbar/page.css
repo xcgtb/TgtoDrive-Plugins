@@ -28,7 +28,6 @@
 #nb-root .poster.p0{background:#f5b34c}
 #nb-root .poster.p1{background:#80c6b3}
 #nb-root .poster.p2{background:#b7a4e4}
-#nb-root .poster.p3{background:#ed8269}
 #nb-root .poster:before{content:"";position:absolute;inset:0;background:radial-gradient(#201c1a44 1px,transparent 1.3px) 0 0/5px 5px;mask-image:linear-gradient(115deg,transparent 44%,black);z-index:-2}
 #nb-root .nb-copy{padding:clamp(17px,2.6cqw,30px);width:100%}
 #nb-root .poster small{color:#201c1a;font-size:11px;letter-spacing:1.4px}
@@ -118,38 +117,7 @@
 }
 @media(prefers-reduced-motion:reduce){#nb-root *,#nb-root .nb-rotor{animation:none!important;transition:none!important}}
 
-/* 双端同屏擂台 */
 #nb-root .inside header{min-height:56px;margin-bottom:14px}
-#nb-root .vs-setup{background:radial-gradient(ellipse at 50% 0,#4d292a,#231f28 75%);padding:24px}
-#nb-root .vs-art{width:min(55%,205px);align-self:center}
-#nb-root .vs-names{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px}
-#nb-root .vs-names label{display:flex;flex-direction:column;min-width:0;border-radius:14px;padding:10px;background:#8bd5c1}
-#nb-root .vs-names label:last-child{background:#ff997b}
-#nb-root .vs-names small{color:#241e27}
-#nb-root .vs-names input{background:transparent;text-align:center;font-weight:900;font-size:20px;min-width:0;width:100%;border:none;color:#261d24;padding:5px}
-#nb-root .legends{display:flex;justify-content:center;gap:7px;flex-wrap:wrap;font-size:13px}
-#nb-root .legends span{border:1px solid #ffedd532;border-radius:18px;padding:5px 10px}
-#nb-root .versus{width:min(100%,660px);margin:auto;display:grid;grid-template-rows:1fr auto 1fr;gap:9px;height:clamp(480px,calc(100svh - 105px),780px);user-select:none;-webkit-user-select:none;touch-action:none}
-#nb-root .vs-side{--side:#ff896b;position:relative;display:flex;flex-direction:column;justify-content:center;gap:8px;border-radius:22px;padding:14px 18px 19px;background:radial-gradient(#2416272a 1px,transparent 1.5px) 0 0/6px 6px,var(--side);color:#201c22;text-align:center;min-height:0}
-#nb-root .vs-side.s0{--side:#83d6c2;transform:rotate(180deg)}
-#nb-root .vs-name,#nb-root .vs-center{display:flex;justify-content:space-between;align-items:center;gap:8px}
-#nb-root .vs-name{font-weight:900;font-size:19px;line-height:1.1}
-#nb-root .vs-name i{display:inline-block;width:16px;height:16px;border:2px solid #251b24;border-radius:100%;margin-left:5px}
-#nb-root .vs-name .lit{background:#ffdc62;box-shadow:0 2px 0 #221822}
-#nb-root .vs-prompt{font-size:15px;line-height:1.3;font-weight:700}
-#nb-root button.vs-pad{flex:1;position:relative;display:flex;flex-direction:column;justify-content:center;gap:7px;border-radius:18px;background:#211f27;color:#fff1d5;touch-action:none;transition:none;box-shadow:0 6px 0 #0d0c11;border:3px solid #100d12;opacity:1;min-height:48px;padding:6px;-webkit-tap-highlight-color:transparent}
-#nb-root button.vs-pad:hover:not(:disabled){transform:none;filter:none}
-#nb-root button.vs-pad:active:not(:disabled){transform:translateY(4px);box-shadow:0 2px 0 #100e14}
-#nb-root .vs-pad strong{font:1000 clamp(25px,8cqw,46px)/1.1 system-ui;font-variant-numeric:tabular-nums}
-#nb-root .vs-pad small{color:var(--side)}
-#nb-root .vs-pad.go{background:#fff0b6;color:#211e24}
-#nb-root .vs-pad.go small{color:#422e21}
-#nb-root .vs-center{padding:3px 12px}
-#nb-root .vs-center b{font:900 32px/1.1 system-ui;white-space:nowrap}
-#nb-root .vs-center small{font-size:11px;letter-spacing:1px}
-#nb-root .vs-center button.primary{width:auto;flex:none;padding:9px 14px}
-#nb-root .vs-meter{width:82%;position:relative;height:12px;border-radius:10px;background:linear-gradient(90deg,#413e4b 46%,#ffcd53 46% 54%,#413e4b 54%)}
-#nb-root .vs-meter i{position:absolute;top:-4px;left:50%;border:2px solid #201e25;width:20px;height:20px;border-radius:50%;transform:translateX(-50%);background:var(--side)}
 /* 桌面与手机共用的游戏组件 */
 #nb-root .inside .nb-panel{background:linear-gradient(155deg,color-mix(in srgb,var(--accent) 12%,#1a181d),#211f25 74%);padding:22px}
 #nb-root .inside .nb-panel h2{font-size:23px}
@@ -203,26 +171,66 @@
  #nb-root .inside .nb-wheel{width:min(100%,310px)}
  #nb-root .inside .nb-q h3{font-size:20px}
  #nb-root .nb-pick button{font-size:19px}
- #nb-root .vs-name{font-size:16px}
- #nb-root .vs-prompt{font-size:14px}
-}
-@media (max-height:620px){
- #nb-root .vs-side{padding:8px 12px 13px;gap:5px}
- #nb-root .versus{height:max(400px,calc(100svh - 92px))}
- #nb-root .vs-pad strong{font-size:22px}
- #nb-root .vs-pad small{display:none}
 }
 
-#nb-root .vs-mark{width:clamp(44px,8svh,76px);display:block;filter:drop-shadow(0 4px 0 #0b0b13)}
-#nb-root .vs-pad.playing .vs-mark{display:none}
-#nb-root button.vs-pad{overflow:hidden;isolation:isolate;background:radial-gradient(ellipse at 50% 0,#302e3c,#1b1a22)}
-#nb-root button.vs-pad:before,#nb-root button.vs-pad:after{content:"";position:absolute;pointer-events:none;z-index:-1;width:30%;height:180%;transform:rotate(24deg);background:repeating-linear-gradient(90deg,var(--side) 0 7px,transparent 7px 18px);opacity:.08}
-#nb-root button.vs-pad:before{left:-20%}
-#nb-root button.vs-pad:after{right:-20%}
-#nb-root button.vs-pad.go{background:#fff0b6}
-#nb-root .vs-pad.victory{background:radial-gradient(ellipse at center,#66442a,#251e23);border-color:#ffcf61;color:#ffe391}
-#nb-root .vs-pad.victory .vs-mark{animation:nb-award .42s ease-out}
-#nb-root .vs-pad.go strong{font-size:clamp(40px,12cqw,64px)}
-@keyframes nb-award{from{opacity:0;transform:scale(.2) rotate(-28deg)}75%{transform:scale(1.12) rotate(6deg)}}
-@media(max-height:680px){#nb-root .vs-mark{display:none}}
-@media(prefers-reduced-motion:reduce){#nb-root .vs-pad.victory .vs-mark{animation:none}}
+/* 三款游戏；桌面宽卡留给飞行棋。 */
+@container nb (min-width:781px){
+ #nb-root .poster.p2{grid-column:1/-1}
+ #nb-root .poster.p2 .nb-art{width:26%;right:4%}
+ #nb-root .poster.p2:after{content:"";position:absolute;inset:22% 31% 24% 45%;border:2px dashed #2c223b7d;border-width:0 0 2px;border-radius:45%;transform:rotate(-13deg);z-index:-1}
+}
+#nb-root .flight-setup .fn-intro{background:radial-gradient(#2619312c 1px,transparent 1.4px) 0 0/6px 6px,#bfa9e9;border-radius:16px;padding:17px;color:#231e27}
+#nb-root .fn-intro strong{font-size:19px;font-weight:900}
+#nb-root .fn-intro p{font-size:14px;font-weight:540;line-height:1.6;margin-top:5px}
+#nb-root .fn-intro>div{float:right;width:26%;max-width:124px;margin-left:9px}
+#nb-root .fn-seal{display:flex;align-items:center;gap:11px;cursor:pointer;border-radius:14px;padding:12px;background:#3e303a;border:1px solid #c7727b66;color:#ffd6ce;font-weight:bold}
+#nb-root .fn-seal input{width:20px;height:20px}
+#nb-root .fn-seal small{display:block;letter-spacing:0;font-size:13px;font-weight:500;color:#f5bfbd}
+#nb-root .fn-envelope{width:min(180px,48%);margin:0 auto}
+#nb-root .inside .flight.pulse{background:radial-gradient(ellipse at 80% 100%,#472643,transparent 70%),linear-gradient(140deg,#272238,#1d1925)}
+#nb-root .flight .nb-under{align-self:center}
+#nb-root .flight .nb-strip span{display:flex;align-items:center;gap:5px}
+#nb-root .flight .nb-strip b{font-size:17px;line-height:1;color:inherit;-webkit-text-stroke:.5px #1c1835}
+#nb-root .fn-event{color:#ffdd99;font-weight:700;font-size:14px}
+#nb-root .fn-caption{color:#f6eef8;font-weight:750}
+#nb-root .fn-deal{width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:5px 4px 9px}
+#nb-root .fn-card{isolation:isolate;position:relative;flex-direction:column;gap:4px;border-radius:16px;border:2px solid #1c1721;padding:14px 7px 16px;box-shadow:0 3px 0 #ffeed4,0 6px 0 #1c1721;outline:2px solid #322333;outline-offset:-9px;color:#291e31;background:linear-gradient(128deg,#e7dcff,#bca4ee);animation:fn-deal .26s ease-out}
+#nb-root .fn-card.flame{background:linear-gradient(135deg,#ffcb8f,#ff7876)}
+#nb-root .fn-card:before,#nb-root .fn-card:after{position:absolute;content:"✦";font-size:15px;line-height:1;top:12px;left:12px}
+#nb-root .fn-card:after{inset:auto 12px 12px auto}
+#nb-root .fn-card svg{width:68%;max-width:116px}
+#nb-root .fn-card b{font-size:21px;font-weight:950}
+#nb-root .fn-card span{font-size:13px;font-weight:650}
+#nb-root .fn-letter{border:1px dashed #ffbea1;color:#ffdfbf;background:#251923;width:100%;padding:6px}
+#nb-root .fn-letter svg{width:38px}
+#nb-root .fn-task{--tint:#644987;width:100%;padding:15px 19px 12px;background:#fff0d7;color:#231c29;border:2px solid #201926;border-radius:18px;box-shadow:0 4px 0 #15101b;animation:nb-flip .32s}
+#nb-root .fn-task.flame{--tint:#a33335;background:linear-gradient(145deg,#ffefc9,#ffc5a7)}
+#nb-root .fn-task.seal{--tint:#912955;background:#ffdae0}
+#nb-root .fn-task small{color:var(--tint);letter-spacing:1px;font-size:13px}
+#nb-root .fn-task h3{font-size:23px;margin:4px 0 8px}
+#nb-root .fn-task p{font-size:17px;line-height:1.55;font-weight:590;white-space:pre-wrap}
+#nb-root .fn-task footer{padding-top:8px;border-top:1px dashed #37272052;margin-top:10px;font-size:13px;color:var(--tint);font-weight:700}
+#nb-root .fn-watch{background:#1b1725;min-height:40px;padding:5px 14px;color:#eee1f9}
+#nb-root .fn-watch .nb-time{font-size:18px;min-width:58px;font-variant-numeric:tabular-nums}
+#nb-root .fn-chase{width:100%;font-weight:900;color:#2f1c21;background:linear-gradient(100deg,#ffe68e,#ff8859);border:2px solid #201926;box-shadow:0 3px #221623}
+#nb-root .fn-track{position:relative;width:92%;height:26px;margin:13px 0;background:repeating-linear-gradient(120deg,#5d4d74 0 9px,#514366 9px 18px);border:2px solid #15101b;border-radius:16px}
+#nb-root .fn-track b{position:absolute;left:40%;width:20%;height:100%;background:#ffcc54;box-shadow:0 0 16px #ffd26975}
+#nb-root .fn-track i{position:absolute;width:12px;height:40px;top:-9px;left:0;transform:translateX(-50%);background:#fff7de;border:2px solid #211c30;border-radius:6px;box-shadow:0 3px 4px #180d2344}
+#nb-root .fn-counter{font-variant-numeric:tabular-nums;color:#ffcf73}
+@keyframes fn-deal{from{transform:translateY(12px) rotate(-5deg);opacity:.5}}
+@container nb (max-width:780px){
+ #nb-root .flight-layout .fn-map{width:min(100%,395px);margin:auto}
+ #nb-root .flight-layout.dealing .fn-map{max-width:clamp(225px,32svh,313px)}
+ #nb-root .flight-layout.dealing .route-info{display:none}
+ #nb-root .flight-layout .fn-deal{width:min(100%,320px)}
+ #nb-root .fn-deal .fn-card{padding:12px 3px 15px}
+ #nb-root .fn-card b{font-size:18px}
+ #nb-root .fn-card svg{width:56%}
+ #nb-root .fn-task p{font-size:16px}
+ #nb-root .fn-task h3{font-size:20px}
+ #nb-root .fn-task{padding:10px 13px}
+ #nb-root .fn-intro strong{font-size:16px}
+ #nb-root .flight-setup .fn-intro{padding:12px}
+ #nb-root .inside .flight .nb-under .nb-actions{gap:6px}
+ #nb-root .inside .flight .nb-under .nb-actions button{font-size:14px;padding-inline:7px}
+}

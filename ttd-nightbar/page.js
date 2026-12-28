@@ -6,10 +6,10 @@ const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'
 const range=n=>Array.from({length:n},(_,i)=>i), rand=n=>Math.floor(Math.random()*n);
 function shuffle(a){a=a.slice();for(let i=a.length-1;i>0;i--){let j=rand(i+1);[a[i],a[j]]=[a[j],a[i]]}return a}
 const btn=(act,label,cls='',disabled=false)=>`<button type="button" class="${cls}" data-act="${act}" ${disabled?'disabled':''}>${label}</button>`;
-const titles=['幸运转盘','真心话大冒险','成人飞行棋','双人对决'];
-const subtitle=['转一下，看看今晚谁先举杯','说个秘密，还是来点挑战？','2–8 人轮流掷骰，飞过 36 格','面对面抢拍，五局三胜'];
-const english=['LUCKY SPIN','TRUTH OR DARE','NIGHT FLIGHT','HEAD TO HEAD'];
-const colors=['#f5b34c','#80c6b3','#b7a4e4','#ed8269'];
+const titles=['幸运转盘','真心话大冒险','成人飞行棋'];
+const subtitle=['转一下，看看今晚谁先举杯','说个秘密，还是来点挑战？','盲抽心跳任务，抓准时机反超'];
+const english=['LUCKY SPIN','TRUTH OR DARE','NIGHT FLIGHT'];
+const colors=['#f5b34c','#80c6b3','#b7a4e4'];
 const ink='#201e20',paper='#fff0d1',red='#ef5c40',yellow='#ffbc44',mint='#83d3bc';
 const svg=(html,box='0 0 200 180')=>`<svg viewBox="${box}" fill="none" stroke="${ink}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${html}</svg>`;
 const star=(x,y,s=1)=>`<path transform="translate(${x} ${y}) scale(${s})" fill="${paper}" stroke-width="3" d="M0-16Q2-2 12 0Q2 2 0 16Q-2 2-12 0Q-2-2 0-16Z"/>`;
@@ -25,15 +25,7 @@ function art(i){
  const plane=`<path stroke-dasharray="6 8" d="M3 155Q110 169 78 125C53 99 26 158 94 133Q117 124 117 98" stroke-width="3"/>
  <g transform="rotate(12 98 87)"><path fill="${ink}" d="M18 92L173 15L144 153L85 117L61 143L56 107Z" transform="translate(3 6)"/><path d="M18 92L173 15L144 153L85 117L61 143L56 107Z" fill="${paper}"/><path d="M56 107L173 15L85 117L61 143Z" fill="${red}"/><path d="M61 143L74 110L85 117Z" fill="${yellow}"/><path d="M74 110L173 15" stroke-width="2"/></g>`;
 
- const glove=svg(`<g transform="rotate(-16 100 90)">
- <path d="M37 91C-4 48 32 6 74 31L94 45Q111 67 84 75Q76 103 37 91Z" fill="${mint}" stroke-width="6"/>
- <path d="M36 77Q31 56 59 62Q85 71 65 100L60 111" fill="${mint}" stroke-width="6"/>
- <path d="M9 88L59 111L48 136L0 112Z" fill="${paper}" stroke-width="6"/>
- <path d="M51 29L35 47M72 37L57 54" stroke-width="4"/></g>`,'0 0 200 180');
- const gloves=`<g transform="translate(7 13)">${glove.replace('<svg ','<svg width="192" height="172" ')}</g>
- <g transform="translate(196 172) rotate(180)">${glove.replaceAll(mint,red).replace('<svg ','<svg width="192" height="172" ')}</g>
- <path d="M107 31L70 99L95 96L81 147L130 75L104 78L128 30Z" fill="${yellow}" stroke-width="5"/>`;
- return svg(star(24,38,.82)+star(178,126,.76)+star(166,38,.56)+[wheel,truth,plane,gloves][i]);
+ return svg(star(24,38,.82)+star(178,126,.76)+star(166,38,.56)+[wheel,truth,plane][i]);
 }
 const icons={
  sound:'<path d="M3 9h4l5-4v14l-5-4H3zM16 8q4 4 0 8M19 5q7 7 0 14"/>',
@@ -69,11 +61,11 @@ function header(){
  <div>${g.page!=='home'?btn('hide',icon('hide')+' 遮屏','quiet'):''}${btn('sound',icon(sound?'sound':'mute')+(sound?' 音效开':' 音效关'),'quiet')}${btn('help',icon('help')+'<span class="sr">玩法说明</span>','round')}</div></header>`;
 }
 function home(){
- stopDuel();drag=null;stopClock();clearTimeout(delay);clearInterval(bombTimer);bombTimer=undefined;flow++;g={page:'home'};overlay='';render();
+ cancelAim();drag=null;stopClock();clearTimeout(delay);clearInterval(bombTimer);bombTimer=undefined;flow++;g={page:'home'};overlay='';render();
 }
 function lobby(){
  return `<div class="nb-intro"><div><small>AFTER HOURS &nbsp; ✦ &nbsp; 18+</small><h1>今晚玩什么？</h1></div><span>同屏聚会 &nbsp; / &nbsp; 2–12 人</span></div>
- <div class="nb-grid">${titles.map((t,i)=>btn('setup:'+i,`<div class="nb-copy"><small>0${i+1}　${english[i]}</small><h2>${t}</h2><p>${subtitle[i]}</p><b>${['2–12','2–12','2–8','2'][i]} 人 ${icon('next')}</b></div><div class="nb-art">${art(i)}</div>`,'poster p'+i)).join('')}</div>
+ <div class="nb-grid">${titles.map((t,i)=>btn('setup:'+i,`<div class="nb-copy"><small>0${i+1}　${english[i]}</small><h2>${t}</h2><p>${subtitle[i]}</p><b>${['2–12','2–12','2–8'][i]} 人 ${icon('next')}</b></div><div class="nb-art">${art(i)}</div>`,'poster p'+i)).join('')}</div>
  <footer>✦　饮品随意，清水也能碰杯。任何一轮都可以跳过。　✦</footer>`;
 }
 /* ===== 共用玩家和回合 ===== */
@@ -82,210 +74,44 @@ const fill=s=>s.replace(/\{(x|me)\}/g,(_,key)=>g.p[key==='x'?g.target:g.turn]);
 function draw(key,bank){if(!g.pile[key]?.length)g.pile[key]=shuffle(bank);return g.pile[key].pop()}
 function topbar(){
  return `<div class="nb-top"><div><small>${english[g.mode]}</small><h2>${titles[g.mode]}</h2></div>
- <span class="nb-badge ${g.edition}">${g.edition==='adult'?'18+ 成人版':'常规版'}</span></div>
+ <span class="nb-badge ${g.edition}">${g.mode===2&&g.page==='play'?(g.heart?'18+ 心跳局':'18+ 经典局'):g.edition==='adult'?'18+ 成人版':'常规版'}</span></div>
  <div class="nb-strip">${g.p.map((n,i)=>`<span class="${i===g.turn&&g.page==='play'?'on':''}">${g.pos?`<b style="color:${planes[i]}">✈︎</b> `:''}${esc(n)}${g.pos?` · ${g.pos[i]}`:''}${g.cups?.[i]?` · ${g.cups[i]}杯`:''}</span>`).join('')}</div>`;
 }
 function setup(i){
- g={mode:i,edition:i===2?'adult':edition,page:'setup',p:players.slice(0,i>=2?2:players.length)};
+ g={mode:i,edition:i===2?'adult':edition,page:'setup',p:players.slice(0,i===2?2:players.length),heart:i===2,seal:false};
  render();
 }
 function setupUI(){
- const i=g.mode,min=2,max=i===2?8:12;
- if(i===3)return duelSetup();
+ const i=g.mode,min=2,max=12;
+ if(i===2)return flightSetup();
  return `<section class="nb-panel">${topbar()}
- ${i<2?`<div class="nb-seg">${btn('edition:regular','常规版',g.edition==='regular'?'on':'')}${btn('edition:adult','18+ 成人版',g.edition==='adult'?'on':'')}</div>`:'<p class="nb-hint">成人飞行棋只有 18+ 成人版，没有常规版。</p>'}
+ <div class="nb-seg">${btn('edition:regular','常规版',g.edition==='regular'?'on':'')}${btn('edition:adult','18+ 成人版',g.edition==='adult'?'on':'')}</div>
  <div class="nb-row"><strong>玩家 ${g.p.length} 人</strong><span>${btn('minus','−','round',g.p.length<=min)} ${btn('plus','＋','round',g.p.length>=max)}</span></div>
  <div class="nb-names">${g.p.map((n,j)=>`<label>${j+1}<input data-name="${j}" maxlength="8" value="${esc(n)}"></label>`).join('')}</div>
- <p class="nb-hint">${['拖拽滑动或点中间转；可自定义选项，也可玩接龙炸弹。','轮到谁谁选真心话或大冒险，可自加题目、抽搭档，也能轮流盲猜对方的选择。','两人情侣最对味：任务只对对方做，越往后越刺激；也可加人轮流飞。落哪格做哪格，掷到6再飞一次，先到终点赢。'][i]}</p>
+ <p class="nb-hint">${['拖拽滑动或点中间转；可自定义选项，也可玩接龙炸弹。','轮到谁谁选真心话或大冒险，可自加题目、抽搭档，也能轮流盲猜对方的选择。'][i]}</p>
  <p class="nb-error"></p>${primary('start','开始')}
  </section>`;
 }
 function start(){
  const p=g.p.map(n=>n.trim());
  if(p.includes('')||new Set(p).size<p.length){$('.nb-error').textContent='昵称不能空、不能重复。';return}
- g.p=p;if(g.mode!==3)players=p.slice();
+ g.p=p;players=p.slice();
  Object.assign(g,{page:'play',round:1,turn:rand(p.length),pile:{},cups:p.map(()=>0),busy:false,task:'',target:0});
- if(g.mode===3)return newMatch();
  if(g.mode===0)Object.assign(g,{angle:0,predict:null,winner:-1,wheelTab:'task',customItems:parseWheel(customWheelText),wheelDraft:customWheelText,bombStep:'ready',bombTheme:'',bombThemeDraft:'',bombHolder:g.turn,bombPasses:0,bombDeadline:0,bombRemain:0,bombPaused:false});
  if(g.mode===1)Object.assign(g,{kind:'',hits:p.map(()=>0),attempts:p.map(()=>0),partner:-1,qMsg:'',stage:0,done:0,act:'?',part:'?',card:null,scene:null});
- if(g.mode===2)Object.assign(g,{pos:p.map(()=>0),fuel:p.map(()=>2),step:'ready',dice:0,cell:-1,seconds:0,remaining:0});
+ if(g.mode===2)initFlight();
  render();
 }
-function nextTurn(){stopClock();clearInterval(bombTimer);bombTimer=undefined;g.turn=((g.spinOwner??g.turn)+1)%g.p.length;g.spinOwner=null;g.round++;g.task='';g.partner=-1;if(g.mode===0){g.winner=-1;g.predict=null;g.bombHolder=g.turn;g.bombStep='ready';g.bombPasses=0;g.bombPaused=false}if(g.mode===1){g.kind='';g.act='?';g.part='?';g.card=null;g.scene=null}if(g.mode===2){g.step='ready';g.dice=0;g.event=''}}
+function nextTurn(){
+ stopClock();clearInterval(bombTimer);bombTimer=undefined;
+ g.turn=((g.spinOwner??g.turn)+1)%g.p.length;
+ g.spinOwner=null;g.round++;g.task='';g.partner=-1;
+ if(g.mode===0){g.winner=-1;g.predict=null;g.bombHolder=g.turn;g.bombStep='ready';g.bombPasses=0;g.bombPaused=false}
+ if(g.mode===1){g.kind='';g.act='?';g.part='?';g.card=null;g.scene=null}
+ if(g.mode===2){g.step='ready';g.dice=0;g.event='';g.again=false;g.card=null}
+}
 function refuse(n){g.cups[g.turn]+=n;nextTurn()}
 
-
-/* 双端同屏。每局持有自己的时间基准，按下即判定，不等 click。 */
-const contests=[
- ['抢信号','看到「抢」才按，提前按算输。','QUICK DRAW'],
- ['拔河','四秒拼连点，把中线拉到你这边。','TUG OF WAR'],
- ['盲停','秒表很快会消失，最接近目标的人赢。','BLIND STOP'],
- ['算得快','只抢正确的算式，抢错算输。','TRUE OR FALSE'],
- ['一击决胜','光点来回移动，按一次锁定，离中心近的赢。','BULLSEYE']
-];
-let frame=0;
-function stopDuel(){cancelAnimationFrame(frame);frame=0}
-function duelSetup(){
- return `<section class="nb-panel center vs-setup">
- <div class="vs-art">${art(3)}</div>
- <small>HEAD TO HEAD　/　BO5</small><h2>双人对决</h2>
- <p>手机平放，两人各守一端。先赢三局夺冠。</p>
- <div class="vs-names">${g.p.map((p,i)=>`<label><small>${i?'下方 · L':'上方 · A'}</small><input data-name="${i}" aria-label="玩家 ${i+1}" maxlength="8" value="${esc(p)}"></label>`).join('<b>VS</b>')}</div>
- <div class="legends">${contests.map((r,i)=>`<span>${i+1} ${r[0]}</span>`).join('')}</div>
- <p class="nb-error" role="alert"></p>${primary('start','进入擂台　'+icon('next'))}</section>`;
-}
-function newMatch(){
- g.scores=[0,0];g.history=[];prepareRound();render();
-}
-function prepareRound(advance=false){
- stopDuel();
- const round=g.history.length;
- // 平局重赛和遮屏重开时保持同一项目。
- const game=advance||!g.duel?round:g.duel.game;
- g.duel={game,phase:'ready',ready:[false,false],hits:[null,null],taps:[0,0],target:2500+rand(31)*100};
-}
-
-function duelMark(game,ended,won){
- const shapes=[
-  '<path d="M53 6H36L12 44H32L24 74L67 30H44Z" fill="#ffcc4d"/>',
-  '<path d="M5 40H75M16 29L5 40L16 51M64 29L75 40L64 51" stroke="#fff0d1" stroke-width="6"/><path d="M40 19L52 40L40 61L28 40Z" fill="#fcb249"/>',
-  '<circle cx="40" cy="44" r="27" fill="#fbd383"/><path d="M40 44V25M40 44L53 50M33 8H47M40 8V16M59 23L66 16" stroke-width="5"/>',
-  '<path d="M6 15H34V43H6Z" fill="#81cbb6"/><path d="M38 37H73V68H38Z" fill="#ffba62"/><path d="M12 29H28M20 21V37M44 48H66M44 57H66" stroke-width="4"/>',
-  '<circle cx="40" cy="40" r="32" fill="#fff1cb"/><circle cx="40" cy="40" r="22" fill="#eb795c"/><circle cx="40" cy="40" r="12" fill="#ffdc73"/><path d="M40 40L70 8M57 21V10L64 4V14H76L70 21Z" fill="#95cfb8"/>'
- ];
- const trophy='<path d="M21 18H7Q5 40 28 40M59 18H73Q75 40 52 40" stroke="#ffd663" stroke-width="5"/><path d="M18 11H62Q62 45 45 51V63H59V71H21V63H35V51Q18 45 18 11Z" fill="#ffcc4d"/><path d="M40 19L44 26L52 27L46 33L48 40L40 36L32 40L34 33L28 27L36 26Z" stroke="none" fill="#7d432c"/>';
- return svg(ended&&won?trophy:shapes[game],'0 0 80 80');
-}
-
-function duelUI(){
- const d=g.duel, [name,rule,en]=contests[d.game];
- const ended=d.phase==='result', champ=g.scores.indexOf(3);
- const round=ended&&d.winner>=0?g.history.length:g.history.length+1;
- const headline=champ>=0?'冠军 · '+person(champ):ended?(d.winner<0?'平局 · 重赛':person(d.winner)+' 拿下一局'):name;
- const side=i=>{
-  const won=d.winner===i, prompt=ended?d.notes[i]:d.ready[i]?'已就位':'点我准备';
-  const guide=d.game===2?'在 '+(d.target/1000).toFixed(1)+' 秒按下，越接近越好。':rule;
-  return `<div class="vs-side s${i}">
-   <div class="vs-name">${person(i)}<span>${range(3).map(j=>`<i class="${j<g.scores[i]?'lit':''}"></i>`).join('')}</span></div>
-   <div class="vs-prompt">${ended?(d.winner<0?'不分高下':won?'本局胜出':'惜败'):guide}</div>
-   <button type="button" class="vs-pad ${ended&&won?'victory':''}" data-hit="${i}" ${ended?'disabled':''}>
-   <span class="vs-mark">${duelMark(d.game,ended,won)}</span><strong>${prompt}</strong><span class="vs-meter" hidden><i></i></span>
-   <small>${ended?'ROUND '+round:('P'+(i+1)+'　/　'+(i?'L':'A'))}</small></button>
-   </div>`;
- };
- return `<section class="versus" tabindex="0" aria-label="双人对决，点击两端或使用 A 和 L 键">${side(0)}
- <div class="vs-center"><div><small>0${round} / 05　${en}</small><h3>${headline}</h3></div>
- ${ended?primary(champ>=0?'rematch':'advance',champ>=0?'再战一场':d.winner<0?'平局重赛':'下一局'): `<b>${g.scores[0]} : ${g.scores[1]}</b>`}</div>
- ${side(1)}</section>`;
-}
-function finishDuel(winner,notes){
- stopDuel();
- const d=g.duel;
- if(d.phase==='result')return;
- d.phase='result';d.winner=winner;d.notes=notes;
- if(winner>=0){g.scores[winner]++;g.history.push(winner)}
- tone(true);render();
-}
-function compareDuel(a,b,notes){
- finishDuel(a===b?-1:a<b?0:1,notes);
-}
-function targetPosition(d,t){
- const x=((t+d.offset)%1800)/900;
- return Math.round(100*(1-Math.abs(x-1)));
-}
-function lockIn(d,i,value,note){
- d.hits[i]={value,note};
- if(d.hits.every(Boolean))compareDuel(d.hits[0].value,d.hits[1].value,d.hits.map(h=>h.note));
-}
-function duelPress(i){
- const d=g.duel;
- if(overlay||!d||d.phase==='result'||g.mode!==3)return;
- if(d.phase==='ready'){
-  if(d.ready[i])return;
-  d.ready[i]=true;tone();render();
-  if(!d.ready.every(Boolean))return;
-  d.phase='armed';d.start=performance.now()+1350;
-  d.offset=rand(1800);
-  d.signal=1250+rand(2200);d.correct=2+rand(3);
-  d.questions=range(d.correct+1).map(j=>{
-   const a=rand(14)+5,b=rand(12)+3;
-   return `${a} + ${b} = ${a+b+(j===d.correct?0:rand(2)?1:-1)}`;
-  });
-  duelTick();return;
- }
- const now=performance.now(),t=now-d.start;
- if(t<0||d.hits[i])return;
- if(d.phase==='armed'||t>=d.limit){duelTick();return}
- if(d.game===0||d.game===3){
-  const hit=d.goAt!=null;
-  const notes=['对方抢跑','对方抢跑'];
-  if(hit)notes[1-i]='慢了一步';
-  notes[i]=hit?Math.max(0,Math.round(now-d.goAt))+' ms':'抢跑';
-  finishDuel(hit?i:1-i,notes);
- }else if(d.game===1){
-  d.taps[i]++;if(d.taps[i]%4===1)tone();
-  const pad=$('.vs-side.s'+i+' .vs-pad');
-  if(pad&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches)pad.animate([{backgroundColor:i?'#854337':'#236056'},{backgroundColor:'#211f27'}],135);
- }else if(d.game===2){
-  const ms=Math.round(t);
-  lockIn(d,i,Math.abs(ms-d.target),(ms/1000).toFixed(3)+' s');
- }else{
-  const delta=Math.abs(targetPosition(d,t)-50);
-  lockIn(d,i,delta,100-2*delta+' 分');
- }
-}
-function duelTick(){
- stopDuel();
- const d=g.duel;
- if(!root.isConnected||overlay||!d||!['armed','live'].includes(d.phase))return;
- const now=performance.now(),t=now-d.start;
- const pads=[...root.querySelectorAll('.vs-pad')];
- if(pads.length!==2)return;
- if(t>=0&&d.phase==='armed'){
-  d.phase='live';d.limit=[6500,4000,d.target+3000,8500,6000][d.game];tone();
- }
- if(t>=d.limit){
-  if(d.game===1)return compareDuel(-d.taps[0],-d.taps[1],d.taps.map(n=>n+' 下'));
-  const [a,b]=d.hits;
-  return compareDuel(a?.value??Infinity,b?.value??Infinity,d.hits.map(h=>h?.note??'未出手'));
- }
- let msg='',go=false;
- if(t<0)msg=String(Math.ceil(-t/450));
- else if(d.game===0){
-  go=t>=d.signal;msg=go?'抢！':t>520&&t<920?'别抢！':'等信号';
- }else if(d.game===3){
-  const j=Math.min(Math.floor(t/1000),d.correct);
-  go=j===d.correct;msg=d.questions[j];
- }else if(d.game===2)msg=t<850?(t/1000).toFixed(2)+' s':'？.？？';
- else msg=d.game===4?'锁定中心':'连点！';
- if(go&&d.goAt==null){d.goAt=now;if(!d.game)tone(true)}
- pads.forEach((pad,i)=>{
-  pad.classList.toggle('playing',d.phase==='live');
-  const label=pad.querySelector('strong'),sub=pad.querySelector('small'),meter=pad.querySelector('.vs-meter');
-  const value=d.hits[i]?'已锁定':msg;
-  if(label.textContent!==value)label.textContent=value;
-  pad.classList.toggle('go',go&&d.game===0);
-  if(t>=0&&[1,4].includes(d.game)){
-   meter.hidden=false;
-   if(!d.hits[i])meter.firstElementChild.style.left=(d.game===4?targetPosition(d,t):Math.max(3,Math.min(97,50+(d.taps[i]-d.taps[1-i])*3)))+'%';
-   sub.textContent=(d.game===1?d.taps[i]+' 下　':'')+((d.limit-t)/1000).toFixed(1)+' s';
-  }
- });
- frame=requestAnimationFrame(duelTick);
-}
-root.addEventListener('pointerdown',e=>{
- const pad=e.target.closest('[data-hit]');
- if(!pad||e.button!==0)return;
- e.preventDefault();duelPress(+pad.dataset.hit);
-});
-root.addEventListener('click',e=>{
- const pad=e.target.closest('[data-hit]');
- if(pad&&e.detail===0)duelPress(+pad.dataset.hit);
-});
-document.addEventListener('keydown',e=>{
- if(!root.isConnected||overlay||!g.duel||e.target.matches?.('input,textarea,[contenteditable=true]')||e.altKey||e.metaKey||e.ctrlKey||e.repeat)return;
- if(e.code==='KeyA'||e.code==='KeyL')duelPress(e.code==='KeyA'?0:1);
-});
 
 /* ---- 转盘：任务 / 自定义选项 / 接龙炸弹，可拖拽滑动 ---- */
 const wheelAdult=['舌吻30秒','脱一件','坐腿30秒','种草莓','嘴对嘴喂酒','隔衣摸30秒','壁咚深吻','贴身慢舞','蒙眼猜吻','按摩大腿','跨坐舌吻','脱到内衣'];
@@ -442,7 +268,51 @@ function question(k){g.kind=k;g.partner=-1;g.target=other();const bank=(g.editio
 /* ---- 成人飞行棋：蛇形 36 格 ---- */
 const boardAdult=[['对视','和{x}鼻尖贴鼻尖对视30秒，先笑的人亲对方一下。'],['耳语','贴{x}耳边说今晚最想对他做的事，说完轻咬耳垂。'],['喂酒','喂{x}喝一口，手托下巴，擦掉他嘴角的酒。'],['十指相扣','和{x}十指相扣，把他拉近到呼吸都听得见，30秒。'],['脸颊吻','亲{x}左脸停3秒，再亲右脸停3秒。'],['抱腰','双手抱{x}的腰贴紧，额头贴额头晃30秒。'],['脖子吻','沿{x}脖子亲到锁骨，每处停2秒。'],['唇吻','捧住{x}的脸，嘴对嘴亲10秒不许躲。'],['舌吻','和{x}舌吻30秒，中途分开就重来。'],['脱一件','脱一件递给{x}，看着他接过去。'],['贴身慢舞','贴着{x}跳30秒慢舞，腰贴腰手不许松。'],['坐腿','坐{x}腿上抱住脖子，脸贴近到差一点亲上，30秒。'],['蒙眼猜吻','蒙眼，{x}在你身上亲一处，猜错他再亲一处。'],['按摩','给{x}按摩肩背1分钟，手慢慢探到腰。'],['种草莓','在{x}脖子种一颗草莓，留印给他看。'],['隔衣摸','隔衣摸{x}的胸或腹肌30秒，手掌贴紧慢慢走。'],['壁咚深吻','把{x}按在墙上舌吻60秒，手扶腰。'],['手伸进去','手伸进{x}衣服里摸30秒，看着他的眼睛摸。'],['脱到内衣','脱到只剩内衣裤，站{x}面前转一圈不许遮。'],['脱衣舞','对{x}跳30秒脱衣舞，脱一件甩给他。'],['跨坐舌吻','跨坐{x}身上贴紧，舌吻60秒。'],['舔到耳后','从{x}锁骨舔到耳后，在耳边喘一口气。'],['蒙眼摸人','蒙眼摸{x}从脸摸到腰，边摸边说摸到了哪。'],['隔裤抚摸','隔内裤抚摸{x}私处30秒，节奏由他喊快慢。'],['脱光站好','脱光只用手遮，站{x}面前30秒看着他。'],['裸体相拥','和{x}都脱光抱60秒，皮肤贴皮肤不许说话。'],['互脱','和{x}互相脱掉最后一件，脱完深吻。'],['手活','给{x}用手弄60秒，眼睛看着他。'],['口活','给{x}口60秒，中途抬头看着他。'],['道具','拿道具用在{x}身上60秒，档位由他定。'],['摆姿势','{x}选一个姿势，你们摆出来保持30秒。'],['主人仆人','和{x}演主人与仆人60秒，仆人跪下亲手背。'],['说最想做','和{x}各说一个今晚最想做的，挑共同的现在开始。'],['蒙眼三吻','蒙眼，{x}亲你三处，最后一处舌吻收尾。'],['私密菜单','和{x}各报三道今晚的菜，点一道立刻上。'],['最后一邀','挑一个愿望，现在就拉{x}去做。']];
 const flightStages=['挑逗','升温','脱衣','尽兴'];
-const boardCur=()=>boardAdult; // 成人飞行棋只有 18+ 版
+
+/* 心跳局的私密信封由两人各自填写，内容只保留到开封或退出。 */
+function flightSetup(){
+ const count=g.p.length;
+ const modes=['经典局','心跳局'];
+ return `<section class="nb-panel flight-setup">
+ <div class="nb-top"><div><small>NIGHT FLIGHT</small><h2>成人飞行棋</h2></div><span class="nb-badge adult">18+</span></div>
+ <div class="nb-seg">${modes.map((name,i)=>btn('flightMode:'+i,name,+g.heart===i?'on':'')).join('')}</div>
+ <div class="fn-intro"><div>${art(2)}</div><strong>${g.heart?'暗牌 · 加码 · 绝地反超':'36 格 · 四区递进'}</strong>
+ <p>${g.heart?'落地后选本区牌，或提前进入下一档，揭开隐藏的第二幕。':'固定格子对应固定任务。普通掷 6 可以连飞，每人还有两次冲刺。'}</p></div>
+ <div class="nb-row"><strong>登机名单 · ${count} 人</strong><span>${btn('minus','−','round',count<=2)} ${btn('plus','＋','round',count>=8)}</span></div>
+ <div class="nb-names">${g.p.map((n,i)=>`<label><b style="color:${planes[i]}">✈︎</b><input aria-label="玩家 ${i+1}" data-name="${i}" maxlength="8" value="${esc(n)}"></label>`).join('')}</div>
+ ${g.heart&&count===2?`<label class="fn-seal"><input type="checkbox" data-seal ${g.seal?'checked':''}><span>互写秘密邀请<small>各藏一张，飞到第 10 格后可拆</small></span></label>`:''}
+ <p class="nb-hint">清醒、自愿的成年人参与。亲密任务先征得对方同意，跳过不扣进度。</p>
+ <p class="nb-error" role="alert"></p>${primary('start','准备起飞　'+icon('next'))}</section>`;
+}
+function initFlight(){
+ const people=g.p;
+ const writing=g.heart&&people.length===2&&g.seal;
+ Object.assign(g,{
+  pos:people.map(()=>0),fuel:people.map(()=>2),chase:people.map(()=>true),
+  step:writing?'pass':'ready',dice:0,cell:-1,seconds:0,remaining:0,
+  writer:0,letters:[],lastCard:{},stats:people.map(()=>({hits:0,passes:0})),event:''
+ });
+}
+function invitation(){
+ const i=g.writer;
+ return `<section class="nb-panel center flight-setup">
+ <small>私人信封　/　0${i+1} OF 02</small>
+ ${g.step==='pass'?`<div class="fn-envelope">${flightIllustration('seal')}</div><h2>请交给 ${person(i)}</h2>
+ <p>另一位先移开视线。写完就封好，稍后在棋盘上拆开。</p>
+ ${primary('writeNote','我是 '+person(i))}`:
+ `<h2>给 ${person(1-i)} 的秘密邀请</h2>
+ <textarea class="nb-input" data-letter rows="4" maxlength="120" aria-label="秘密邀请" autocomplete="off" placeholder="写一件今晚想和对方尝试的事，也可以留空。" spellcheck="false">${esc(g.draft||'')}</textarea>
+ <p class="nb-hint">只有本局可用，封好后不能回看。</p>
+ ${actions(primary('sealNote','封好'),btn('omitNote','不写了'))}`}
+ </section>`;
+}
+function sealNote(save){
+ if(g.step!=='write')return;
+ g.letters[1-g.writer]=save?(g.draft||'').trim():'';
+ g.draft='';
+ g.step=++g.writer===2?'ready':'pass';
+}
+
 
 const lanes=[4,11,20,29];
 const planes=['#ff7456','#5dd4bd','#ffd24d','#ca94ff','#7dc1fb','#ff94bc','#c1e95d','#f6d2a4'];
@@ -471,49 +341,233 @@ function diceFace(n){
  const spots=[[],[4],[0,8],[0,4,8],[0,2,6,8],[0,2,4,6,8],[0,2,3,5,6,8]][n];
  return svg(`<rect x="7" y="9" width="67" height="67" rx="14" fill="#dea492"/><rect x="4" y="3" width="67" height="67" rx="14" fill="${paper}"/>${spots.map(i=>`<circle cx="${20+i%3*18}" cy="${19+Math.floor(i/3)*18}" r="${n===1?9:5.5}" fill="${n===1||n===4?red:ink}" stroke="none"/>`).join('')}`,'0 0 80 80');
 }
-function flightUI(){
- const t=g.turn,b=boardCur(),moving=g.step==='moving';
- const track=`<div>${routeMap()}<div class="route-info"><span>⚡ 顺风 +2</span><span>⚑ 终点 36</span><span>普通掷 6 连飞</span></div></div>`;
- let ui='';
- if(g.step==='won')ui=`<h2>${person(t)} 抵达终点</h2><p>本局共 ${g.round} 轮</p>${actions(primary('again','再飞一局'),btn('end','回大厅'))}`;
- else if(g.step==='stalled')ui=`<h2>逆风停飞</h2><p>冲刺掷出 ${g.dice} 点，这一回合停在原地。</p>${primary('done','换下一位')}`;
- else if(g.step==='task'){
-  const [title,task]=b[g.cell];
-  const caught=g.p.length===2&&g.pos[0]===g.pos[1]&&g.pos[t]>0;
-  ui=`<small>骰子 ${g.dice} 点 · 第 ${g.pos[t]} 格 · ${flightStages[Math.floor(g.cell/9)]}区${g.event?' · '+g.event:''}${g.again?' · 再飞一次':''}</small><h3>${title}</h3>
-  <div class="result"><strong>${person(t)} × ${person(g.target)}</strong><br>${esc(fill(task))}${caught?'<br>追上对方了，可以邀请对方接吻。':''}</div>
-  ${g.seconds?`<div class="nb-time">${g.remaining} 秒</div>${g.remaining?btn('clock',timer?'暂停':'开始计时','ghost'):''}`:''}
-  ${actions(primary('flightDone',g.again?'再飞一次':'完成'),btn('swap','换题'),btn('done','跳过'),btn('refuse:3','记 3 杯'))}`;
- }else ui=`<small>轮到 ${person(t)} · ${flightStages[Math.min(3,Math.floor(g.pos[t]/9))]}区</small>
- <div class="nb-die ${moving?'moving':''}">${diceFace(g.dice||5)}</div>
- ${actions(primary('roll',moving?g.event||'飞行中…':'普通起飞',moving),btn('boost',`冲刺 × ${g.fuel[t]}`,'boost',moving||!g.fuel[t]))}
- <p class="nb-hint">冲刺掷 1–2 停飞，3–6 多飞两格，不连飞。</p>`;
- return `<section class="nb-panel flight">${topbar()}<div class="flight-layout">${track}<div class="center nb-under">${ui}</div></div></section>`;
+
+/* 每区六张第二幕。只在点开时抽，换题不会提前消耗暗牌。 */
+const encores=[
+ [
+  ['差一点','和 {x} 慢慢靠近，停在快要吻到的位置。倒数十秒，谁先笑谁来邀请下一吻。',10],
+  ['耳语接力','贴近 {x} 的耳边，说一句只敢在深夜发出的消息。让对方用同样的音量回你。',15],
+  ['午夜电台','假装你只剩最后 20 秒通话时间。用一句话让 {x} 舍不得挂断电话。',20],
+  ['猜吻','和 {x} 约定三个愿意被吻的位置。闭眼猜对方会选哪一个，再睁眼揭晓。',15],
+  ['慢镜头','回到你们第一次心动的瞬间。请 {x} 按下慢放键，把那一刻重新演一遍。',20],
+  ['心跳暗号','牵住 {x} 的手。轻捏一下代表拥抱，两下代表亲吻。两人同时给出暗号，看看是否一致。',10]
+ ],[
+  ['禁吻倒数','和 {x} 贴近跳一段慢舞。倒数结束前，只能靠眼神发出邀请。',30],
+  ['换你领舞','把音乐交给 {x}。前半段由你领舞，听到对方说「换」就交换位置和节奏。',45],
+  ['背后告白','问过 {x} 后从背后轻轻拥抱，说出刚才最想多停留几秒的瞬间。',20],
+  ['危险台词','让 {x} 说一句再普通不过的话。用三种越来越暧昧的语气重复它，直到对方笑场。',25],
+  ['黑暗里的约会','坐好闭眼。请 {x} 用声音描述一场只属于今晚的约会，最后一句由你接。',30],
+  ['定格','和 {x} 选一个拥抱的姿势。定格 15 秒，倒数结束后交换谁先靠近。',15]
+ ],[
+  ['私人秀场','请 {x} 当导演，给你选一段音乐。表演一小段脱衣舞，自己决定停在哪一步。',30],
+  ['借穿一晚','邀请 {x} 把外套或衬衫借给你。穿着它，重新演一次刚才的初遇。',40],
+  ['三次心跳','请 {x} 给出三个短指令，例如「靠近」「转身」「停」。挑出你最想试的两个，按你选的顺序来。',30],
+  ['角色互换','把刚才的一幕倒过来演。换 {x} 主动开口，你负责决定这一幕怎样收尾。',30],
+  ['丝巾的秘密','把丝巾当成舞会请柬递给 {x}。接下代表一起跳舞，递回来代表想看你独舞。',35],
+  ['想象中的镜头','假装面前有台相机，和 {x} 摆出三张愈发亲密的双人封面。只摆姿势，不拍照。',20]
+ ],[
+  ['导演剪辑版','让 {x} 说出今晚最想重温的一个片段。你们各改一个细节，再演一次。',60],
+  ['交换主导','一人负责气氛，一人负责节奏。先和 {x} 说好范围，半分钟后交换。',60],
+  ['零点愿望','两人分别在对方耳边许下一个私密愿望。挑出都愿意尝试的部分，给它一分钟。',60],
+  ['最后一道门','想象在酒店走廊告别。和 {x} 各说一句让对方留下的话，再一起决定这场戏的结尾。',45],
+  ['双人盲选','你和 {x} 各自在掌心写下一个暗号，代表长吻、相拥或慢舞。一起摊开手，相同就兑现，不同就重选。',30],
+  ['暂停世界','把手机放在触手可及的地方。邀请 {x} 一起即兴跳一分钟慢舞，最后一个动作由对方决定。',60]
+ ]
+];
+function flightIllustration(type){
+ const art={
+  seal:`<rect x="25" y="42" width="150" height="102" rx="10" fill="${paper}"/><path d="M27 139L83 87M173 139L117 87M27 49L100 103L173 49"/><circle cx="100" cy="98" r="22" fill="${red}"/><path fill="${paper}" stroke="none" d="M100 111Q77 92 93 89Q97 88 100 93Q105 86 112 90Q123 96 100 111"/>`,
+  heart:`<path d="M100 152Q-22 56 52 29Q79 19 100 55Q129 14 155 32Q217 67 100 152Z" fill="#f17686" stroke-width="7"/>
+  <path d="M13 95H65L79 76L93 114L113 54L126 95H185" stroke-width="13"/><path d="M13 95H65L79 76L93 114L113 54L126 95H185" stroke="${paper}" stroke-width="6"/>`,
+  flame:`<path d="M98 14Q112 49 70 64Q59 58 56 43Q15 97 57 139Q101 178 148 137Q181 103 146 53Q147 86 128 92Q145 47 98 14Z" fill="#f54a43" stroke-width="7"/>
+  <path d="M102 83Q41 141 100 154Q150 148 126 111L111 125Z" fill="#ffcf57" stroke-width="5"/>`
+ };
+ return svg(star(19,40,.7)+star(176,119,.85)+art[type]);
+}
+const zone=position=>Math.min(3,Math.floor((Math.max(1,position)-1)/9));
+function flightDeck(key,choices){
+ const stack=g.pile[key];
+ if(!stack?.length){
+  const next=shuffle(choices);
+  if(next.length>1&&next[next.length-1]===g.lastCard[key])next.unshift(next.pop());
+  g.pile[key]=next;
+ }
+ return g.lastCard[key]=g.pile[key].pop();
+}
+function dealFlight(kind){
+ if(!g.heart||!['choose','task'].includes(g.step))return;
+ stopClock();
+ const band=zone(g.pos[g.turn]);
+ const letter=kind==='seal'&&g.pos[g.turn]>=10&&g.letters[g.turn];
+ if(kind==='seal'&&!letter)return;
+ g.cardKind=kind;g.encore=false;
+ if(letter){
+  g.letters[g.turn]='';
+  g.card=['秘密邀请',letter];g.cell=-1;
+ }else{
+  const deck=Math.min(3,band+(kind==='flame'?1:0));
+  g.cell=flightDeck('zone'+deck,range(9).map(k=>k+deck*9));
+  g.card=boardAdult[g.cell];
+ }
+ showFlightCard();
+}
+function revealEncore(){
+ if(g.step!=='task'||g.cardKind!=='flame'||g.encore)return;
+ stopClock();g.encore=true;
+ const band=zone(g.pos[g.turn]);
+ g.card=flightDeck('encore'+band,encores[band]);
+ showFlightCard();
+}
+function showFlightCard(){
+ const [,task,seconds]=g.card;
+ const m=task.match(/(\d+)\s*秒|(\d+)\s*分钟/);
+ g.seconds=g.cardKind==='seal'?0:seconds??(m?Number(m[1]||m[2]*60):0);
+ g.remaining=g.seconds;g.step='task';tone(true);
+}
+function redraw(){
+ if(g.step!=='task')return;
+ stopClock();
+ if(g.heart){
+  if(g.encore){g.encore=false;return revealEncore()}
+  return dealFlight(g.cardKind==='seal'?'heart':g.cardKind);
+ }
+ const band=Math.floor(g.cell/9);
+ setCell(band*9+(g.cell%9+1+rand(8))%9);
+}
+function flightChoice(){
+ const t=g.turn,band=zone(g.pos[t]),higher=Math.min(3,band+1);
+ const card=(kind,title,hint)=>btn('deal:'+kind,`${flightIllustration(kind)}<b>${title}</b><span>${hint}</span>`,'fn-card '+kind);
+ return `<div class="fn-caption">${person(t)} × ${person(g.target)}　·　第 ${g.pos[t]} 格</div>
+ <div class="fn-deal">${card('heart','本区牌',flightStages[band]+' · 一幕')}${card('flame','加码牌',flightStages[higher]+' · 双幕')}</div>
+ ${g.pos[t]>=10&&g.letters[t]?btn('deal:seal',flightIllustration('seal')+' 拆开对方的秘密邀请','fn-letter'):''}
+ <div class="nb-hint">两人一起选，翻开后仍可换题或跳过。</div>${btn('flightDone','跳过本轮','quiet')}`;
+}
+function flightTask(){
+ const t=g.turn,[title,task]=g.card;
+ const sealed=g.cardKind==='seal',second=g.cardKind==='flame'&&!g.encore;
+ const label=sealed?'仅此一封':g.encore?'第二幕':flightStages[Math.floor(g.cell/9)]+'区'+(second?' · 第一幕':'');
+ const clockBtn=g.seconds?btn('clock',`<span class="nb-time">${g.remaining} 秒</span>${!g.remaining?'计时结束':timer?'暂停':'开始计时'}`,'fn-watch',!g.remaining):'';
+ return `<article class="fn-task ${g.cardKind}">
+ <small>${label}　/　第 ${g.pos[t]} 格</small>
+ <h3>${esc(title)}</h3><p>${esc(sealed?task:fill(task))}</p>
+ <footer>${person(t)} × ${person(g.target)}</footer></article>
+ ${clockBtn}
+ ${second?primary('encore','揭开第二幕　'+icon('next')):''}
+ ${actions(...(second?[]:[primary('flightDone',g.again?'再飞一次':'完成')]),btn('swap','换题'),btn('flightDone','跳过','ghost'),btn('refuse:3','记 3 杯'))}`;
 }
 
+
+/* 每位玩家仅有一次追击。瞄准时不消耗机会，实际锁定或超时才结算。 */
+let aimFrame=0;
+function cancelAim(){
+ cancelAnimationFrame(aimFrame);aimFrame=0;
+ if(g.step==='aim')g.step='ready';
+}
+function canChase(){
+ return g.heart&&g.chase[g.turn]&&Math.max(...g.pos)-g.pos[g.turn]>=4;
+}
+function beginChase(){
+ if(g.step!=='ready'||!canChase())return;
+ g.step='aim';g.aimStart=performance.now();g.needle=0;
+ render();paintAim();
+}
+function paintAim(){
+ if(g.step!=='aim'||overlay||!root.isConnected)return;
+ const elapsed=performance.now()-g.aimStart;
+ if(elapsed>=5000)return lockChase();
+ g.needle=100*(1-Math.abs((elapsed%1700)/850-1));
+ const pointer=$('.fn-track i'),count=$('.fn-counter');
+ if(pointer)pointer.style.left=g.needle+'%';
+ if(count)count.textContent=((5000-elapsed)/1000).toFixed(1)+' s';
+ aimFrame=requestAnimationFrame(paintAim);
+}
+function lockChase(){
+ if(g.step!=='aim'||overlay)return;
+ const hit=performance.now()-g.aimStart<5000&&Math.abs(g.needle-50)<=10;
+ cancelAim();g.chase[g.turn]=false;g.again=false;g.dice=0;
+ const target=Math.min(35,Math.max(...g.pos)+1);
+ g.event=hit?'追击命中，飞到第 '+target+' 格':'追击落空，只飞 1 格';
+ if(hit)g.stats[g.turn].passes++;
+ fly(hit?target-g.pos[g.turn]:1,false);
+}
+function landing(){
+ const t=g.turn,n=g.pos[t];
+ if(n===36){
+  g.step='won';g.letters=[];tone(true);return;
+ }
+ if(!g.heart){setCell(n-1);return}
+ const rivals=range(g.p.length).filter(i=>i!==t&&g.pos[i]===n);
+ g.target=rivals.length?rivals[rand(rivals.length)]:other();
+ if(rivals.length){
+  g.pos[g.target]=Math.max(0,n-2);
+  g.stats[t].hits++;
+  g.event+=(g.event?' · ':'')+'截击 '+g.p[g.target]+'，退回'+(n<=2?'起点':'第 '+(n-2)+' 格');
+ }
+ g.step='choose';tone(true);
+}
+function flightReady(){
+ const t=g.turn,moving=g.step==='moving';
+ const gap=Math.max(...g.pos)-g.pos[t];
+ return `<div class="fn-caption">轮到 ${person(t)}　·　${gap?'落后 '+gap+' 格':'还差 '+(36-g.pos[t])+' 格'}</div>
+ ${g.dice||!moving?`<div class="nb-die ${moving?'moving':''}">${diceFace(g.dice||5)}</div>`:''}
+ ${actions(primary('roll',moving?'飞行中…':'普通起飞',moving),btn('boost',`冲刺 × ${g.fuel[t]}`,'boost',moving||!g.fuel[t]))}
+ ${!moving&&canChase()?btn('aim','瞄准追击　·　仅一次','fn-chase'):''}
+ <p class="nb-hint">${!moving&&canChase()?'5 秒内锁定金色区。命中飞到领跑者前一格，最远到 35，失手只飞一格。':'冲刺掷 1–2 停飞，3–6 多飞两格，不连飞。'}</p>`;
+}
+function flightUI(){
+ if(g.step==='pass'||g.step==='write')return invitation();
+ const t=g.turn,won=g.step==='won';
+ const track=`<div class="fn-map">${routeMap()}<div class="route-info"><span>⚡ 顺风 +2</span><span>${g.heart?'同格截击 −2':'⚑ 终点 36'}</span><span>普通掷 6 连飞</span></div></div>`;
+ let ui='';
+ if(won)ui=`<div class="fn-envelope">${art(2)}</div><h2>${person(t)} 抵达终点</h2>
+ <p>第 ${g.round} 回合${g.heart?'　·　截击 '+g.stats[t].hits+' 次　·　追击命中 '+g.stats[t].passes+' 次':''}</p>
+ ${actions(primary('again','再飞一局'),btn('end','回大厅'))}`;
+ else if(g.step==='aim')ui=`<small>追击　/　${person(t)}</small><h2 class="fn-counter">5.0 s</h2>
+ <div class="fn-track"><b></b><i></i></div><p>指针进入金色区时按下</p>${primary('lock','锁定目标')}`;
+ else if(g.step==='stalled')ui=`<h2>逆风停飞</h2><p>冲刺掷出 ${g.dice} 点，这一回合停在原地。</p>${primary('done','换下一位')}`;
+ else if(g.step==='choose')ui=flightChoice();
+ else if(g.step==='task')ui=flightTask();
+ else ui=flightReady();
+ const meta=[g.dice?'掷出 '+g.dice+' 点':'',g.event,g.again?'连飞已就绪':''].filter(Boolean).join(' · ');
+ return `<section class="nb-panel flight ${g.heart?'pulse':''}">${topbar()}
+ <div class="flight-layout ${g.step==='task'||g.step==='choose'?'dealing':''}">${track}
+ <div class="center nb-under">${!won&&meta?`<div class="fn-event" role="status">${esc(meta)}</div>`:''}${ui}</div></div></section>`;
+}
 function setCell(i){
- g.cell=i;g.target=other();
- const m=boardCur()[i][1].match(/(\d+)秒|1分钟/);
- g.seconds=m?Number(m[1]||60):0;g.remaining=g.seconds;g.step='task';
+ g.cell=i;g.target=other();g.card=boardAdult[i];g.cardKind='heart';g.encore=false;
+ showFlightCard();
 }
 function rollFlight(boost=false){
  if(g.step!=='ready'||(boost&&!g.fuel[g.turn]))return;
  if(boost)g.fuel[g.turn]--;
- g.step='moving';g.dice=1+rand(6);g.again=!boost&&g.dice===6;
- g.event=boost?'冲刺':'';render();
- let n=boost?(g.dice<3?0:g.dice+2):g.dice;
- let tailwind=false;
+ g.dice=1+rand(6);g.again=!boost&&g.dice===6;g.event=boost?'冲刺':'';
+ fly(boost?(g.dice<3?0:g.dice+2):g.dice,true);
+}
+function fly(steps,useLanes){
+ g.step='moving';render();
+ const id=++flow;
+ let wind=false;
+ const stride=Math.min(155,Math.floor(1100/Math.max(1,steps)));
  const tick=()=>{
-  if(boost&&g.dice<3){g.step='stalled';return render()}
-  if(n===0&&!tailwind&&lanes.includes(g.pos[g.turn])){tailwind=true;n=2;g.event='顺风 +2';tone(true)}
-  if(n>0&&g.pos[g.turn]<36){
-   n--;g.pos[g.turn]++;tone();
-   const map=$('.route');if(map)map.outerHTML=routeMap();
-   const id=++flow;delay=setTimeout(()=>{if(id===flow)tick()},155)
+  if(id!==flow)return;
+  if(!steps&&useLanes&&!wind&&lanes.includes(g.pos[g.turn])){
+   wind=true;steps=2;g.event+=(g.event?' · ':'')+'顺风 +2';tone(true);
   }
-  else{if(g.pos[g.turn]>=36){g.step='won';tone(true)}else setCell(g.pos[g.turn]-1);render()}
+  if(steps>0&&g.pos[g.turn]<36){
+   steps--;g.pos[g.turn]++;tone();
+   const map=$('.route');if(map)map.outerHTML=routeMap();
+   delay=setTimeout(tick,stride);
+  }else{landing();render()}
  };
- const id=++flow;delay=setTimeout(()=>{if(id===flow)tick()},450);
+ if(!steps){
+  delay=setTimeout(()=>{if(id===flow){g.step='stalled';render()}},450);
+ }else delay=setTimeout(tick,450);
+}
+function finishFlight(){
+ if(g.step!=='task'&&g.step!=='choose')return;
+ stopClock();g.card=null;
+ if(g.again){g.step='ready';g.dice=0;g.event='';g.again=false}
+ else nextTurn();
 }
 
 /* ---- 18+ 情趣玩法（并入真心话大冒险，不再单独成场） ---- */
@@ -558,7 +612,7 @@ function clock(){
   if(!g.remaining){stopClock();tone(true);render()}},1000);
  render();
 }
-const rules=['拖拽滑动或点中间转盘，可先猜色，猜中换下一位接招，双方仍按座次轮流转。可自定义选项（每行一个），也可玩接龙炸弹：按主题接龙传递，隐藏倒计时炸了喝一杯。','轮到谁谁选真心话或大冒险，可自加题目、抽搭档配对，也能玩默契盲猜；18+版另有情趣骰子、体位卡、场景，挑逗→难耐→高潮递进。','两人情侣最对味，任务只对对方做：蛇形36格分挑逗→升温→脱衣→尽兴四区，越往后越刺激。掷到6再飞一次，追上对方可邀请接吻，换一个只换同强度格，每人可冲刺两次，掷 1–2 停飞，3–6 多飞两格，冲刺不连飞。落在闪电格顺风前进两格。先到终点赢。只有18+成人版。','把手机平放在两人中间，各守一端。双方点准备后开始，电脑可用 A / L 键。五局三胜，平局重赛，遮屏会取消当前小局并保留比分。'];
+const rules=['拖拽滑动或点中间转盘，可先猜色，猜中换下一位接招，双方仍按座次轮流转。可自定义选项（每行一个），也可玩接龙炸弹：按主题接龙传递，隐藏倒计时炸了喝一杯。','轮到谁谁选真心话或大冒险，可自加题目、抽搭档配对，也能玩默契盲猜；18+版另有情趣骰子、体位卡、场景，挑逗→难耐→高潮递进。','36 格分四区。普通掷 6 可连飞，冲刺掷 1–2 停飞，3–6 多飞两格。落在闪电格再进两格。心跳局可抽本区牌，或升一档翻加码牌并揭开第二幕。最终落点同格会截击一人，令对方后退两格。落后至少四格可瞄准追击，每人一次，5 秒内锁定金色区即可领先一格，最远到 35，失手只进一格。追击不触发顺风或连飞。两人局可互写邀请，到第 10 格后可拆。跳过不扣进度。'];
 function render(){
  if(overlay){
   if(overlay==='handoff'){
@@ -569,13 +623,16 @@ function render(){
   ${help?rules.map((v,i)=>g.mode===undefined||i===g.mode?`<h3>${titles[i]}</h3><p>${v}</p>`:'').join('')+'<p>转盘、真心话大冒险开局可切常规版 / 18+ 成人版；成人飞行棋只有18+版。右上角可遮屏（点任意处继续）和开关音效。饮品自选，任何人都能叫停。</p>':overlay==='exit'?'<p>退出会清除本局进度。</p>':''}
   ${overlay==='hide'?'<p class="nb-hint">点任意处继续</p>':''}${actions(primary('resume',help?'知道了':'继续'),help?'':btn('end','结束本局'))}</section>`);return;
  }
- const body=g.page==='home'?lobby():g.page==='setup'?setupUI():[spinUI,truthUI,flightUI,duelUI][g.mode]();
+ const body=g.page==='home'?lobby():g.page==='setup'?setupUI():[spinUI,truthUI,flightUI][g.mode]();
  screen(header()+body);
 }
-root.addEventListener('input',e=>{const d=e.target.dataset;if(d.name!==undefined)g.p[+d.name]=e.target.value;if(d.customWheel!==undefined)g.wheelDraft=e.target.value;if(d.customQ!==undefined)g.customQDraft=e.target.value;if(d.bombTheme!==undefined)g.bombThemeDraft=e.target.value});
-function curtain(type){if(g.duel&&['armed','live'].includes(g.duel.phase))prepareRound();drag=null;stopClock();overlay=type;if(g.bombStep==='run'&&bombTimer){g.bombRemain=Math.max(0,g.bombDeadline-Date.now());clearInterval(bombTimer);bombTimer=undefined;g.bombPaused=true}render()}
+root.addEventListener('input',e=>{const d=e.target.dataset;if(d.seal!==undefined)g.seal=e.target.checked;if(d.letter!==undefined)g.draft=e.target.value;if(d.name!==undefined)g.p[+d.name]=e.target.value;if(d.customWheel!==undefined)g.wheelDraft=e.target.value;if(d.customQ!==undefined)g.customQDraft=e.target.value;if(d.bombTheme!==undefined)g.bombThemeDraft=e.target.value});
+function curtain(type){cancelAim();drag=null;stopClock();overlay=type;if(g.bombStep==='run'&&bombTimer){g.bombRemain=Math.max(0,g.bombDeadline-Date.now());clearInterval(bombTimer);bombTimer=undefined;g.bombPaused=true}render()}
 function resumeBomb(){if(g.bombPaused&&g.bombStep==='run'){g.bombPaused=false;g.bombDeadline=Date.now()+g.bombRemain;startBombTimer()}}
 root.addEventListener('pointerdown',e=>{
+ if(g.step==='aim'&&e.button===0&&e.target.closest('[data-act="lock"]')){
+  e.preventDefault();tone();lockChase();return
+ }
  const w=e.target.closest('.nb-wheel');
  if(!w||(g.wheelTab==='custom'&&g.customItems.length<2)||e.target.closest('button')||g.mode!==0||g.page!=='play'||g.busy||g.winner>=0||g.wheelTab==='bomb')return;
  const r=w.getBoundingClientRect(),cx=r.left+r.width/2,cy=r.top+r.height/2;
@@ -606,10 +663,11 @@ root.addEventListener('click',e=>{
  if(act!=='sound')tone();
  switch(act){
   case 'setup':return setup(i);
+  case 'flightMode':g.heart=i===1;break;
+  case 'writeNote':g.step='write';break;
+  case 'sealNote':case 'omitNote':sealNote(act==='sealNote');break;
   case 'edition':edition=arg;g.edition=arg;break;
   case 'start':return start();
-  case 'rematch':return newMatch();
-  case 'advance':prepareRound(true);break;
   case 'sound':sound=!sound;tone(true);b.innerHTML=icon(sound?'sound':'mute')+(sound?' 音效开':' 音效关');return;
   case 'help':case 'hide':return curtain(act);
   case 'resume':overlay='';resumeBomb();break;
@@ -645,10 +703,14 @@ root.addEventListener('click',e=>{
   }
   case 'change':question(g.kind);break;
   case 'random':question(rand(2)?'truth':'dare');break;
+  case 'aim':return beginChase();
+  case 'lock':return lockChase();
+  case 'deal':dealFlight(arg);break;
+  case 'encore':revealEncore();break;
   case 'boost':return rollFlight(true);
   case 'roll':return rollFlight();
-  case 'swap':{stopClock();const band=Math.floor(g.cell/9);const c=band*9+(g.cell%9+1+rand(8))%9;setCell(c);break}
-  case 'flightDone':if(g.again){stopClock();g.step='ready';g.dice=0}else nextTurn();break;
+  case 'swap':redraw();break;
+  case 'flightDone':finishFlight();break;
   case 'clock':return clock();
   case 'again':return setup(2);
   case 'kind':if(g.busy)break;g.kind=arg;g.act='?';g.part='?';g.card=null;g.scene=null;g.target=other();break;
