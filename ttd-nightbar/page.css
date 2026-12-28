@@ -74,12 +74,15 @@
 #nb-root .nb-q h3{font-size:25px;margin-top:20px}
 #nb-root .nb-flight{display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:start}
 #nb-root .nb-players{margin:0 0 12px;font-weight:bold;flex-wrap:wrap}
-#nb-root .nb-board{display:grid;grid-template-columns:repeat(5,1fr);gap:5px}
-#nb-root .sq{height:clamp(48px,6cqw,70px);background:#f3b459;color:#251f24;display:flex;flex-direction:column;align-items:center;justify-content:center;font:800 16px/1.2 system-ui;border-radius:10px;position:relative}
+#nb-root .nb-board{display:grid;grid-template-columns:repeat(6,1fr);gap:5px}
+#nb-root .sq{height:clamp(64px,8cqw,92px);padding:4px 2px;text-align:center;background:#f3b459;color:#251f24;display:flex;flex-direction:column;align-items:center;justify-content:center;font:800 16px/1.2 system-ui;border-radius:10px;position:relative}
 #nb-root .sq.l1{background:#81cbb6}
 #nb-root .sq.l2{background:#eb8b77}
 #nb-root .sq.l3{background:#beafe5}
 #nb-root .sq.here{outline:3px solid #fff;z-index:1}
+#nb-root .sq small{font-size:11px;opacity:.75;font-weight:700}
+#nb-root .sq em{font-style:normal;font-size:14px;font-weight:800;line-height:1.25}
+#nb-root .sq span{display:flex;gap:2px;flex-wrap:wrap;justify-content:center}
 #nb-root .pawn{display:inline-grid;place-items:center;font-size:12px;border-radius:50%;width:21px;height:21px;background:#b42543;border:1px solid white;color:white}
 #nb-root .pawn.c1{background:#1b529f;border-radius:5px}
 #nb-root .nb-die{color:var(--accent);font:90px/1.2 "Segoe UI Symbol",sans-serif}
@@ -100,8 +103,8 @@
  #nb-root .poster b{margin-top:14px;font-size:12px;padding:4px 12px}
  #nb-root .nb-art{width:min(41%,168px);right:3%}
  #nb-root .nb-flight{max-width:530px;margin:auto}
- #nb-root .sq{height:34px;flex-direction:row;gap:2px;font-size:12px;border-radius:6px}
- #nb-root .sq:has(.pawn) {font-size:0}
+ #nb-root .sq{height:58px;border-radius:8px}
+ #nb-root .sq em{font-size:12px}
  #nb-root .nb-flight .nb-panel{padding:14px}
  #nb-root .nb-flight .nb-panel>*+*{margin-top:9px}
  #nb-root .nb-die{font-size:48px}
@@ -121,3 +124,10 @@
 @media(prefers-reduced-motion:reduce){#nb-root *,#nb-root .nb-rotor{animation:none!important;transition:none!important}}
 
 #nb-root .pawn.c2{background:#1d7a4f}#nb-root .pawn.c3{background:#7a3fa0}#nb-root .pawn.c4{background:#c46a00}#nb-root .pawn.c5{background:#0e7490}#nb-root .pawn.c6{background:#be185d}#nb-root .pawn.c7{background:#4d7c0f}
+/* inner pages stimulating redo, lobby untouched */
+#nb-root .nb-panel{background:linear-gradient(160deg,#2a1a2e,#1d1420);border:1px solid #6b3a5a;border-radius:20px}
+#nb-root .result{background:#3a1f33;border:1px solid #a04a7a;color:#ffe9f3;font-size:19px}
+#nb-root .nb-q h3{font-size:26px;line-height:1.5;color:#fff0f6}
+#nb-root .nb-card{border:2px solid #a04a7a;background:linear-gradient(160deg,#4a2440,#241626)}
+#nb-root .nb-wheel{filter:drop-shadow(0 10px 24px rgba(220,80,140,.35))}
+#nb-root button.primary{background:linear-gradient(90deg,#e75480,#b04ae0);color:#fff;border:none}
