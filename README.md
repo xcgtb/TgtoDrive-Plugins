@@ -22,4 +22,4 @@ https://raw.githubusercontent.com/xcgtb/TgtoDrive-Plugins/main
 
 每个插件目录内有各自 README，`releases/` 放可直接上传的 zip。
 
-旧版/兼容插件：[strm-incremental-sync](strm-incremental-sync/) v1.2.8、[ttd-share-gate](ttd-share-gate/) v0.3.18、[tgto-aptv](tgto-aptv/) v1.3.2（APTV 电视直播：内置源 31 个分组、1939 个频道）。
+旧版/兼容插件：[strm-incremental-sync](strm-incremental-sync/) v1.2.8、[ttd-share-gate](ttd-share-gate/) v0.3.18、[tgto-aptv](tgto-aptv/) v1.3.2（APTV 电视直播：内置源 31 分组、1939 频道）。
