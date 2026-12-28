@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.29"
+__version__ = "1.10.32"
 import contextlib
 import fcntl
 import hashlib
@@ -627,6 +627,54 @@ def _pool_key(season, info, pts, qual, pref_rank=0, gap=False, offline=False):
             pref_rank,
             tuple(-x for x in rank),
             pts if pts is not None else 10 ** 9)
+
+
+def _normalize_share(url, target, code=''):
+    """分享链接归一化对齐本体契约：光鸭裸链接+password 字段
+    （本体拼 code=），链接已有 pwd/code/password 提取并剥离；
+    115 保持 password 参数、123 保持 pwd 参数。返回 (url, code)。"""
+    import urllib.parse
+    url = str(url or '').strip()
+    code = str(code or '').strip()
+    target = str(target or '').strip().lower()
+    if target == '光鸭':
+        target = 'guangya'
+    if '://' not in url or target not in ('115', '123', 'guangya'):
+        return url, code
+    parts = urllib.parse.urlsplit(url)
+    qs = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+    if target == 'guangya':
+        found = next((v for k, v in qs
+                      if k in ('code', 'pwd', 'password') and v), '')
+        code = found or code
+        qs = [(k, v) for k, v in qs
+              if k not in ('code', 'pwd', 'password')]
+        return (urllib.parse.urlunsplit(parts._replace(
+            query=urllib.parse.urlencode(qs))), code)
+    key = 'pwd' if target == '123' else 'password'
+    found = next((v for k, v in qs if k == key and v), '')
+    code = found or code
+    if code and not found:
+        qs = [(k, v) for k, v in qs if k != key] + [(key, code)]
+        url = urllib.parse.urlunsplit(parts._replace(
+            query=urllib.parse.urlencode(qs)))
+    return url, code
+
+
+def _unlock_url_code(raw_url, code=''):
+    """解锁返回解析：首行链接，提取码优先 access_code 字段，
+    缺失时从后续行「提取码: xxxx」兜底，避免第二行提取码丢失。"""
+    text = str(raw_url or '').strip()
+    lines = [x.strip() for x in text.splitlines() if x.strip()]
+    url = lines[0] if lines else ''
+    code = str(code or '').strip()
+    if not code and len(lines) > 1:
+        m = re.search(r'(?:提取码|access_code|password|code)'
+                      r'\s*[:：]?\s*([A-Za-z0-9]{4,})',
+                      ' '.join(lines[1:]), re.I)
+        if m:
+            code = m.group(1)
+    return url, code
 
 
 def _offline_on(params):
@@ -3543,24 +3591,35 @@ def chase_fix(params, context=None):
                                 ent['kind'], ent['kind']),
                              'provider': target, 'link': ent['url']})
                 elif ent['kind'] in ('pansou', 'juying'):
+                    _url, _code = _normalize_share(
+                        ent['url'], target,
+                        ent['row'].get('password')
+                        or ent['row'].get('access_code') or '')
                     body = {'source': 'plugin:ttd-%s:%s' % (
                                 ent['kind'], ent['kind']),
                             'provider': target,
                             'target_provider': target,
-                            'share_url': ent['url']}
-                    if ent['row'].get('password'):
-                        body['password'] = ent['row']['password']
+                            'share_url': _url}
+                    if _code:
+                        body['password'] = _code
                     r = req('/api/media/resources/transfer',
                             'POST', body)
                 else:
                     cand = ent['cand']
+                    _url, _code = _normalize_share(
+                        cand.get('share_url'), target,
+                        cand.get('password')
+                        or cand.get('access_code') or '')
+                    body = {'source': cand.get('source'),
+                            'provider': cand.get('provider'),
+                            'target_provider': target,
+                            'slug': cand.get('slug'),
+                            'share_url': _url or cand.get('share_url'),
+                            'candidate_item_id': ent['c']['id']}
+                    if _code and _url:
+                        body['password'] = _code
                     r = req('/api/media/resources/transfer', 'POST',
-                            {'source': cand.get('source'),
-                             'provider': cand.get('provider'),
-                             'target_provider': target,
-                             'slug': cand.get('slug'),
-                             'share_url': cand.get('share_url'),
-                             'candidate_item_id': ent['c']['id']})
+                            body)
             except Exception as exc:
                 fails.append('%s%s%s转存失败（%s分）：%s'
                              % (ent['source_label'], wash_txt, ep_txt,
@@ -3854,16 +3913,23 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                     'at': int(time.time())})
         ent['transfer_attempts'] = (
             _nonneg_int(ent.get('transfer_attempts')) or 0) + 1
+        # 光鸭裸链接+password 字段（本体拼 code=），旧账本
+        # password=/pwd= 链接在此归一化；115 保持 password 参数
+        url, code = _normalize_share(url, target, code)
+        ent['share_url'] = url
+        ent['access_code'] = code
         try:
             if str(url).lower().startswith(('magnet:', 'ed2k:')):
                 r = req('/api/media/resources/offline', 'POST',
                         {'source': 'plugin:ttd-hdhaven:hdhaven',
                          'provider': '115', 'link': url})
             else:
-                r = req('/api/media/resources/transfer', 'POST',
-                        {'source': 'plugin:ttd-hdhaven:hdhaven',
-                         'provider': target, 'target_provider': target,
-                         'share_url': url})
+                body = {'source': 'plugin:ttd-hdhaven:hdhaven',
+                        'provider': target, 'target_provider': target,
+                        'share_url': url}
+                if code:
+                    body['password'] = code
+                r = req('/api/media/resources/transfer', 'POST', body)
         except Exception as exc:
             ent['transferred'] = False
             ent['transfer_state'] = 'failed'
@@ -4006,8 +4072,6 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             continue
         _url = str(_ent['share_url'])
         _code = _ent.get('access_code') or ''
-        if _code and 'password=' not in _url:
-            _url += ('&' if '?' in _url else '?') + 'password=' + _code
         attempted_pending.add(_slug)
         do_transfer(_desc, _sid, _target, _ep, _slug, _url, _code, True,
                     season=_season, ledger_key=_key,
@@ -4481,8 +4545,6 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 # 已有链接：只重试转存，不重复解锁、不占名额、不受上限/余额拦
                 url = str(ent['share_url'])
                 code = ent.get('access_code') or ''
-                if code and 'password=' not in url:
-                    url += ('&' if '?' in url else '?') + 'password=' + code
                 do_transfer(desc, sid, target, e, slug, url, code, True,
                             season=season, ledger_key=ent_key,
                             qual=_quality_of(row, _wash_strategy(params, target)), info=info,
@@ -4543,9 +4605,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 continue
             got = got if isinstance(got, dict) else {}
             raw_url = got.get('url') or got.get('share_url') or ''
-            url = str(raw_url).strip().splitlines()[0].strip() \
-                if str(raw_url).strip() else ''
-            code = got.get('access_code') or ''
+            url, code = _unlock_url_code(
+                raw_url, got.get('access_code') or '')
             if not url:
                 ledger[ledger_key]['unlock_state'] = 'unknown'
                 ledger[ledger_key]['last_error'] = '解锁未返回分享链接'
@@ -4555,8 +4616,6 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 lines.append(desc + ' 解锁未返回分享链接，结果不明，未转存，'
                              '下轮先核对不盲目重解锁')
                 continue
-            if code and 'password=' not in url:
-                url += ('&' if '?' in url else '?') + 'password=' + code
             # 成功后立即保存链接，并按接口实际余额更新（转存成败不影响记账）
             charged = _charged_of(got)
             resp_balance = _balance_of(got)

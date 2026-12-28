@@ -1440,6 +1440,22 @@ def _share_result(url, provider, spent, code="", balance=None):
         out["balance"] = balance
     return out
 
+def _unlock_url_code(raw_url, code=""):
+    """解锁返回解析：首行链接，提取码优先 access_code 字段，
+    缺失时从后续行「提取码: xxxx」兜底，避免第二行提取码丢失。"""
+    text = str(raw_url or "").strip()
+    lines = [x.strip() for x in text.splitlines() if x.strip()]
+    url = lines[0] if lines else ""
+    code = str(code or "").strip()
+    if not code and len(lines) > 1:
+        m = re.search(r"(?:提取码|access_code|password|code)"
+                      r"\s*[:：]?\s*([A-Za-z0-9]{4,})",
+                      " ".join(lines[1:]), re.I)
+        if m:
+            code = m.group(1)
+    return url, code
+
+
 def _detail_cached(slug, token, context):
     """资源详情 30 分钟缓存：查价/认领重复点不重复打计额度接口。"""
     path = _scoped_path(context, "detail_cache.json", token=token)
@@ -1561,8 +1577,9 @@ def resolve_resource(item, action, context):
             _mark_quota(context, token)
             return _quota_resolve_result()
         raise
-    url = (data.get("url") or "").strip().splitlines()[0].strip() \
-        if data.get("url") else ""
+    url, unlock_code = _unlock_url_code(
+        data.get("url") or data.get("share_url") or "",
+        data.get("access_code") or "")
     if not url:
         raise RuntimeError("解锁未返回链接，未转存；查积分流水确认扣分。")
     balance = data.get("points_left")
@@ -1574,7 +1591,7 @@ def resolve_resource(item, action, context):
     else:
         spent = price
     entry = {"url": url, "title": _title_of(detail) if detail else "",
-             "access_code": data.get("access_code") or "",
+             "access_code": unlock_code,
              "at": int(time.time())}
     try:
         _update_json(cache_path, {},
@@ -1586,7 +1603,7 @@ def resolve_resource(item, action, context):
         return _offline_result(url, provider, action, spent,
                                balance=balance)
     return _share_result(url, provider, spent,
-                         data.get("access_code") or "", balance=balance)
+                         unlock_code, balance=balance)
 
 
 HEX32_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{32}(?![0-9a-fA-F])")

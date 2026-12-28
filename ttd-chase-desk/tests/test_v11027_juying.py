@@ -63,7 +63,7 @@ class Juying(Case):
             self.assertEqual(1, len(tr), msg)
             self.assertEqual('plugin:ttd-juying:juying', tr[0]['source'])
             self.assertEqual('115', tr[0]['provider'])
-            self.assertEqual('https://115.com/s/jy20', tr[0]['share_url'])
+            self.assertEqual('https://115.com/s/jy20?password=ab12', tr[0]['share_url'])
             self.assertEqual('ab12', tr[0]['password'])
             self.assertIn('聚影·《嫁金钗》', msg)
             led = json.loads(Path(td, 'juying_ledger.json').read_text())
@@ -152,7 +152,7 @@ class Juying(Case):
         meta = json.loads((ROOT / 'plugin.json').read_text())
         inp = [i for i in meta['inputs'] if i['name'] == 'juying_enabled']
         self.assertEqual(1, len(inp)); self.assertFalse(inp[0]['default'])
-        self.assertEqual('1.10.29', meta['version'])
+        self.assertEqual('1.10.32', meta['version'])
 
 if __name__ == '__main__':
     unittest.main()

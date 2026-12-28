@@ -1,7 +1,7 @@
 import json, os, re, urllib.parse, urllib.request
 from datetime import datetime
 
-VERSION = "0.2.9"
+VERSION = "0.2.12"
 DEFAULT_BASE = "https://pansou.259952.xyz"
 TYPE_LABEL = {"115": "115", "123": "123", "guangya": "光鸭", "magnet": "磁力", "ed2k": "ED2K"}
 SHARE_TYPES = ("115", "123", "guangya")
@@ -266,6 +266,14 @@ def handle_page_action(action, payload, context):
         for it in items:
             it["collection"] = it.pop("_coll"); it.pop("_gb", None)
             it["type_label"] = TYPE_LABEL[it["type"]]
+            if it["type"] in SHARE_TYPES:
+                # 侧栏与探索同口径：光鸭裸链接+password（本体拼 code=）
+                it["url"], _code = _normalize_share(
+                    it.get("url"), it["type"], it.get("password"))
+                if _code:
+                    it["password"] = _code
+                else:
+                    it.pop("password", None)
         return {"items": items, "kw": kw, "base": _resolve_base(params, context)}
     if action == "transfer":
         token = (params.get("token") or "").strip()
