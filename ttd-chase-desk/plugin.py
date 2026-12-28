@@ -584,6 +584,9 @@ def _mark_stopped(stopped, sid, season, ep=None):
     import time
     key = (sid, _season_key(season))
     if key in stopped:
+        if ep and not (stopped[key] or {}).get('ep'):
+            stopped[key] = {**(stopped[key] or {}), 'ep': ep}
+            return True
         return False
     stopped[key] = {'ep': ep or None, 'at': int(time.time())}
     return True
