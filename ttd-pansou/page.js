@@ -8,10 +8,17 @@
     b.addEventListener('click', function () { b.classList.toggle('on'); });
   });
   function esc(s) { var d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }
-  function copy(text) {
-    if (navigator.clipboard && navigator.clipboard.writeText) return navigator.clipboard.writeText(text);
-    var ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta);
-    ta.select(); document.execCommand('copy'); ta.remove(); return Promise.resolve();
+  async function copy(text) {
+    try { await navigator.clipboard.writeText(text); return; } catch (e) { /* iframe 可能拦截，落兜底 */ }
+    var ta = document.createElement('textarea');
+    ta.value = text; ta.readOnly = true;
+    ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select(); ta.setSelectionRange(0, text.length);
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    ta.remove();
+    if (!ok) throw new Error('copy failed');
   }
   async function search() {
     var q = kw.value.trim(); if (!q) { status.textContent = '先输入关键词'; return; }
@@ -41,8 +48,13 @@
           btns[0].disabled = false;
         });
         btns[1].addEventListener('click', function () {
-          copy(it.password ? it.url + ' 提取码:' + it.password : it.url)
-            .then(function () { TTD.notify('链接已复制', 'success'); });
+          var text = it.password ? it.url + ' 提取码:' + it.password : it.url;
+          copy(text).then(function () { TTD.notify('链接已复制', 'success'); })
+            .catch(function () {
+              TTD.notify('复制失败，请手动复制链接', 'error');
+              try { window.prompt('复制失败，请手动复制：', text); }
+              catch (e) { status.textContent = text; }
+            });
         });
         list.appendChild(el);
       });
