@@ -1,4 +1,6 @@
-# 盘搜 PanSou v0.2.7
+# 盘搜 PanSou v0.2.8
+
+- v0.2.8：修 123 分类与转存：条目回 provider/resource_type，提取码拼进链接（123 用 pwd、115 用 password），按网盘筛选只回对应类型；离线条目标 resource_type 不混网盘分类。
 
 作者 β。把开源 PanSou 盘搜接入 TgtoDrive 影视探索：打开电影/剧集详情自动检索 115、123、磁力、ED2K 资源，点转存由本体执行。
 

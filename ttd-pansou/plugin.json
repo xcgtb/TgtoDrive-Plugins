@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "ttd-pansou",
   "name": "盘搜 PanSou",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "author": "β",
   "entry": "plugin.py",
   "timeout": 30,

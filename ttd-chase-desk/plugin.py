@@ -633,6 +633,16 @@ def _offline_on(params):
     return (params or {}).get('offline_enabled') is True
 
 
+def _offline_target_ok(url, target):
+    """离线目标支持：磁力 115/123/光鸭，ED2K 仅 115/光鸭。"""
+    low = str(url or '').strip().lower()
+    if low.startswith('magnet:'):
+        return target in ('115', '123', 'guangya')
+    if low.startswith('ed2k:'):
+        return target in ('115', 'guangya')
+    return False
+
+
 def _is_offline_row(row):
     row = row if isinstance(row, dict) else {}
     url = str(row.get('share_url') or row.get('url') or row.get('link') or '').strip().lower()
@@ -3258,12 +3268,13 @@ def chase_fix(params, context=None):
                     if not isinstance(row, dict):
                         continue
                     _off = _is_offline_row(row)
+                    url = str(row.get('share_url') or row.get('url') or '').strip()
                     if _off:
-                        if not _offline_on(params) or target != '115':
+                        if not _offline_on(params) or \
+                                not _offline_target_ok(url, target):
                             continue
                     elif (row.get('provider') or '').strip() != target:
                         continue
-                    url = str(row.get('share_url') or row.get('url') or '').strip()
                     if not url or (_off and not url.lower().startswith(('magnet:', 'ed2k:'))):
                         continue
                     st['count'] += 1
@@ -3530,7 +3541,7 @@ def chase_fix(params, context=None):
                     r = req('/api/media/resources/offline', 'POST',
                             {'source': 'plugin:ttd-%s:%s' % (
                                 ent['kind'], ent['kind']),
-                             'provider': '115', 'link': ent['url']})
+                             'provider': target, 'link': ent['url']})
                 elif ent['kind'] in ('pansou', 'juying'):
                     body = {'source': 'plugin:ttd-%s:%s' % (
                                 ent['kind'], ent['kind']),
@@ -3589,7 +3600,7 @@ def chase_fix(params, context=None):
                 else '已转存'
             result = ('%s已%s%s%s，%s分：%s'
                       % (ent['source_label'], wash_txt,
-                         '离线提交到115' if ent.get('offline') else '转存', ep_txt,
+                         ('离线提交到' + target) if ent.get('offline') else '转存', ep_txt,
                          ent['pts'], msg))
             _whole_now = _stopped_now and (
                 _stop_whole(subs.get(sid) or {}, stopped)

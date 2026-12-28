@@ -1,7 +1,7 @@
-import json, os, re, urllib.request
+import json, os, re, urllib.parse, urllib.request
 from datetime import datetime
 
-VERSION = "0.2.7"
+VERSION = "0.2.8"
 DEFAULT_BASE = "https://pansou.259952.xyz"
 TYPE_LABEL = {"115": "115", "123": "123", "magnet": "磁力", "ed2k": "ED2K"}
 
@@ -192,14 +192,53 @@ def _fetch_base(base, params, kw, types, context=None):
     items.sort(key=_score, reverse=True)
     return items[:60]
 
+def _share_url_with_code(url, typ, code):
+    """提取码拼进分享链接：115 参数 password、123 参数 pwd。
+    盘搜把提取码单独放 password、链接本身不带时，本体只认
+    share_url 会缺提取码转存失败（同栖影光鸭 bug）。已有不覆盖。"""
+    url = str(url or "").strip(); code = str(code or "").strip()
+    if not code or "://" not in url or typ not in ("115", "123"):
+        return url
+    parts = urllib.parse.urlsplit(url)
+    qs = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+    key = "pwd" if typ == "123" else "password"
+    if any(k == key and v for k, v in qs):
+        return url
+    qs = [(k, v) for k, v in qs if k != key] + [(key, code)]
+    return urllib.parse.urlunsplit(parts._replace(
+        query=urllib.parse.urlencode(qs)))
+
 def run(params, context):
     return "打开侧边栏「盘搜资源」搜索，或在影视探索作品详情里看盘搜资源。"
 
 def search_resources(query, params, context):
     items = _fetch(params, query.get("title") or "", context=context)
+    want = str((query or {}).get("provider") or "").strip().lower()
+    out = []
     for it in items:
-        it.pop("type", None); it.pop("_coll", None); it.pop("_gb", None)
-    return {"items": items}
+        typ = it.pop("type", None); it.pop("_coll", None); it.pop("_gb", None)
+        # 分类字段：分享 provider=真实网盘（115/123），离线 provider=
+        # 离线目标 115、resource_type 标磁力/ED2K，不混入网盘分类
+        if typ in ("115", "123"):
+            it["provider"] = typ
+            it["url"] = _share_url_with_code(
+                it.get("url"), typ, it.get("password"))
+        elif typ in ("magnet", "ed2k"):
+            it["provider"] = "115"; it["link_type"] = "offline"
+            it["target_provider"] = "115"
+            if "离线到" not in (it.get("remark") or ""):
+                it["remark"] = ((it.get("remark") or "") +
+                                " · %s离线到115" % TYPE_LABEL[typ]).strip(" ·")
+        it["resource_type"] = typ; it["pan_type"] = typ
+        if want:
+            if want in ("115", "123") and typ != want:
+                continue
+            if want in ("magnet", "ed2k") and typ != want:
+                continue
+            if want not in ("115", "123", "magnet", "ed2k"):
+                continue
+        out.append(it)
+    return {"items": out}
 
 def handle_page_action(action, payload, context):
     payload = payload or {}
@@ -225,7 +264,9 @@ def handle_page_action(action, payload, context):
                 "source": "plugin:ttd-pansou:pansou", "provider": "115", "link": url}
         else:
             path, body = "/api/media/resources/transfer", {
-                "source": "plugin:ttd-pansou:pansou", "provider": provider, "share_url": url}
+                "source": "plugin:ttd-pansou:pansou", "provider": provider,
+                "share_url": _share_url_with_code(
+                    url, provider, payload.get("password"))}
             if payload.get("password"):
                 body["password"] = payload["password"]
         base = "http://127.0.0.1:12366"  # 插件在本体里跑，写死本地
