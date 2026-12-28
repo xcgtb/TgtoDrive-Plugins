@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.23"
+__version__ = "1.10.24"
 import contextlib
 import fcntl
 import hashlib
@@ -254,21 +254,32 @@ def _quality_rank(obj, pref):
 
 
 def _size_bytes(obj):
-    """候选体积（字节）：结构化 size/size_bytes/file_size，数字或
-    「12.3GB」字符串；拿不到返回 0（未知，不参与洗版判断）。"""
+    """候选体积（字节）：结构化 size/size_bytes/file_size。本体
+    size 常见写法「128.08G」「165.9」「34」「1.11 GB」：带 G/M/K/T
+    按 GB/MB/KB/TB，无单位小数字按 GB（本体口径），大数字
+    （>1e6）按字节；拿不到返回 0（未知，不参与洗版判断）。"""
     obj = obj if isinstance(obj, dict) else {}
     for k in ('size_bytes', 'file_size', 'size'):
         v = obj.get(k)
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
-            return int(v)
+        if isinstance(v, bool):
+            continue
+        if isinstance(v, (int, float)) and v > 0:
+            return int(v) if v > 1000000 else int(v * 1024 ** 3)
         if isinstance(v, str):
-            m = re.fullmatch(r'\s*([0-9.]+)\s*([KMGT]?B)?\s*',
-                             v, re.I)
+            m = re.fullmatch(
+                r'\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*([KMGT]B?|B)?\s*',
+                v, re.I)
             if m:
-                mult = {'': 1, 'B': 1, 'KB': 1024, 'MB': 1024 ** 2,
-                        'GB': 1024 ** 3, 'TB': 1024 ** 4}[
-                            (m.group(2) or '').upper()]
-                return int(float(m.group(1)) * mult)
+                num = float(m.group(1).replace(',', ''))
+                unit = (m.group(2) or '').upper()
+                if not unit:
+                    return int(num * 1024 ** 3) if num <= 1000000 \
+                        else int(num)
+                mult = {'B': 1, 'K': 1024, 'KB': 1024,
+                        'M': 1024 ** 2, 'MB': 1024 ** 2,
+                        'G': 1024 ** 3, 'GB': 1024 ** 3,
+                        'T': 1024 ** 4, 'TB': 1024 ** 4}[unit]
+                return int(num * mult)
     return 0
 
 
@@ -350,45 +361,79 @@ def _fetch_wash_strategies(req):
     return out
 
 
-def _quality_attrs(obj):
-    """候选画质属性（照本体洗版维度识别）：分辨率/动态范围/
-    帧率/色深/音频/编码/资源类型/发布组。"""
-    obj = obj if isinstance(obj, dict) else {}
+def _spec_parts(obj):
+    """本体结构化规格透传：technical_tags/resource_spec_tags/
+    resolution_tags/resource_specs 等现成标签（2160p/杜比视界
+    HDR/H.265/DDP/HDR10+），优先于备注文本。"""
     parts = []
-    for k in ('resolution', 'resolutions', 'source_tags', 'tags',
-              'quality', 'title', 'remark', 'release_group'):
+    for k in ('technical_tags', 'resource_spec_tags',
+              'resolution_tags', 'source_tags', 'tags'):
         v = obj.get(k)
         if isinstance(v, list):
             parts += [str(x) for x in v]
         elif v:
             parts.append(str(v))
+    for k in ('resource_specs', 'resource_specification'):
+        v = obj.get(k)
+        if isinstance(v, dict):
+            parts += [str(x) for x in v.values() if x]
+        elif isinstance(v, list):
+            parts += [str(x) for x in v]
+        elif v:
+            parts.append(str(v))
     if obj.get('dolby_vision'):
         parts.append('dolby vision')
-    text = ' '.join(parts).lower()
+    return parts
+
+
+def _quality_attrs(obj):
+    """候选画质属性（照本体洗版维度识别）：分辨率/动态范围/
+    帧率/色深/音频/编码/资源类型/发布组。先读本体结构化规格
+    透传（technical_tags/resource_specs 等），备注文本兜底补
+    结构化没给的维度（如杜比视界 P8 档位、60fps）。"""
+    obj = obj if isinstance(obj, dict) else {}
+    spec_text = ' '.join(_spec_parts(obj)).lower()
+    parts = []
+    for k in ('resolution', 'resolutions', 'quality', 'title',
+              'remark', 'release_group'):
+        v = obj.get(k)
+        if isinstance(v, list):
+            parts += [str(x) for x in v]
+        elif v:
+            parts.append(str(v))
+    text = (spec_text + ' ' + ' '.join(parts)).lower()
+    # 分辨率结构化优先：备注提一句对比版 1080p 不干扰
     resolution = 'other'
-    for name, words in (('4320p', ('4320', '8k')),
-                        ('2160p', ('2160', '4k', 'uhd')),
-                        ('1440p', ('1440', '2k')),
-                        ('1080p', ('1080',)), ('720p', ('720',)),
-                        ('sd', ('480', '576', '540'))):
-        if any(w in text for w in words):
-            resolution = name
+    for src in (spec_text, text):
+        for name, words in (('4320p', ('4320', '8k')),
+                            ('2160p', ('2160', '4k', 'uhd')),
+                            ('1440p', ('1440', '2k')),
+                            ('1080p', ('1080',)), ('720p', ('720',)),
+                            ('sd', ('480', '576', '540'))):
+            if any(w in src for w in words):
+                resolution = name
+                break
+        if resolution != 'other':
             break
     dynamic = 'other'
+    _dv = r'(?:dolby\s*vision|dovi|\bdv\b|杜比(?:视界|世界)?)'
     for name, pat in (
-            ('dovi_p7', r'dovi\s*p7|dolby\s*vision[^a-z0-9]*p7|profile\s*7'),
-            ('dovi_p5', r'dovi\s*p5|dolby\s*vision[^a-z0-9]*p5|profile\s*5'),
-            ('dovi_p8', r'dovi\s*p8|dolby\s*vision[^a-z0-9]*p8|profile\s*8'),
-            ('dovi', r'dolby\s*vision|dovi|杜比视界'),
+            ('dovi_p7', _dv + r'[\s.\-_]*p7|profile\s*7'),
+            ('dovi_p5', _dv + r'[\s.\-_]*p5|profile\s*5'),
+            ('dovi_p8', _dv + r'[\s.\-_]*p8|profile\s*8'),
+            # 杜比/DV/杜比视界/杜比世界(误写)/杜比视界HDR 都认；
+            # 杜比数字/杜比全景声是音频，不误判动态范围
+            ('dovi', r'dolby\s*vision|dovi|\bdv\b|杜比视界|杜比世界'
+                     r'|杜比(?!\s*(?:数字|全景声|音效))'),
             ('hdr10_plus', r'hdr10\s*\+|hdr10plus|hdr10\s*plus'),
-            ('hdr_vivid', r'hdr\s*vivid|菁彩'),
+            ('hdr_vivid', r'hdr[\s.\-_]*vivid|菁彩(?!声)'),
             ('hdr10', r'hdr10'),
             ('hdr', r'hdr|高动态'),
             ('sdr', r'sdr')):
         if re.search(pat, text):
             dynamic = name
             break
-    m = re.search(r'(\d{2,3})\s*fps', text)
+    m = re.search(r'(\d{2,3})\s*(?:fps|帧)', text)
     frame_rate = m.group(1) if m else 'other'
     bit_depth = 'other'
     for name in ('12bit', '10bit', '8bit'):
@@ -401,9 +446,12 @@ def _quality_attrs(obj):
             ('lossless_hd', ('truehd', 'dts-hd', 'dtshd')),
             ('lossless_pcm', ('pcm', 'flac', 'lpcm')),
             ('audio_vivid', ('audio vivid', '菁彩声')),
-            ('ddp_atmos', ('ddp atmos', 'dd+ atmos', 'atmos')),
-            ('ddp', ('ddp', 'dd+', 'eac3', 'e-ac-3')),
-            ('dts', ('dts',)), ('ac3', ('ac3', 'ac-3', 'dd5', 'dd 5')),
+            ('ddp_atmos', ('ddp atmos', 'dd+ atmos', 'atmos',
+                           '全景声')),
+            ('ddp', ('ddp', 'dd+', 'eac3', 'e-ac-3', '杜比数字+',
+                     '杜比数字＋', '杜比数字plus')),
+            ('dts', ('dts',)),
+            ('ac3', ('ac3', 'ac-3', 'dd5', 'dd 5', '杜比数字')),
             ('aac', ('aac',))):
         if any(w in text for w in words):
             audio = name
@@ -488,7 +536,10 @@ def _quality_better(new, old):
         # 末位可能是体积：规格部分先比，规格同再看体积倍数
         if nr[:-1] != orr[:-1]:
             return nr[:-1] > orr[:-1]
-        return bool(orr[-1] and nr[-1] >= orr[-1] * 1.5)
+        # 旧账本体积极小（旧版无单位体积误记字节）视为未知，
+        # 不因体积解析修复触发同规格洗版
+        return bool(orr[-1] and orr[-1] >= 1024 ** 2
+                    and nr[-1] >= orr[-1] * 1.5)
     if new.get('res', 0) < old.get('res', 0):
         return False
     if old.get('res') and new.get('res', 0) > old['res']:
@@ -1035,6 +1086,118 @@ def _derive_stopped(context, subs_by_id, cands, stopped,
                 continue
         if _mark_stopped(stopped, sid, info['season'],
                          _known_end(info) or None):
+            changed = True
+    if changed:
+        try:
+            _save_stopped(context, stopped)
+        except Exception:
+            pass
+    return changed
+
+
+def _tmdb_ended_ep(sub, episodes, detail):
+    """TMDB 完结交叉验证（纯判定）：TMDB status=Ended 且已转
+    集数无缺口齐到 TMDB 总集数才算整部完结，返回总集数；
+    拿不准返回 None 继续追。单季：某网盘已转集合覆盖
+    1..总集数；多季：每季集合从第1集连续、各季最高集之和
+    等于总集数（详情无每季集数，只能这样对账）；指定季订阅
+    只在单季时判（多季无法核该季集数）。"""
+    sub = sub or {}
+    detail = detail if isinstance(detail, dict) else {}
+    if str(detail.get('status') or '').strip().lower() != 'ended':
+        return None
+    seasons_total = _ep_int(detail.get('number_of_seasons')) or 0
+    eps_total = _ep_int(detail.get('number_of_episodes')) or 0
+    if not seasons_total or not eps_total:
+        return None
+    want = _season_key((sub.get('metadata') or {}).get('season'))
+    if want and not (seasons_total == 1 and want == 1):
+        return None
+    sid = sub.get('id')
+    targets = {t for (s, t, _season) in (episodes or {}) if s == sid}
+    for target in targets:
+        if seasons_total == 1:
+            eps, _floor, _base = _effective_episodes(
+                episodes, sid, target, 1)
+            if set(range(1, eps_total + 1)) <= eps:
+                return eps_total
+            continue
+        total = 0
+        for season in range(1, seasons_total + 1):
+            ent = (episodes or {}).get(
+                _have_key(sid, target, season)) or {}
+            eps = set(ent.get('eps') or [])
+            if not eps or eps != set(range(1, max(eps) + 1)):
+                break
+            total += max(eps)
+        else:
+            if total == eps_total:
+                return eps_total
+    return None
+
+
+def _tmdb_detail(context, sub, fetch):
+    """经本体详情接口读 TMDB 状态/总季/总集，缓存 6 小时到
+    data_dir（列表页/心跳不反复打接口）；读不到用旧缓存，
+    都没有返回 {}（不停止、继续追）。"""
+    import json, time
+    tmdb = (sub or {}).get('tmdb_id') or (sub or {}).get('external_id')
+    try:
+        tmdb = int(tmdb)
+    except (TypeError, ValueError):
+        return {}
+    media_type = (sub or {}).get('media_type') \
+        or (sub or {}).get('entity_type') or 'tv'
+    if media_type != 'tv':
+        return {}
+    path = Path((context or {}).get('data_dir') or '.') \
+        / 'chase_tmdb.json'
+    try:
+        cache = json.loads(path.read_text(encoding='utf-8'))
+    except Exception:
+        cache = {}
+    if not isinstance(cache, dict):
+        cache = {}
+    key = 'tv:%d' % tmdb
+    ent = cache.get(key) if isinstance(cache.get(key), dict) else {}
+    if ent.get('detail') and time.time() - (ent.get('at') or 0) < 21600:
+        return ent['detail']
+    try:
+        payload = fetch('/api/media/details/tmdb/tv/%d' % tmdb)
+        detail = (payload.get('data') if isinstance(payload, dict)
+                  else None) or {}
+    except Exception:
+        detail = {}
+    if not isinstance(detail, dict) or not detail.get('status'):
+        return ent.get('detail') or {}
+    keep = {k: detail.get(k) for k in (
+        'status', 'number_of_seasons', 'number_of_episodes')}
+    cache[key] = {'at': int(time.time()), 'detail': keep}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _save_json_locked(path, cache)
+    except Exception:
+        pass
+    return keep
+
+
+def _derive_stopped_tmdb(context, subs_by_id, stopped, episodes,
+                         fetch):
+    """存量派生（TMDB 路）：本体没标完结的全集包（如九门
+    S01E01-E30）靠 TMDB 权威状态对账——已转无缺口齐集且
+    TMDB Ended 总季/总集对上，记整部停止。只查已有集数
+    记录、未整停的订阅；读不到 TMDB 不停止。"""
+    changed = False
+    for sid, sub in (subs_by_id or {}).items():
+        if _stop_whole(sub, stopped):
+            continue
+        if not any(s == sid and (ent or {}).get('eps')
+                   for (s, _t, _season), ent
+                   in (episodes or {}).items()):
+            continue
+        detail = _tmdb_detail(context, sub, fetch)
+        ep = _tmdb_ended_ep(sub, episodes, detail)
+        if ep and _mark_stopped(stopped, sid, None, ep):
             changed = True
     if changed:
         try:
@@ -2274,9 +2437,11 @@ def chase_fix(params, context=None):
                           and _pep != COMPLETE_UNKNOWN_EP else set()),
                 stock_floor=progress.get(key, 0))
     if auto_stop:
-        # 存量已转全集从严派生停止（缺口未补齐不停止）
+        # 存量已转全集从严派生停止（缺口未补齐不停止）；
+        # 本体漏标完结的包再用 TMDB 权威状态交叉验证
         _derive_stopped(context, subs, cands, stopped,
                         episodes=episodes, have=have)
+        _derive_stopped_tmdb(context, subs, stopped, episodes, req)
     if progress_dirty:
         try:
             _save_progress(context, progress)
@@ -3888,9 +4053,13 @@ def _list_subs(params, context):
                         _leps or ({_lep} if _lep else set()),
                         stock_floor=_progress0.get(key, 0))
     if _complete_auto_stop(params):
-        # 存量已转全集从严派生（缺口未补齐不停止）
+        # 存量已转全集从严派生（缺口未补齐不停止）；
+        # 本体漏标完结的包再用 TMDB 权威状态交叉验证
         _derive_stopped(context, sub_by_id, cands, stopped,
                         episodes=episodes, have=have)
+        _derive_stopped_tmdb(
+            context, sub_by_id, stopped, episodes,
+            lambda p: _page_req(params, p, timeout=3))
     cache_path = data_dir / 'poster_cache.json'
     try:
         poster_cache = json.loads(cache_path.read_text(encoding='utf-8'))
