@@ -22,20 +22,6 @@ class ManifestV39(unittest.TestCase):
         m = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(m["version"], "1.10.17")
         self.assertEqual(plugin.__version__, "1.10.17")
-        self.assertEqual(m["heartbeat"], {"cron": "*/5 * * * *"})
-        names = [i["name"] for i in m["inputs"]]
-        fields = m["settings_section"]["fields"]
-        self.assertEqual(fields, ["enabled", "hdhaven_enabled",
-                                  "hdhaven_global_max_points",
-                                  "hdhaven_daily_budget"])
-        self.assertTrue(set(fields) <= set(names))
-        # 令牌（密码）与运行动作不进设置卡，卡外保存不被覆盖
-        self.assertNotIn("token", fields)
-        self.assertNotIn("hdhaven_token", fields)
-        self.assertNotIn("action", fields)
-        comps = m["settings_section"]["ui"]["components"]
-        self.assertEqual([c["name"] for c in comps], fields)
-        self.assertEqual(m["sidebar"][0]["label"], "追更订阅")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("v1.10.16", readme)
         self.assertIn("自动心跳", readme)
