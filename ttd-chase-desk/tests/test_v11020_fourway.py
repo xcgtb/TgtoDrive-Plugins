@@ -1,4 +1,4 @@
-"""v1.10.20 回归：四路追新排序、盘搜接入、洗版。"""
+"""v1.10.20 回归：三路追新排序、盘搜接入、洗版。"""
 import importlib.util
 import io
 import json
@@ -33,7 +33,7 @@ def sub():
                        'preferences': {'max_points': 10}}]}
 
 
-def tg(cid, ep, price=0, **kw):
+def re0(cid, ep, price=0, **kw):
     c = {'source': 'hdhive', 'provider': '115', 'target_provider': '115',
          'slug': 's%d' % cid, 'share_url': 'https://115.com/s/%d' % cid,
          'unlock_points': price, 'season': 1, 'episode_end': ep}
@@ -82,7 +82,7 @@ class FourWay(ChaseCase):
     def test_pansou_newest_wins_over_tg_free_older(self):
         with tempfile.TemporaryDirectory() as td:
             msg, transfers = self.run_chase(
-                [tg(1, 19, price=0)], [pansou_row(20)], td)
+                [re0(1, 19, price=0)], [pansou_row(20)], td)
             self.assertEqual(1, len(transfers), msg)
             self.assertIn('pansou', transfers[0]['source'])
             self.assertIn('盘搜·《嫁金钗》', msg)
@@ -91,14 +91,14 @@ class FourWay(ChaseCase):
     def test_pansou_zero_wins_same_episode_over_tg_paid(self):
         with tempfile.TemporaryDirectory() as td:
             msg, transfers = self.run_chase(
-                [tg(1, 20, price=5)], [pansou_row(20)], td)
+                [re0(1, 20, price=5)], [pansou_row(20)], td)
             self.assertEqual(1, len(transfers), msg)
             self.assertIn('pansou', transfers[0]['source'])
 
-    def test_tg_newest_wins_over_pansou_older(self):
+    def test_re0_newest_wins_over_pansou_older(self):
         with tempfile.TemporaryDirectory() as td:
             msg, transfers = self.run_chase(
-                [tg(1, 21, price=5)], [pansou_row(20)], td)
+                [re0(1, 21, price=5)], [pansou_row(20)], td)
             self.assertEqual(1, len(transfers), msg)
             self.assertEqual(1, transfers[0]['candidate_item_id'])
 
@@ -122,7 +122,7 @@ class FourWay(ChaseCase):
                 json.dumps({'17|115|1': 20}))
             Path(td, 'chase_quality.json').write_text(json.dumps(
                 {'17|115|1': {'episode': 20, 'res': 3, 'tag': 0,
-                              'size': 100, 'source': 'TG/Re0'}}))
+                              'size': 100, 'source': 'Re0'}}))
             msg, transfers = self.run_chase(
                 [], [pansou_row(20, resolution='2160p')], td)
             self.assertEqual(1, len(transfers), msg)
@@ -142,7 +142,7 @@ class FourWay(ChaseCase):
                 json.dumps({'17|115|1': 20}))
             Path(td, 'chase_quality.json').write_text(json.dumps(
                 {'17|115|1': {'episode': 20, 'res': 4, 'tag': 3,
-                              'size': 100, 'source': 'TG/Re0'}}))
+                              'size': 100, 'source': 'Re0'}}))
             msg, transfers = self.run_chase(
                 [], [pansou_row(20, resolution='1080p')], td)
             self.assertEqual([], transfers, msg)

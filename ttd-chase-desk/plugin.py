@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.21"
+__version__ = "1.10.22"
 import contextlib
 import fcntl
 import hashlib
@@ -381,7 +381,7 @@ def _record_quality(context, quality, key, ep, qual, source,
 
 
 def _pool_key(season, info, pts, qual, pref_rank=0):
-    """四路统一排序：追新优先（季>已知集数>未知全集包），
+    """三路统一排序：追新优先（季>已知集数>未知全集包），
     同集零分优先、其次积分低，再比画质与画质偏好；
     来源先后不作为排序依据。"""
     s = _season_key(season)
@@ -1267,7 +1267,7 @@ def _norm_title(text):
 
 
 def _pansou_fetch(params, context, subs, req, manual):
-    """盘搜检索（与 TG/栖影同轮并行）：经本体 resources/search
+    """盘搜检索（与 Re0/栖影同轮并行）：经本体 resources/search
     查 plugin:ttd-pansou:pansou，集数由本体结构化返回。
     按订阅间隔到期才查、30 分钟缓存，手动强制；报错只记
     该部失败，不影响其他来源。返回 {sid: {rows,error,skipped}}。"""
@@ -1361,7 +1361,7 @@ def _pansou_fetch(params, context, subs, req, manual):
 
 
 def _hdhaven_prefetch(params, context, subs, req, manual):
-    """栖影预取：与 TG/盘搜同轮并行查栖影候选，供四路统一排序
+    """栖影预取：与 Re0/盘搜同轮并行查栖影候选，供三路统一排序
     （最新集优先、同集零分优先），避免串行先转付费/旧集。
     只预取到期订阅，子预算/额度口径与 hdhaven_chase 一致并
     先行计数；预取不到返回 {}，由 hdhaven_chase 原路报告。"""
@@ -1479,7 +1479,7 @@ def _hdhaven_prefetch(params, context, subs, req, manual):
 def chase_fix(params, context=None):
     """追更：集数由本体识别；115/光鸭/123 多网盘分别转存、分别去重。
 
-    四路来源 TG/Re0/栖影/盘搜同轮并行检索、汇总排序：追新优先
+    三路来源 Re0/栖影/盘搜同轮并行检索、汇总排序：追新优先
     （最新集优先），同集零分/免费优先、其次积分低，来源先后不
     作为判断依据；集齐不自动停追，能识别更好版本才洗版。
     执行者唯一：本体订阅只搜候选，追更统一解锁转存。
@@ -1570,7 +1570,7 @@ def chase_fix(params, context=None):
         if _g['id'] not in _active] if only_sub is None else []
     # 检索走逐部手动 run（本体停用时 run-due 不产候选，手动 run
     # 产候选且上限0挡付费转存）：手动/单部全查，定时只查到期。
-    # 盘搜/栖影与 TG/Re0 同轮并行检索，不串行等一路没新集才查
+    # 盘搜/栖影与 Re0 同轮并行检索，不串行等一路没新集才查
     # 下一路；结果汇总后统一排序，来源先后不决定谁先转。
     from concurrent.futures import ThreadPoolExecutor as _Pool
     _bg = _Pool(max_workers=2)
@@ -1653,8 +1653,8 @@ def chase_fix(params, context=None):
                 if _q['res'] or _q['tag'] or _q['size']:
                     _record_quality(
                         context, quality, key, _known_end(info), _q,
-                        str((c.get('candidate') or {}).get('source')
-                            or 'TG/Re0'),
+                        _source_label(
+                            (c.get('candidate') or {}).get('source')),
                         _is_complete_unknown(info))
     # 栖影账本：本插件经栖影转存过的集数并入已有集数，跨来源去重
     data_dir = Path(context.get('data_dir') or '.')
@@ -1687,7 +1687,7 @@ def chase_fix(params, context=None):
             _save_complete(context, complete)
         except Exception:
             pass
-    pool = {}  # (sid,target) -> [候选条目]，四路统一排序
+    pool = {}  # (sid,target) -> [候选条目]，三路统一排序
     # 运行记录详细明细：每部剧每个网盘查了多少候选、最新集、跳过原因、积分
     detail = {}
     for _sid, _sub in subs.items():
@@ -1742,7 +1742,7 @@ def chase_fix(params, context=None):
             _src = str(cand.get('source') or c.get('source') or
                        cand.get('provider') or '').strip()
             if _src:
-                st['sources'].add(_src)
+                st['sources'].add(_source_label(_src))
             if (sid, target) in body_done:
                 _reason(st, '本体本轮已转存，不重复转')
                 continue
@@ -1800,7 +1800,7 @@ def chase_fix(params, context=None):
                 continue
             _season = _season_key(info['season'])
             pool.setdefault((sid, target), []).append({
-                'kind': 'tg', 'source_label': 'TG/Re0',
+                'kind': 're0', 'source_label': 'Re0',
                 'key': _pool_key(_season, info, pts, _qual,
                                  _quality_rank(cand, pref)),
                 'c': c, 'cand': cand, 'e': e, 'pts': pts,
@@ -1931,7 +1931,7 @@ def chase_fix(params, context=None):
         entries.sort(key=lambda x: x['key'])
 
     # ---- 栖影优先判断：栖影有更新集、或同集更便宜（含零分）时
-    # TG/盘搜先让位，栖影转完没转成再顺位兜底；反之 TG/盘搜
+    # Re0/盘搜先让位，栖影转完没转成再顺位兜底；反之 Re0/盘搜
     # 先转，栖影随后按已有集数去重。排序只看集数与积分。----
     haven_best = {}
     for sid, got in (haven_prefetch or {}).items():
@@ -2094,11 +2094,11 @@ def chase_fix(params, context=None):
     for sid in sorted(subs):
         sub = subs[sid]
         if not sub.get('enabled'):
-            lines.append('《%s》已暂停，跳过（未查 TG/Re0、栖影、盘搜）'
+            lines.append('《%s》已暂停，跳过（未查 Re0、栖影、盘搜）'
                          % sub.get('title'))
             continue
         if not _rules_of(sub):
-            lines.append('TG/Re0·《%s》跳过：网盘规则全部停用，未转存'
+            lines.append('Re0·《%s》跳过：网盘规则全部停用，未转存'
                          % sub.get('title'))
             continue
         for rule in _rules_of(sub):
@@ -2114,7 +2114,7 @@ def chase_fix(params, context=None):
             if st.get('latest_complete'):
                 latest = (latest + '、全集（集数未知）'
                           if _le else '全集（集数未知）')
-            src = '、'.join(sorted(st['sources'])) or 'TG/Re0'
+            src = '、'.join(sorted(st['sources'])) or 'Re0'
             pts_txt = ('新集候选最低%s分，上限%s分'
                        % (st['min_pts'], st['cap'])
                        if st['min_pts'] is not None
@@ -2131,7 +2131,7 @@ def chase_fix(params, context=None):
                     for k, v in st['reasons'].items()) or '无新集'
                 result = '无新集，跳过：' + why
             lines.append(
-                'TG/Re0·《%s》→%s：来源%s，候选%d条，最新%s，已有%s，'
+                'Re0·《%s》→%s：来源%s，候选%d条，最新%s，已有%s，'
                 '%s；%s' % (sub.get('title'), disk_label.get(target, target),
                             src, st['count'], latest, st['have'],
                             pts_txt, result))
@@ -2167,7 +2167,7 @@ def chase_fix(params, context=None):
                            disk_label, req, ledger, ledger_path,
                            complete, quality=quality,
                            prefetched=haven_prefetch)
-    # 栖影让位兜底：栖影没转成（失败/跳过）时顺位转 TG/盘搜候选
+    # 栖影让位兜底：栖影没转成（失败/跳过）时顺位转 Re0/盘搜候选
     for bkey in sorted(defer):
         sid, target = bkey
         entries = [e for e in pool.get(bkey, [])
@@ -2759,7 +2759,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                               row, info, price, owned, cost))
             # 先过滤不可用候选再选：最新集超限/未知价/余额不足时
             # 改选可用新集；排序季>已知集数>未知全集包>画质>价格
-            # 四路统一口径：追新优先，同集零分优先、其次积分低
+            # 三路统一口径：追新优先，同集零分优先、其次积分低
             cands.sort(key=lambda x: _pool_key(
                 x[0], x[5], x[8], _quality_of(x[4]), x[2]))
             def _is_new(c):
@@ -3379,8 +3379,6 @@ def _source_label(source):
         return 'Re0'
     if 'hdhaven' in s:
         return '栖影'
-    if s.lower() in ('tg', 'telegram') or 'telegram' in s.lower():
-        return 'TG'
     return s or '未知来源'
 
 

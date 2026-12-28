@@ -60,7 +60,7 @@ def http_error(url, code, payload):
         url, code, 'err', {}, io.BytesIO(json.dumps(payload).encode()))
 
 
-# ---------------- TG/Re0（chase_fix）----------------
+# ---------------- Re0（chase_fix）----------------
 
 def tg_sub(pref=MISSING, rules=MISSING, **kw):
     sub = {'id': 1, 'title': '测试剧', 'enabled': True,

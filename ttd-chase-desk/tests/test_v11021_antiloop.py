@@ -37,7 +37,7 @@ def sub(**kw):
     return s
 
 
-def tg(cid, ep, price=0, season=1, **kw):
+def re0(cid, ep, price=0, season=1, **kw):
     c = {'source': 'hdhive', 'provider': '115', 'target_provider': '115',
          'slug': 's%d' % cid, 'share_url': 'https://115.com/s/%d' % cid,
          'unlock_points': price, 'season': season, 'episode_end': ep}
@@ -101,9 +101,9 @@ class DueGate(Case):
         with tempfile.TemporaryDirectory() as td:
             self.seed(td, {'17|115|': 30},
                       {'17|115|': {'episode': 30, 'res': 3, 'tag': 0,
-                                    'size': 100, 'source': 'TG/Re0'}})
+                                    'size': 100, 'source': 'Re0'}})
             msg, transfers, searches, runs = self.run_chase(
-                [tg(1, None, price=4, season=None, is_complete=True,
+                [re0(1, None, price=4, season=None, is_complete=True,
                     resolution='2160p')],
                 [pansou_row(26)], td,
                 the_sub=sub(next_check_at=future))
@@ -118,8 +118,8 @@ class DueGate(Case):
         with tempfile.TemporaryDirectory() as td:
             self.seed(td, {'17|115|1': 20},
                       {'17|115|1': {'episode': 20, 'res': 3, 'tag': 0,
-                                     'size': 100, 'source': 'TG/Re0'}})
-            cand = [tg(1, 20, price=4, resolution='2160p')]
+                                     'size': 100, 'source': 'Re0'}})
+            cand = [re0(1, 20, price=4, resolution='2160p')]
             msg, transfers, _, _ = self.run_chase(cand, [], td)
             self.assertEqual(1, len(transfers), msg)
             msg, transfers, searches, runs = self.run_chase(cand, [], td)
@@ -132,7 +132,7 @@ class DueGate(Case):
                   + timedelta(hours=5)).isoformat()
         with tempfile.TemporaryDirectory() as td:
             msg, transfers, _, _ = self.run_chase(
-                [tg(1, 21, price=0)], [], td,
+                [re0(1, 21, price=0)], [], td,
                 params={'manual_force': True},
                 the_sub=sub(next_check_at=future))
             self.assertEqual(1, len(transfers), msg)
@@ -144,9 +144,9 @@ class QualityBaseline(Case):
         with tempfile.TemporaryDirectory() as td:
             self.seed(td, {'17|115|': 30},
                       {'17|115|': {'episode': 30, 'res': 3, 'tag': 0,
-                                    'size': 100, 'source': 'TG/Re0'}},
+                                    'size': 100, 'source': 'Re0'}},
                       {'17|115|': 30})
-            cand = [tg(1, None, price=4, season=None, is_complete=True,
+            cand = [re0(1, None, price=4, season=None, is_complete=True,
                        resolution='2160p')]
             msg, transfers, _, _ = self.run_chase(
                 cand, [], td, params={'manual_force': True})
@@ -164,7 +164,7 @@ class QualityBaseline(Case):
                 'episode': 30, 'res': 3, 'tag': 0, 'size': 100}}
             plugin._record_quality(
                 {'data_dir': td}, quality, (17, '115', None), 0,
-                {'res': 4, 'tag': 4, 'size': 200}, 'TG/Re0', True)
+                {'res': 4, 'tag': 4, 'size': 200}, 'Re0', True)
             ent = quality[(17, '115', None)]
             self.assertEqual(30, ent['episode'])
             self.assertEqual(4, ent['res'])
@@ -180,11 +180,11 @@ class CrossBucket(Case):
             self.assertEqual([], transfers, msg)
             self.assertIn('已有集数高于候选', msg)
 
-    def test_tg_s01_low_blocked_by_unknown_progress(self):
+    def test_re0_s01_low_blocked_by_unknown_progress(self):
         with tempfile.TemporaryDirectory() as td:
             self.seed(td, {'17|115|': 30})
             msg, transfers, _, _ = self.run_chase(
-                [tg(1, 26, price=0)], [], td,
+                [re0(1, 26, price=0)], [], td,
                 params={'manual_force': True})
             self.assertEqual([], transfers, msg)
 
@@ -192,7 +192,7 @@ class CrossBucket(Case):
         with tempfile.TemporaryDirectory() as td:
             self.seed(td, {'17|115|': 24})
             msg, transfers, _, _ = self.run_chase(
-                [tg(1, 1, price=0, season=2)], [], td,
+                [re0(1, 1, price=0, season=2)], [], td,
                 params={'manual_force': True})
             self.assertEqual(1, len(transfers), msg)
 
