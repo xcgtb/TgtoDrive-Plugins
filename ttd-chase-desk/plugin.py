@@ -2513,9 +2513,9 @@ def _pansou_fetch(params, context, subs, req, manual):
         sub = subs[sid]
         if not sub.get('enabled'):
             continue
-        if not any(r['target_provider'] in ('115', '123')
+        if not any(r['target_provider'] in ('115', '123', 'guangya')
                    for r in _rules_of(sub)):
-            out[sid] = {'rows': [], 'skipped': '盘搜只查 115/123，'
+            out[sid] = {'rows': [], 'skipped': '盘搜只查 115/123/光鸭，'
                         '本订阅网盘不在内'}
             continue
         try:
@@ -3234,7 +3234,7 @@ def chase_fix(params, context=None):
                 'cand_eps': _cand_eps,
                 'comp_unknown': _is_complete_unknown(info),
                 'wash': _wash, 'qual': _qual, 'info': info})
-    # ---- 盘搜候选入池（只接 115/123 分享，磁力/ED2K 不进）----
+    # ---- 盘搜候选入池（115/123/光鸭分享，离线开关开才进）----
     pansou_detail = {}
     if params.get('pansou_enabled', True) is False:
         pansou_lines = ['盘搜联动已关闭，跳过']
@@ -3258,7 +3258,7 @@ def chase_fix(params, context=None):
             rows = got.get('rows') or []
             for rule in _rules_of(sub):
                 target = rule['target_provider']
-                if target not in ('115', '123'):
+                if target not in ('115', '123', 'guangya'):
                     continue
                 st = {'count': 0, 'latest': (-1, 0), 'reasons': {},
                       'have': _have_text(have, sid, target, complete)}

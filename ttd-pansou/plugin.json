@@ -2,11 +2,11 @@
   "schema_version": 1,
   "id": "ttd-pansou",
   "name": "盘搜 PanSou",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "author": "β",
   "entry": "plugin.py",
   "timeout": 30,
-  "description": "盘搜资源接入影视探索和侧边栏，检索115/123/磁力/ED2K并转存。",
+  "description": "盘搜资源接入影视探索和侧边栏，检索115/123/光鸭/磁力/ED2K并转存。",
   "inputs": [
     {
       "name": "api_base",
@@ -25,6 +25,12 @@
       "name": "enable_123",
       "type": "switch",
       "label": "123资源",
+      "default": true
+    },
+    {
+      "name": "enable_guangya",
+      "type": "switch",
+      "label": "光鸭资源",
       "default": true
     },
     {

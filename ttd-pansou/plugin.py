@@ -1,9 +1,10 @@
 import json, os, re, urllib.parse, urllib.request
 from datetime import datetime
 
-VERSION = "0.2.8"
+VERSION = "0.2.9"
 DEFAULT_BASE = "https://pansou.259952.xyz"
-TYPE_LABEL = {"115": "115", "123": "123", "magnet": "磁力", "ed2k": "ED2K"}
+TYPE_LABEL = {"115": "115", "123": "123", "guangya": "光鸭", "magnet": "磁力", "ed2k": "ED2K"}
+SHARE_TYPES = ("115", "123", "guangya")
 
 OLD_DEFAULTS = {DEFAULT_BASE, "https://so.252035.xyz"}
 
@@ -42,7 +43,7 @@ def _resolve_base(params, context=None):
 
 def _types(params, wanted=None):
     out = []
-    for t in ("115", "123", "magnet", "ed2k"):
+    for t in ("115", "123", "guangya", "magnet", "ed2k"):
         if wanted is not None and t not in wanted:
             continue
         if params.get("enable_" + t, True):
@@ -128,6 +129,8 @@ def _score(it):
         s += 40
     elif it["type"] == "123":
         s += 30
+    elif it["type"] == "guangya":
+        s += 35
     elif it["type"] == "magnet":
         s += 10
     tags = it.get("source_tags") or []
@@ -193,15 +196,15 @@ def _fetch_base(base, params, kw, types, context=None):
     return items[:60]
 
 def _share_url_with_code(url, typ, code):
-    """提取码拼进分享链接：115 参数 password、123 参数 pwd。
+    """提取码拼进分享链接：115 password、123 pwd、光鸭 code。
     盘搜把提取码单独放 password、链接本身不带时，本体只认
     share_url 会缺提取码转存失败（同栖影光鸭 bug）。已有不覆盖。"""
     url = str(url or "").strip(); code = str(code or "").strip()
-    if not code or "://" not in url or typ not in ("115", "123"):
+    if not code or "://" not in url or typ not in SHARE_TYPES:
         return url
     parts = urllib.parse.urlsplit(url)
     qs = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
-    key = "pwd" if typ == "123" else "password"
+    key = {"123": "pwd", "guangya": "code"}.get(typ, "password")
     if any(k == key and v for k, v in qs):
         return url
     qs = [(k, v) for k, v in qs if k != key] + [(key, code)]
@@ -217,9 +220,9 @@ def search_resources(query, params, context):
     out = []
     for it in items:
         typ = it.pop("type", None); it.pop("_coll", None); it.pop("_gb", None)
-        # 分类字段：分享 provider=真实网盘（115/123），离线 provider=
+        # 分类字段：分享 provider=真实网盘（115/123/光鸭），离线 provider=
         # 离线目标 115、resource_type 标磁力/ED2K，不混入网盘分类
-        if typ in ("115", "123"):
+        if typ in SHARE_TYPES:
             it["provider"] = typ
             it["url"] = _share_url_with_code(
                 it.get("url"), typ, it.get("password"))
@@ -231,11 +234,9 @@ def search_resources(query, params, context):
                                 " · %s离线到115" % TYPE_LABEL[typ]).strip(" ·")
         it["resource_type"] = typ; it["pan_type"] = typ
         if want:
-            if want in ("115", "123") and typ != want:
+            if want in SHARE_TYPES + ("magnet", "ed2k") and typ != want:
                 continue
-            if want in ("magnet", "ed2k") and typ != want:
-                continue
-            if want not in ("115", "123", "magnet", "ed2k"):
+            if want not in SHARE_TYPES + ("magnet", "ed2k"):
                 continue
         out.append(it)
     return {"items": out}
@@ -258,7 +259,7 @@ def handle_page_action(action, payload, context):
         if not token:
             return {"error": "先在插件设置填 OpenAPI 令牌才能侧边栏转存，或复制链接到影视探索转存。"}
         url = (payload.get("url") or "").strip()
-        provider = payload.get("type") or "115"
+        provider = {"光鸭": "guangya"}.get(payload.get("type"), payload.get("type") or "115")
         if provider in ("magnet", "ed2k"):
             path, body = "/api/media/resources/offline", {
                 "source": "plugin:ttd-pansou:pansou", "provider": "115", "link": url}
