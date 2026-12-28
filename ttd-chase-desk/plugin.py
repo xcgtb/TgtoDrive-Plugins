@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.26"
+__version__ = "1.10.27"
 import contextlib
 import fcntl
 import hashlib
@@ -2551,8 +2551,129 @@ def _pansou_fetch(params, context, subs, req, manual):
     return out
 
 
+def _juying_provider(row):
+    """聚影条目网盘：本体补齐的 provider 优先，否则按链接域名判
+    115/光鸭；磁力/电驴返回 offline，认不出返回空。"""
+    row = row if isinstance(row, dict) else {}
+    url = str(row.get('share_url') or row.get('url')
+              or row.get('link') or '').strip()
+    low = url.lower()
+    if low.startswith(('magnet:', 'ed2k:')):
+        return 'offline', url
+    prov = str(row.get('provider') or row.get('target_provider')
+               or '').strip().lower()
+    if prov in ('115', 'guangya'):
+        return prov, url
+    host = low.split('/')[2] if '://' in low else ''
+    if '115.com' in host or '115cdn' in host:
+        return '115', url
+    if 'guangyapan.com' in host or 'guangya' in host:
+        return 'guangya', url
+    return '', url
+
+
+def _juying_fetch(params, context, subs, req, manual):
+    """聚影检索：经本体 resources/search 查
+    plugin:ttd-juying:juying，串行单并发防限流（聚影规范
+    同时最多 1 请求）；按订阅间隔到期才查、30 分钟缓存，
+    手动强制。没填 Key（未配置/unauthorized）记跳过不刷屏，
+    报错只记该部，不影响其他来源。只接 115/光鸭。"""
+    import json, time
+    if params.get('juying_enabled') is not True:
+        return {}
+    data_dir = Path((context or {}).get('data_dir') or '.')
+    state_path = data_dir / 'juying_state.json'
+    try:
+        state = json.loads(state_path.read_text(encoding='utf-8'))
+    except Exception:
+        state = {}
+    if not isinstance(state, dict):
+        state = {}
+    last_check = state.get('last_check') if isinstance(
+        state.get('last_check'), dict) else {}
+    cache = state.get('cache') if isinstance(
+        state.get('cache'), dict) else {}
+    now = int(time.time())
+    out, todo = {}, []
+    for sid in sorted(subs):
+        sub = subs[sid]
+        if not sub.get('enabled'):
+            continue
+        if not any(r['target_provider'] in ('115', 'guangya')
+                   for r in _rules_of(sub)):
+            out[sid] = {'rows': [], 'skipped': '聚影只查 115/光鸭，'
+                        '本订阅网盘不在内'}
+            continue
+        try:
+            interval = max(30, min(int(
+                sub.get('interval_minutes') or 360), 10080))
+        except (TypeError, ValueError):
+            interval = 360
+        hit = cache.get(str(sid)) or {}
+        if not manual and hit.get('rows') is not None \
+                and now - int(hit.get('at') or 0) < 1800:
+            out[sid] = {'rows': hit['rows']}
+            continue
+        if not manual and now - int(last_check.get(str(sid)) or 0) \
+                < interval * 60:
+            out[sid] = {'rows': [], 'skipped':
+                        '未到检查间隔（每%d分钟查），本轮未查' % interval}
+            continue
+        todo.append(sid)
+    # 串行逐部查，绝不并发（聚影单并发规范）
+    for sid in todo:
+        sub = subs[sid]
+        body = {'title': sub.get('title') or '',
+                'media_type': sub.get('media_type') or 'tv',
+                'sources': ['plugin:ttd-juying:juying']}
+        tmdb = sub.get('tmdb_id') or sub.get('external_id')
+        try:
+            body['tmdb_id'] = int(tmdb)
+        except (TypeError, ValueError):
+            pass
+        try:
+            resp = req('/api/media/resources/search', 'POST', body)
+        except Exception as exc:
+            out[sid] = {'rows': [], 'error': str(exc)}
+            continue
+        data = resp.get('data') if isinstance(resp, dict) else None
+        if not isinstance(data, dict):
+            out[sid] = {'rows': [], 'error': '聚影返回格式异常'}
+            continue
+        errs = data.get('errors') or []
+        if errs:
+            err = errs[0] if isinstance(errs[0], dict) else {}
+            text = str(err.get('error') or err.get('code')
+                       or err.get('error_code') or errs)
+            low = text.lower()
+            if any(k in low for k in ('unauthorized', 'api_key',
+                   'api key', 'not_configured', '未配置', '未填',
+                   'no_key', 'missing_key')):
+                out[sid] = {'rows': [], 'skipped':
+                            '聚影未填 Key，跳过'}
+            else:
+                out[sid] = {'rows': [], 'error': text}
+            continue
+        rows = data.get('items') or []
+        out[sid] = {'rows': rows}
+        last_check[str(sid)] = now
+        cache[str(sid)] = {'at': now, 'rows': rows}
+    if todo:
+        if len(cache) > 30:
+            for k in sorted(cache, key=lambda k: cache[k].get(
+                    'at', 0))[:-30]:
+                cache.pop(k, None)
+        try:
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            _save_json_locked(state_path, {
+                'last_check': last_check, 'cache': cache})
+        except Exception:
+            pass
+    return out
+
+
 def _hdhaven_prefetch(params, context, subs, req, manual):
-    """栖影预取：与 Re0/盘搜同轮并行查栖影候选，供三路统一排序
+    """栖影预取：与 Re0/盘搜同轮并行查栖影候选，供四路统一排序
     （补缺口优先、最新集优先、同集高画质优先），避免串行先转付费/旧集。
     只预取到期订阅，子预算/额度口径与 hdhaven_chase 一致并
     先行计数；预取不到返回 {}，由 hdhaven_chase 原路报告。"""
@@ -2670,7 +2791,7 @@ def _hdhaven_prefetch(params, context, subs, req, manual):
 def chase_fix(params, context=None):
     """追更：集数由本体识别；115/光鸭/123 多网盘分别转存、分别去重。
 
-    三路来源 Re0/栖影/盘搜同轮并行检索、汇总排序：补缺口优先、追新其次
+    四路来源 Re0/栖影/盘搜/聚影同轮检索（聚影串行）、汇总排序：补缺口优先、追新其次
     （最新集优先），同集零分/免费优先、其次积分低，来源先后不
     作为判断依据；完结自动停止默认开（从严判定，全集成功转存
     才停），关掉后集齐继续追更洗版。
@@ -2774,8 +2895,10 @@ def chase_fix(params, context=None):
     # 盘搜/栖影与 Re0 同轮并行检索，不串行等一路没新集才查
     # 下一路；结果汇总后统一排序，来源先后不决定谁先转。
     from concurrent.futures import ThreadPoolExecutor as _Pool
-    _bg = _Pool(max_workers=2)
+    _bg = _Pool(max_workers=3)
     _pansou_fut = _bg.submit(_pansou_fetch, params, context, subs,
+                             req, manual)
+    _juying_fut = _bg.submit(_juying_fetch, params, context, subs,
                              req, manual)
     _haven_fut = _bg.submit(_hdhaven_prefetch, params, context, subs,
                             req, manual)
@@ -2799,6 +2922,10 @@ def chase_fix(params, context=None):
         pansou_rows = _pansou_fut.result()
     except Exception:
         pansou_rows = {}
+    try:
+        juying_rows = _juying_fut.result()
+    except Exception:
+        juying_rows = {}
     try:
         haven_prefetch = _haven_fut.result()
     except Exception:
@@ -2927,6 +3054,33 @@ def chase_fix(params, context=None):
                               and _pseason == _season_key(
                                   ent.get('season')) else set()),
                     stock_floor=progress.get(key, 0))
+    # 聚影账本已转集数并入集合（分类前，跨来源补缺口去重）
+    juying_ledger_path = data_dir / 'juying_ledger.json'
+    try:
+        juying_ledger = json.loads(
+            juying_ledger_path.read_text(encoding='utf-8'))
+    except Exception:
+        juying_ledger = {}
+    if not isinstance(juying_ledger, dict):
+        juying_ledger = {}
+    for ent in juying_ledger.values():
+        if isinstance(ent, dict) and ent.get('transferred'):
+            _jep = _ep_int(ent.get('episode')) or 0
+            for _jseason, _jeps in _ledger_eps_by_season(ent).items():
+                key = _have_key(ent.get('subscription_id'),
+                                ent.get('target'), _jseason)
+                if _jeps:
+                    have[key] = max(have.get(key, 0), max(_jeps))
+                elif _jseason == _season_key(ent.get('season')) \
+                        and _jep and _jep != COMPLETE_UNKNOWN_EP:
+                    have[key] = max(have.get(key, 0), _jep)
+                _record_episodes(
+                    context, episodes, key,
+                    _jeps or ({_jep} if _jep
+                              and _jep != COMPLETE_UNKNOWN_EP
+                              and _jseason == _season_key(
+                                  ent.get('season')) else set()),
+                    stock_floor=progress.get(key, 0))
     if auto_stop:
         # 存量已转全集从严派生停止（缺口未补齐不停止）；
         # 本体漏标完结的包再用 TMDB 权威状态交叉验证
@@ -2943,7 +3097,7 @@ def chase_fix(params, context=None):
             _save_complete(context, complete)
         except Exception:
             pass
-    pool = {}  # (sid,target) -> [候选条目]，三路统一排序
+    pool = {}  # (sid,target) -> [候选条目]，四路统一排序
     # 运行记录详细明细：每部剧每个网盘查了多少候选、最新集、跳过原因、积分
     detail = {}
     for _sid, _sub in subs.items():
@@ -3152,6 +3306,103 @@ def chase_fix(params, context=None):
                         'cand_eps': _cand_eps,
                         'comp_unknown': _is_complete_unknown(info),
                         'wash': _wash, 'qual': _qual, 'info': info})
+    # ---- 聚影候选入池（只接 115/光鸭分享，磁力/电驴跳过）----
+    juying_detail = {}
+    if params.get('juying_enabled') is not True:
+        juying_lines = ['聚影联动已关闭，跳过']
+    else:
+        juying_lines = []
+        for sid in sorted(subs):
+            sub = subs[sid]
+            if not sub.get('enabled'):
+                continue
+            got = juying_rows.get(sid)
+            if got is None:
+                continue
+            if got.get('error'):
+                juying_lines.append('聚影·《%s》查询失败：%s'
+                                    % (sub.get('title'), got['error']))
+                continue
+            if got.get('skipped'):
+                juying_lines.append('聚影·《%s》跳过：%s'
+                                    % (sub.get('title'), got['skipped']))
+                continue
+            rows = got.get('rows') or []
+            for rule in _rules_of(sub):
+                target = rule['target_provider']
+                if target not in ('115', 'guangya'):
+                    continue
+                st = {'count': 0, 'latest': (-1, 0), 'reasons': {},
+                      'have': _have_text(have, sid, target, complete)}
+                juying_detail[(sid, target)] = st
+                pref = {**_pref_dict(sub), **_pref_dict(rule)}
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
+                    prov, url = _juying_provider(row)
+                    if prov != target or not url:
+                        continue
+                    st['count'] += 1
+                    if _norm_title(sub.get('title')) not in _norm_title(
+                            row.get('title')):
+                        _reason(st, '剧名不符')
+                        continue
+                    info = _row_episode(row)
+                    e = info['end']
+                    _season = _season_key(info['season'])
+                    if _is_complete_unknown(info):
+                        st['latest_complete'] = True
+                    elif e:
+                        st['latest'] = max(
+                            st['latest'],
+                            (-1 if _season is None else _season, e))
+                    if _all_segments_blocked(
+                            info, _candidate_text(row), sub,
+                            stopped, auto_stop):
+                        _reason(st, '该季已完结已停止'
+                                if auto_stop else '季号不符')
+                        continue
+                    if (juying_ledger.get(url) or {}).get('transferred'):
+                        _reason(st, '该链接已转存')
+                        continue
+                    sharer = (pref.get('sharer') or '').strip()
+                    if sharer and sharer not in (row.get('sharer') or ''):
+                        _reason(st, '分享者不符')
+                        continue
+                    kws = pref.get('must_contain') or \
+                        rule.get('must_contain') or []
+                    text = ' '.join(str(row.get(k) or '') for k in
+                                    ('title', 'remark'))
+                    if kws and not all(k.lower() in text.lower()
+                                       for k in kws):
+                        _reason(st, '必含关键词不符')
+                        continue
+                    if not e:
+                        _reason(st, '集数未知')
+                        continue
+                    _qual = _quality_of(row, _wash_strategy(params, target))
+                    _kind, _cand_eps, _gaps = _classify_segments(
+                        info, _candidate_text(row), episodes, sid,
+                        target, have, _qual, quality, complete,
+                        stopped=stopped, auto_stop=auto_stop,
+                        sub=sub)
+                    _wash = _kind == 'wash'
+                    if _kind == 'skip':
+                        _reason(st, '已有集数高于候选且不覆盖缺口')
+                        continue
+                    if (sid, target) in body_done and _kind != 'gap':
+                        _reason(st, '本体本轮已转存，不重复转')
+                        continue
+                    pool.setdefault((sid, target), []).append({
+                        'kind': 'juying', 'source_label': '聚影',
+                        'key': _pool_key(_season, info, 0, _qual,
+                                         _quality_rank(row, pref),
+                                         gap=_kind == 'gap'),
+                        'row': row, 'url': url, 'e': e, 'pts': 0,
+                        'season': _season, 'gap': _kind == 'gap',
+                        'cand_eps': _cand_eps,
+                        'comp_unknown': _is_complete_unknown(info),
+                        'wash': _wash, 'qual': _qual, 'info': info})
     for entries in pool.values():
         entries.sort(key=lambda x: x['key'])
 
@@ -3206,7 +3457,7 @@ def chase_fix(params, context=None):
 
     lines = list(not_due_lines)
     if manual:
-        lines.append('手动立即追更：栖影/盘搜不受检查间隔限制，'
+        lines.append('手动立即追更：栖影/盘搜/聚影不受检查间隔限制，'
                      '积分/额度/暂停/去重照常')
     if run_due_err is not None:
         lines.append('本体检索失败（%s）：以下为已有候选结果，'
@@ -3246,8 +3497,9 @@ def chase_fix(params, context=None):
                         str(x) for x in _miss[:10])
             wash_txt = '洗版' if ent['wash'] else ''
             try:
-                if ent['kind'] == 'pansou':
-                    body = {'source': 'plugin:ttd-pansou:pansou',
+                if ent['kind'] in ('pansou', 'juying'):
+                    body = {'source': 'plugin:ttd-%s:%s' % (
+                                ent['kind'], ent['kind']),
                             'provider': target,
                             'target_provider': target,
                             'share_url': ent['url']}
@@ -3276,8 +3528,13 @@ def chase_fix(params, context=None):
                 quality, sid, target, ent['info'], _txt_ent,
                 ent.get('cand_eps') or {}, qual=ent['qual'],
                 source=ent['source_label'])
-            if ent['kind'] == 'pansou':
-                pansou_ledger[ent['url']] = {
+            if ent['kind'] in ('pansou', 'juying'):
+                _led = (pansou_ledger if ent['kind'] == 'pansou'
+                        else juying_ledger)
+                _led_path = (pansou_ledger_path
+                             if ent['kind'] == 'pansou'
+                             else juying_ledger_path)
+                _led[ent['url']] = {
                     'transferred': True, 'subscription_id': sid,
                     'target': target, 'season': ent['season'],
                     'episodes': sorted(_flatten_eps(
@@ -3285,10 +3542,9 @@ def chase_fix(params, context=None):
                     'segments': ent['info'].get('segments') or [],
                     'episode': 0 if ent['comp_unknown'] else ent['e']}
                 try:
-                    pansou_ledger_path.parent.mkdir(
+                    _led_path.parent.mkdir(
                         parents=True, exist_ok=True)
-                    _save_json_locked(pansou_ledger_path,
-                                      pansou_ledger)
+                    _save_json_locked(_led_path, _led)
                 except Exception:
                     pass
             _stopped_now = _stop_segments(
@@ -3320,7 +3576,7 @@ def chase_fix(params, context=None):
     for sid in sorted(subs):
         sub = subs[sid]
         if not sub.get('enabled'):
-            lines.append('《%s》已暂停，跳过（未查 Re0、栖影、盘搜）'
+            lines.append('《%s》已暂停，跳过（未查 Re0、栖影、盘搜、聚影）'
                          % sub.get('title'))
             continue
         if not _rules_of(sub):
@@ -3389,6 +3645,33 @@ def chase_fix(params, context=None):
                          disk_label.get(target, target),
                          st['count'], latest, st['have'], result))
     lines += pansou_lines
+    for (sid, target) in sorted(juying_detail):
+        sub = subs[sid]
+        st = juying_detail[(sid, target)]
+        _ls, _le = st['latest']
+        latest = _ep_text(_ls if _ls >= 0 else None, _le) \
+            if _le else '集数未知'
+        if st.get('latest_complete'):
+            latest = (latest + '、全集（集数未知）'
+                      if _le else '全集（集数未知）')
+        if (sid, target) in transfer_result and \
+                transfer_result[(sid, target)].startswith('聚影'):
+            result = transfer_result[(sid, target)]
+        elif (sid, target) in defer:
+            result = '栖影有更新/更便宜候选，本轮先由栖影转'
+        elif not st['count']:
+            result = '无候选，跳过'
+        else:
+            why = '、'.join(
+                '%s%s' % (k, '×%d' % v if v > 1 else '')
+                for k, v in st['reasons'].items()) or '无新集'
+            result = '无新集，跳过：' + why
+        juying_lines.append(
+            '聚影·《%s》→%s：来源聚影，候选%d条，最新%s，已有%s，'
+            '0分；%s' % (sub.get('title'),
+                         disk_label.get(target, target),
+                         st['count'], latest, st['have'], result))
+    lines += juying_lines
     lines += hdhaven_chase(params, context, subs, have, _rules_of,
                            disk_label, req, ledger, ledger_path,
                            complete, quality=quality,
@@ -4394,6 +4677,7 @@ def _settings_dict(params, context):
         'enabled': _plugin_enabled(params),
         'hdhaven_enabled': params.get('hdhaven_enabled', True) is not False,
         'pansou_enabled': params.get('pansou_enabled', True) is not False,
+        'juying_enabled': params.get('juying_enabled') is True,
         'complete_auto_stop': _complete_auto_stop(params),
         'hdhaven_global_max_points': _global_cap(params),
         'token_saved': bool(str(params.get('token') or '').strip()),
@@ -4690,6 +4974,10 @@ def _source_label(source):
         return 'Re0'
     if 'hdhaven' in s:
         return '栖影'
+    if 'juying' in s:
+        return '聚影'
+    if 'pansou' in s:
+        return '盘搜'
     return s or '未知来源'
 
 
@@ -4764,6 +5052,8 @@ def _save_settings(params, payload, context):
     new['hdhaven_enabled'] = bool(payload.get('hdhaven_enabled', True))
     if 'pansou_enabled' in payload:
         new['pansou_enabled'] = bool(payload.get('pansou_enabled'))
+    if 'juying_enabled' in payload:
+        new['juying_enabled'] = bool(payload.get('juying_enabled'))
     if 'complete_auto_stop' in payload:
         new['complete_auto_stop'] = bool(
             payload.get('complete_auto_stop'))
@@ -4795,6 +5085,7 @@ def _save_settings(params, payload, context):
         'enabled': new['enabled'],
         'hdhaven_enabled': new['hdhaven_enabled'],
         'pansou_enabled': new.get('pansou_enabled', True) is not False,
+        'juying_enabled': new.get('juying_enabled') is True,
         'complete_auto_stop': _complete_auto_stop(new),
         'hdhaven_global_max_points': pts,
         'token_saved': bool((new.get('token') or '').strip()),
