@@ -129,3 +129,10 @@ class ManifestActions(unittest.TestCase):
         import json
         meta = json.loads((ROOT / 'plugin.json').read_text())
         self.assertIn('edit_meta', meta['sidebar'][0]['actions'])
+
+
+class SeasonFallback(unittest.TestCase):
+    def test_single_season_episode_fallback(self):
+        detail = {'number_of_seasons': 1, 'number_of_episodes': 30}
+        self.assertEqual(plugin._season_options(detail),
+                         [{'season': 1, 'episode_count': 30}])

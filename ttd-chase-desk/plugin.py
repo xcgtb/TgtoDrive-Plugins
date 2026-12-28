@@ -5300,7 +5300,8 @@ _WASH_LABELS = {
     'resolution': '分辨率', 'dynamic_range': '动态范围',
     'frame_rate': '帧率', 'bit_depth': '色深', 'audio': '音频',
     'video_codec': '编码', 'file_size': '体积',
-    'source_type': '资源类型', 'release_group': '发布组'}
+    'source_type': '资源类型', 'release_group': '发布组',
+    'release_version': '版本新旧'}
 _WASH_VALUES = {
     'dovi_p7': '杜比P7', 'dovi_p5': '杜比P5', 'dovi_p8': '杜比P8',
     'dovi': '杜比视界', 'hdr10_plus': 'HDR10+', 'hdr_vivid': 'HDR Vivid',
@@ -5310,6 +5311,7 @@ _WASH_VALUES = {
     'lossless_pcm': 'PCM', 'audio_vivid': '菁彩声',
     'ddp_atmos': 'DDP全景声', 'ddp': 'DDP', 'dts': 'DTS',
     'ac3': 'AC3', 'aac': 'AAC', 'av1': 'AV1', 'h265': 'H.265',
+    'newer': '新优先', 'older': '旧优先',
     'h264': 'H.264'}
 
 
@@ -5344,6 +5346,11 @@ def _season_options(detail):
         max(counts) if counts else 0)
     if not total:
         return []
+    # 本体详情接口常不给 seasons[]：单季用总集数兜底填集数
+    if total == 1 and not counts.get(1):
+        eps = _ep_int((detail or {}).get('number_of_episodes'))
+        if eps:
+            counts = {1: eps}
     return [{'season': n, 'episode_count': counts.get(n) or None}
             for n in range(1, total + 1)]
 
