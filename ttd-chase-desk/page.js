@@ -68,13 +68,17 @@ function posterSrc(u) {
 }
 function updateSummary() {
   const subs = (data && data.subs) || [];
-  const on = subs.filter((x) => x.enabled).length;
+  const stopped = subs.filter((x) => x.finished_stopped).length;
+  const on = subs.filter((x) => x.enabled && !x.finished_stopped).length;
+  const paused = subs.length - on - stopped;
   $('#cd-summary').textContent = subs.length
-    ? on + ' 部追更中' + (subs.length - on ? ' · ' + (subs.length - on) + ' 部已暂停' : '')
+    ? on + ' 部追更中' + (stopped ? ' · ' + stopped + ' 部已完结停止' : '') +
+      (paused ? ' · ' + paused + ' 部已暂停' : '')
     : '还没有订阅';
 }
 function cardHtml(x) {
-  const state = !x.enabled ? ['已暂停', '']
+  const state = x.finished_stopped ? ['已完结已停止', '']
+    : !x.enabled ? ['已暂停', '']
     : x.status === 'failed' ? ['检查失败', ' warn']
     : x.status === 'running' ? ['检查中', ' busy'] : ['追更中', ' on'];
   const badges = '<span class="cd-badge' + state[1] + '"><i></i>' + state[0] + '</span>' +
@@ -85,7 +89,7 @@ function cardHtml(x) {
           (t.have_complete_unknown ? ' · 全集（集数未知）' : t.have_complete ? ' · 全集' : '')
         : t.have_complete_unknown ? '全集（集数未知）'
         : t.have_complete ? '全集' : '暂无转存') + '</span>').join('');
-  const meta = x.enabled && x.next_check_at
+  const meta = x.enabled && !x.finished_stopped && x.next_check_at
     ? '<div class="cd-meta">下次检查 ' + esc(fmtTime(x.next_check_at)) + '</div>' : '';
   return '<article class="cd-card' + (x.enabled ? '' : ' off') +
     '" data-sub-id="' + x.id + '">' +
@@ -100,7 +104,7 @@ function cardHtml(x) {
     '<button type="button" class="cd-btn small" data-act="edit" data-id="' + x.id + '">编辑</button>' +
     '<span class="cd-more-wrap"><button type="button" class="cd-btn small" data-act="more" data-id="' + x.id + '" aria-label="更多操作">···</button>' +
     '<span class="cd-menu" hidden>' +
-    '<button type="button" data-act="toggle" data-id="' + x.id + '">' + (x.enabled ? '暂停追更' : '继续追更') + '</button>' +
+    '<button type="button" data-act="toggle" data-id="' + x.id + '">' + (x.finished_stopped || !x.enabled ? '继续追更' : '暂停追更') + '</button>' +
     '<button type="button" class="danger" data-act="delete" data-id="' + x.id + '">取消订阅</button>' +
     '</span></span></div></div></article>';
 }
@@ -155,12 +159,13 @@ async function toggle(btn, idArg) {
   const id = idArg || Number(btn.dataset.id || btn.dataset.toggle);
   const sub = (data.subs || []).find((x) => x.id === id);
   if (!sub) return;
-  const next = !sub.enabled;
+  const next = sub.finished_stopped ? true : !sub.enabled;
   btn.disabled = true;
   activeOps++;
   try {
     const r = await call('toggle_sub', { id: id, enabled: next });
     sub.enabled = r.enabled;
+    if (next) sub.finished_stopped = false;
     mutationSeq++;
     replaceCard(sub);
     TTD.notify('《' + sub.title + '》' + r.message, 'success');
@@ -362,6 +367,9 @@ function renderSettings() {
     (s.hdhaven_enabled ? ' checked' : '') + '> 栖影联动</label></div>' +
     '<div class="cd-checks"><label><input type="checkbox" id="set-ps-enabled"' +
     (s.pansou_enabled === false ? '' : ' checked') + '> 盘搜联动（115/123，免费）</label></div>' +
+    '<div class="cd-checks"><label><input type="checkbox" id="set-complete-stop"' +
+    (s.complete_auto_stop === false ? '' : ' checked') +
+    '> 完结自动停止（全集转完自动停，关掉继续追更洗版）</label></div>' +
     '<label>栖影全局积分上限<input type="number" id="set-hd-points" min="0" step="1" value="' +
     (s.hdhaven_global_max_points ?? 10) + '">' +
     '<span class="cd-hint">默认 10，改 0 只转免费。实际上限=min(全局,订阅,规则)。</span></label>' +
@@ -386,6 +394,7 @@ function renderSettings() {
         enabled: $('#set-enabled').checked,
         hdhaven_enabled: $('#set-hd-enabled').checked,
         pansou_enabled: $('#set-ps-enabled').checked,
+        complete_auto_stop: $('#set-complete-stop').checked,
         hdhaven_global_max_points: ($('#set-hd-points').value === '' ? 10 : Number($('#set-hd-points').value)),
         hdhaven_token: $('#set-hd-token').value,
         clear_hdhaven_token: $('#set-hd-clear').checked });

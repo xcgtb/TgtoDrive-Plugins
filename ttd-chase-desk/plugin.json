@@ -56,6 +56,13 @@
       "help": "同时查盘搜 115/123 分享，免费无积分。"
     },
     {
+      "name": "complete_auto_stop",
+      "label": "完结自动停止",
+      "type": "boolean",
+      "default": true,
+      "help": "默认开：全集成功转存后自动停止，不再检索/转存/洗版；关掉继续追更洗版。"
+    },
+    {
       "name": "hdhaven_global_max_points",
       "label": "栖影全局积分上限",
       "type": "number",

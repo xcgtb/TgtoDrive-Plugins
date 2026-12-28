@@ -500,6 +500,138 @@ def _mark_complete(complete, key, ep):
     return True
 
 
+def _complete_auto_stop(params):
+    """完结自动停止：默认开；只有明确关才继续追更洗版。"""
+    value = (params or {}).get('complete_auto_stop', True)
+    if value is None:
+        return True
+    return not (value is False or value == 0
+                and not isinstance(value, bool)
+                or (isinstance(value, str)
+                    and value.strip().lower()
+                    in ('false', '0', 'no', 'off', 'disabled')))
+
+
+def _stopped_path(context):
+    return Path((context or {}).get('data_dir') or '.') \
+        / 'chase_stopped.json'
+
+
+def _load_stopped(context):
+    """完结停止账本 {(订阅,季或None): {ep,at}}：按季记完结，
+    一季全集不误停整部；季未知全集/指定季全集才停整部。"""
+    import json
+    out = {}
+    try:
+        doc = json.loads(_stopped_path(context).read_text(
+            encoding='utf-8'))
+    except Exception:
+        doc = {}
+    if isinstance(doc, dict):
+        for key, ent in doc.items():
+            parts = str(key).split('|')
+            if len(parts) != 2:
+                continue
+            try:
+                sid = int(parts[0])
+            except ValueError:
+                sid = parts[0]
+            season = _season_key(parts[1]) if parts[1] else None
+            out[(sid, season)] = ent if isinstance(ent, dict) else {}
+    return out
+
+
+def _save_stopped(context, stopped):
+    path = _stopped_path(context)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _save_json_locked(path, {
+        '%s|%s' % (sid, '' if season is None else season): ent
+        for (sid, season), ent in (stopped or {}).items()})
+
+
+def _candidate_text(obj):
+    obj = obj if isinstance(obj, dict) else {}
+    parts = [str(obj.get(k) or '') for k in
+             ('title', 'remark', 'name', 'source_text')]
+    ep = obj.get('episode')
+    if isinstance(ep, dict):
+        parts.append(str(ep.get('source_text') or ''))
+    return ' '.join(parts)
+
+
+def _strict_complete(info, text='', sub=None):
+    """完结判定从严，拿不准不停止：本体明确 is_complete、分段包
+    （起点>1，如 27-30 集）不算、指定季不匹配不算；终点已知须
+    起点为 1 或标题/备注明确全集/完结；终点未知须明确全集/
+    已完结。只判候选本身，转存成功后调用方才记停止。"""
+    if not info or not info.get('is_complete'):
+        return False
+    start = info.get('start')
+    if start and start > 1:
+        return False
+    if sub is not None and _season_mismatch(sub, info.get('season')):
+        return False
+    explicit = bool(re.search(r'全集|已完结|完结|集全', text or ''))
+    if _is_complete_unknown(info):
+        return explicit
+    end = _known_end(info)
+    if not end:
+        return False
+    return start == 1 or explicit
+
+
+def _mark_stopped(stopped, sid, season, ep=None):
+    import time
+    key = (sid, _season_key(season))
+    if key in stopped:
+        return False
+    stopped[key] = {'ep': ep or None, 'at': int(time.time())}
+    return True
+
+
+def _stopped_seasons(stopped, sid):
+    return {season for (s, season) in (stopped or {}) if s == sid}
+
+
+def _stop_whole(sub, stopped):
+    """整部停止：季未知全集，或订阅指定季已完结。全季订阅只
+    一季完结不整停（按季跳过该季，继续查下一季）。"""
+    seasons = _stopped_seasons(stopped, (sub or {}).get('id'))
+    if None in seasons:
+        return True
+    want = _season_key(((sub or {}).get('metadata') or {}).get('season'))
+    return bool(want and want in seasons)
+
+
+def _season_stopped(stopped, sid, season):
+    return _season_key(season) in _stopped_seasons(stopped, sid)
+
+
+def _derive_stopped(context, subs_by_id, cands, stopped):
+    """存量派生：已成功转存且从严判定完结的候选记停止。
+    仅标全集未转/转失败/分段包都不记。返回是否变化并落盘。"""
+    changed = False
+    for c in cands or []:
+        if not isinstance(c, dict) or c.get('status') != 'transferred':
+            continue
+        sid = c.get('subscription_id')
+        sub = (subs_by_id or {}).get(sid)
+        if sub is None:
+            continue
+        cand = c.get('candidate') or {}
+        info = _cand_episode(c)
+        if _strict_complete(info, _candidate_text(cand), sub):
+            if _mark_stopped(stopped, sid, info['season'],
+                             _known_end(info) or None):
+                changed = True
+    if changed:
+        try:
+            _save_stopped(context, stopped)
+        except Exception:
+            pass
+    return changed
+
+
 def _manual_flag_path(context):
     return Path((context or {}).get('data_dir') or '.') \
         / 'manual_force.json'
@@ -1481,7 +1613,8 @@ def chase_fix(params, context=None):
 
     三路来源 Re0/栖影/盘搜同轮并行检索、汇总排序：追新优先
     （最新集优先），同集零分/免费优先、其次积分低，来源先后不
-    作为判断依据；集齐不自动停追，能识别更好版本才洗版。
+    作为判断依据；完结自动停止默认开（从严判定，全集成功转存
+    才停），关掉后集齐继续追更洗版。
     执行者唯一：本体订阅只搜候选，追更统一解锁转存。
     """
     import json, urllib.request
@@ -1527,10 +1660,19 @@ def chase_fix(params, context=None):
         _state = {}
     _last = _state.get('last_check') if isinstance(
         _state.get('last_check'), dict) else {}
+    stopped = _load_stopped(context)
+    auto_stop = _complete_auto_stop(params)
     not_due_lines = []
     _active = {}
     for _sid in sorted(subs):
         _sub = subs[_sid]
+        if auto_stop and _sub.get('enabled') \
+                and _stop_whole(_sub, stopped):
+            not_due_lines.append(
+                '《%s》已完结已停止，本轮未查未转'
+                '（关掉完结自动停止或手动恢复才继续）'
+                % _sub.get('title'))
+            continue
         if not _sub.get('enabled') or manual or only_sub is not None:
             _active[_sid] = _sub
             continue
@@ -1624,6 +1766,10 @@ def chase_fix(params, context=None):
     # 115 已有不影响光鸭；季号未知独立一桶，不归入当前季。
     # 集数只读本体结构化字段（_cand_episode），识别由本体做。
     # 本地进度账本先并入：已转记录掉出最近 200 条候选也不重复转。
+    if auto_stop:
+        # 存量已转全集从严派生停止；本轮起该季不再判不转，
+        # 整部停止的下一轮起不再检索
+        _derive_stopped(context, subs, cands, stopped)
     progress = _load_progress(context)
     have = dict(progress)
     complete = _load_complete(context)
@@ -1749,6 +1895,10 @@ def chase_fix(params, context=None):
             if _season_mismatch(subs[sid], info['season']):
                 _reason(st, '季号不符')
                 continue
+            if auto_stop and _season_stopped(stopped, sid,
+                                             info['season']):
+                _reason(st, '该季已完结已停止')
+                continue
             pref = {**_pref_dict(subs[sid]), **_pref_dict(rule)}
             sharer = (pref.get('sharer') or '').strip()
             if sharer and sharer not in (cand.get('sharer') or (cand.get('raw') or {}).get('user', {}).get('nickname', '')):
@@ -1766,7 +1916,7 @@ def chase_fix(params, context=None):
             if _is_complete_unknown(info):
                 # 全集集数未知：已有完结标记/已有集数时不重复转
                 # 整包，除非能识别出更好版本洗版；一集没有时转
-                # 一次并记标记。集齐不自动停追。
+                # 一次并记标记。
                 if _has_complete(complete, sid, target,
                                  info['season']) or _effective_have(
                                      have, sid, target, info['season']):
@@ -1874,6 +2024,10 @@ def chase_fix(params, context=None):
                     if _season_mismatch(sub, info['season']):
                         _reason(st, '季号不符')
                         continue
+                    if auto_stop and _season_stopped(
+                            stopped, sid, info['season']):
+                        _reason(st, '该季已完结已停止')
+                        continue
                     if (pansou_ledger.get(url) or {}).get('transferred'):
                         _reason(st, '该链接已转存')
                         continue
@@ -1952,6 +2106,9 @@ def chase_fix(params, context=None):
                     continue
                 info = _row_episode(row)
                 if _season_mismatch(sub, info['season']):
+                    continue
+                if auto_stop and _season_stopped(
+                        stopped, sid, info['season']):
                     continue
                 _hkey = _have_key(sid, target, info['season'])
                 _qual = _quality_of(row)
@@ -2075,6 +2232,17 @@ def chase_fix(params, context=None):
                                       pansou_ledger)
                 except Exception:
                     pass
+            if auto_stop and _strict_complete(
+                    ent['info'],
+                    _candidate_text(ent.get('cand')
+                                    or ent.get('row') or {}),
+                    subs.get(sid)):
+                if _mark_stopped(stopped, sid, ent['season'],
+                                 _known_end(ent['info']) or None):
+                    try:
+                        _save_stopped(context, stopped)
+                    except Exception:
+                        pass
             msg = r.get('message', '已转存') if isinstance(r, dict) \
                 else '已转存'
             result = ('%s已%s转存%s，%s分：%s'
@@ -2082,6 +2250,9 @@ def chase_fix(params, context=None):
                          ent['pts'], msg))
             if fails:
                 result += '（顺位兜底，前选失败：%s）' % '；'.join(fails)
+            if auto_stop and _season_stopped(stopped, sid,
+                                             ent['season']):
+                result += '；已完结，自动停止追更'
             transfer_result[bkey] = result
             return result
         if fails:
@@ -2166,7 +2337,8 @@ def chase_fix(params, context=None):
     lines += hdhaven_chase(params, context, subs, have, _rules_of,
                            disk_label, req, ledger, ledger_path,
                            complete, quality=quality,
-                           prefetched=haven_prefetch)
+                           prefetched=haven_prefetch,
+                           stopped=stopped)
     # 栖影让位兜底：栖影没转成（失败/跳过）时顺位转 Re0/盘搜候选
     for bkey in sorted(defer):
         sid, target = bkey
@@ -2228,7 +2400,7 @@ def _global_cap(params):
 
 def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                   req, ledger, ledger_path, complete=None,
-                  quality=None, prefetched=None):
+                  quality=None, prefetched=None, stopped=None):
     """栖影联动：按订阅 TMDB 查栖影，只追新集，积分三级上限内解锁转存。
 
     额度优化：按订阅 interval_minutes 到期才查（心跳 5 分钟只扫到期），
@@ -2248,6 +2420,9 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
     manual_force = bool(params.get('manual_force'))
     if complete is None:
         complete = _load_complete(context)
+    if stopped is None:
+        stopped = _load_stopped(context)
+    auto_stop = _complete_auto_stop(params)
     if quality is None:
         quality = _load_quality(context)
     prefetched = prefetched or {}
@@ -2260,7 +2435,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         _save_json_locked(ledger_path, ledger)
 
     def do_transfer(desc, sid, target, e, slug, url, code, reused,
-                    season=None, ledger_key=None, qual=None):
+                    season=None, ledger_key=None, qual=None,
+                    info=None, text='', sub=None):
         """转存并记账；已有链接复用不解锁、不占本轮解锁名额。
         失败进待转存队列退避重试（5/15/30/60 分钟），不依赖
         候选再次出现或检查间隔到期。账本条目带当前账号 scope。"""
@@ -2347,10 +2523,21 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 _save_progress(context, progress)
             except Exception:
                 pass
+        stop_txt = ''
+        if auto_stop and info is not None and _strict_complete(
+                info, text, sub):
+            if _mark_stopped(stopped, sid, season,
+                             _known_end(info) or None):
+                try:
+                    _save_stopped(context, stopped)
+                except Exception:
+                    pass
+            stop_txt = '；已完结，自动停止追更'
         lines.append(desc + (
             ' 已复用已解锁链接转存：%s' if reused else ' 已解锁转存：%s')
             % (r.get('message', '已转存') if isinstance(r, dict)
-               else '已转存') + ('' if saved else '（账本保存失败）'))
+               else '已转存') + ('' if saved else '（账本保存失败）')
+            + stop_txt)
 
     # 待转存队列先行：当前账号已解锁链接重试不受检查间隔/候选
     # 消失/栖影额度影响（转存只走本体）；暂停/删除/目标停用/季
@@ -2380,6 +2567,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                     disk_label.get(_target, _target), _ep_txt))
         if _sid in (params.get('_not_due_sids') or []):
             continue  # 未到期整轮不判不转，待转存等到期/手动
+        if auto_stop and _season_stopped(stopped, _sid, _season):
+            continue  # 该季已完结停止，待转存不再转
         _ent_scope = _ledger_entry_scope(_key, _ent)
         if not scope or _ent_scope != scope:
             lines.append(_desc + (
@@ -2744,6 +2933,9 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 info = _row_episode(row)
                 if _season_mismatch(sub, info['season']):
                     continue
+                if auto_stop and _season_stopped(
+                        stopped, sid, info['season']):
+                    continue
                 e = info['end']
                 price, owned, cost = _price_of(row)
                 sharer = row.get('sharer') or ''
@@ -2899,7 +3091,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                     url += ('&' if '?' in url else '?') + 'password=' + code
                 do_transfer(desc, sid, target, e, slug, url, code, True,
                             season=season, ledger_key=ent_key,
-                            qual=_quality_of(row))
+                            qual=_quality_of(row), info=info,
+                            text=_candidate_text(row), sub=sub)
                 continue
             # 发请求前预留本轮名额与子预算，并落账解锁尝试：
             # 转存失败/进程中断也不丢计数，结果不明下轮先核对。
@@ -3002,7 +3195,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             save_state()
             do_transfer(desc, sid, target, e, slug, url, code, False,
                         season=season, ledger_key=ledger_key,
-                        qual=_quality_of(row))
+                        qual=_quality_of(row), info=info,
+                        text=_candidate_text(row), sub=sub)
     save_state()
     used = state.get('quota_used', 0)
     if used >= budget:
@@ -3136,6 +3330,7 @@ def _settings_dict(params, context):
         'enabled': _plugin_enabled(params),
         'hdhaven_enabled': params.get('hdhaven_enabled', True) is not False,
         'pansou_enabled': params.get('pansou_enabled', True) is not False,
+        'complete_auto_stop': _complete_auto_stop(params),
         'hdhaven_global_max_points': _global_cap(params),
         'token_saved': bool(str(params.get('token') or '').strip()),
         'hdhaven_token_saved': bool(
@@ -3185,7 +3380,11 @@ def _list_subs(params, context):
                 s.update(_restore_caps(s, ent['caps']))
     have, pending = dict(_load_progress(context)), {}
     complete = _load_complete(context)
+    stopped = _load_stopped(context)
     sub_by_id = {s.get('id'): s for s in subs}
+    if _complete_auto_stop(params):
+        # 存量已转全集从严派生：打开页面即显示已完结停止
+        _derive_stopped(context, sub_by_id, cands, stopped)
     for c in cands:
         sid = c.get('subscription_id')
         cand = c.get('candidate') or {}
@@ -3285,6 +3484,13 @@ def _list_subs(params, context):
             'next_check_at': s.get('next_check_at'),
             'poster_url': poster, 'targets': targets,
             'pending': pending.get(s['id'], 0),
+            'finished_stopped': bool(
+                _complete_auto_stop(params)
+                and _stop_whole(s, stopped)),
+            'finished_seasons': sorted(
+                x for x in _stopped_seasons(stopped, s['id'])
+                if x is not None) if _complete_auto_stop(params)
+            else [],
             'max_points': (s.get('preferences') or {}).get('max_points'),
             'tmdb_id': s.get('tmdb_id') or s.get('external_id'),
             'transfer_mode': s.get('transfer_mode'),
@@ -3453,6 +3659,9 @@ def _save_settings(params, payload, context):
     new['hdhaven_enabled'] = bool(payload.get('hdhaven_enabled', True))
     if 'pansou_enabled' in payload:
         new['pansou_enabled'] = bool(payload.get('pansou_enabled'))
+    if 'complete_auto_stop' in payload:
+        new['complete_auto_stop'] = bool(
+            payload.get('complete_auto_stop'))
     try:
         _pts = payload.get('hdhaven_global_max_points')
         if isinstance(_pts, bool) or (
@@ -3481,6 +3690,7 @@ def _save_settings(params, payload, context):
         'enabled': new['enabled'],
         'hdhaven_enabled': new['hdhaven_enabled'],
         'pansou_enabled': new.get('pansou_enabled', True) is not False,
+        'complete_auto_stop': _complete_auto_stop(new),
         'hdhaven_global_max_points': pts,
         'token_saved': bool((new.get('token') or '').strip()),
         'hdhaven_token_saved': bool((new.get('hdhaven_token') or '').strip())}}
@@ -3774,6 +3984,17 @@ def handle_page_action(action, payload, context):
         if not isinstance(sid, int) or sid <= 0:
             raise ValueError('订阅编号无效，请刷新页面。')
         enabled = bool(payload.get('enabled'))
+        if enabled:
+            # 手动恢复：清完结停止记录，继续追更
+            stopped = _load_stopped(context)
+            keys = [k for k in stopped if k[0] == sid]
+            if keys:
+                for k in keys:
+                    stopped.pop(k, None)
+                try:
+                    _save_stopped(context, stopped)
+                except Exception:
+                    pass
         cur = _get_sub(params, sid)
         if not cur:
             raise ValueError('订阅不存在，请刷新页面。')
@@ -3832,6 +4053,11 @@ def handle_page_action(action, payload, context):
         if not cur.get('enabled'):
             return {'message': '这部已暂停追更，未查未转'
                                '（先点继续追更）'}
+        if _complete_auto_stop(params) and _stop_whole(
+                cur, _load_stopped(context)):
+            return {'message': '这部已完结已停止，未查未转'
+                               '（关掉完结自动停止或点继续追更'
+                               '手动恢复才继续）'}
         status = _submit_manual(params, context, only_sub=sid)
         return {'message': '已提交检查，稍后在运行记录看结果',
                 'job_status': status}
