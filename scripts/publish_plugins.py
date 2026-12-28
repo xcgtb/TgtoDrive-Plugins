@@ -1,7 +1,7 @@
 import hashlib, json, subprocess, sys, zipfile, pathlib, time
 # ttd-chase-desk 源码不内置栖影应用凭证（占位符），完整包只在 tgto 群分发，Actions 不打包它。
 # ttd-hdhaven 源码同样占位，完整包 zip 手动传 releases/，Actions 不打包，避免占位包覆盖完整包。
-PLUGINS=["ttd-juying","ttd-wheel","ttd-share-gate","strm-incremental-sync","ttd-nightbar", "ttd-pansou"]
+PLUGINS=["ttd-juying","ttd-wheel","ttd-share-gate","strm-incremental-sync","ttd-pansou"]
 def validate():
     # 只校验自动打包的插件（语法/manifest/占位符/zip），结论输出、失败即停，不打包坏包。
     # 手动完整包（栖影/追更）与 APTV 由 validate-plugins 工作流单独校验，不阻塞自动打包。
