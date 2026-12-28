@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     # 只自动打包脚本清单内的插件；栖影/追更完整包手动上传，只走 validate-plugins 校验，不触发打包
-    paths: ["ttd-juying/**","ttd-wheel/**","ttd-share-gate/**","strm-incremental-sync/**","scripts/publish_plugins.py","scripts/validate_plugins.py",".github/workflows/publish-plugins.yml","ttd-drink-game/**","ttd-nightbar/**"]
+    paths: ["ttd-juying/**","ttd-wheel/**","ttd-share-gate/**","strm-incremental-sync/**","scripts/publish_plugins.py","scripts/validate_plugins.py",".github/workflows/publish-plugins.yml","ttd-nightbar/**"]
 permissions:
   contents: write
 jobs:
