@@ -65,9 +65,16 @@
     },
     {
       "default": true,
-      "help": "含本地普通STRM/字幕/附属，分享侧不碰；关则不清理。",
+      "help": "含本地普通STRM/字幕/附属；关则不清理。",
       "label": "启用清理",
       "name": "cleanup_enabled",
+      "type": "boolean"
+    },
+    {
+      "default": true,
+      "help": "开：自有分享覆盖集数换自有strm+字幕附属；关：保留原引用。",
+      "label": "自有分享优先",
+      "name": "self_share_priority",
       "type": "boolean"
     },
     {
@@ -137,7 +144,7 @@
     ],
     "layout": "stack"
   },
-  "version": "0.3.18",
+  "version": "0.3.19",
   "sidebar": {
     "label": "守门分享",
     "icon": "🛡️",

@@ -22,8 +22,8 @@ spec.loader.exec_module(plugin)
 class ManifestV39(unittest.TestCase):
     def test_version_heartbeat_default_scheduled(self):
         m = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(m["version"], "0.3.18")
-        self.assertEqual(plugin.__version__, "0.3.18")
+        self.assertEqual(m["version"], "0.3.19")
+        self.assertEqual(plugin.__version__, "0.3.19")
         # 判定逻辑未变：缓存版本保持，升级不全库重判
         self.assertEqual(plugin.LOGIC_VERSION, "0.3.17-recheck5")
         self.assertEqual(m["heartbeat"], {"cron": "*/5 * * * *"})

@@ -1,7 +1,7 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.18"
+__version__ = "0.3.19"
 LOGIC_VERSION = "0.3.17-recheck5"  # 判定逻辑版本：变化时旧判定缓存失效重判
-import copy, fcntl, hashlib, json, os, re, time, urllib.request, urllib.parse
+import copy, fcntl, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 
@@ -1536,6 +1536,11 @@ def share_library_state():
                             entry["unrecognized"] += 1
                     continue
                 entry["strm"] += 1
+                pf["path"] = str(Path(dp) / f)
+                _su = _parse_share_strm(txt)
+                pf["share_code"] = (_su or {}).get("code", "")
+                pf["receive_code"] = (_su or {}).get("receive", "")
+                pf["url_prefix"] = (_su or {}).get("prefix", "")
                 entry["files"].append(pf)
                 if pkind == "extra":
                     entry["extra_strm"] += 1
@@ -1871,6 +1876,276 @@ def share_confirm_detail(name, info, state, local=None):
                        % (_fmt_eps(entry["eps"]) or "无"))
     return _ok("分享侧已有实际分享STRM（无集号%d个）" % entry["movie_strm"])
 
+# ---------- 自有分享优先（v0.3.19） ----------
+# 分享侧定位复用现有路径映射：STRM_BASES（/app/strm、宿主 strm）下固定
+# 目录名 分享影视库/分享strm待整理/分享strm未识别（share_roots），不新增
+# 配置；Emby 侧 /strm、本机 /app/strm 设置不用动。网盘侧本地普通 strm
+# 仍按 local_strm_roots 映射找（本体源目录名/manual 组），两边附属对齐。
+_SHARE_STRM_RE = re.compile(
+    r"^(https?://[^/]+)/play115share/([^/]+)/([^/]+)/([^/]+)/([^/]+)/([^/]+)/(.+)$")
+
+def _parse_share_strm(txt):
+    """解析分享 strm URL：play115share/分享码/提取码/fid/sha1/大小/文件名。
+    认不出返回 None。分享码只在本机账本/内存比对，不进记录文案。"""
+    line = (txt or "").strip().splitlines()[0].strip() if (txt or "").strip() else ""
+    m = _SHARE_STRM_RE.match(line)
+    if not m:
+        return None
+    return {"prefix": m.group(1), "code": urllib.parse.unquote(m.group(2)),
+            "receive": urllib.parse.unquote(m.group(3)),
+            "fid": urllib.parse.unquote(m.group(4)),
+            "sha": urllib.parse.unquote(m.group(5)),
+            "size": urllib.parse.unquote(m.group(6)),
+            "filename": urllib.parse.unquote(m.group(7))}
+
+def _share_snapshot(name, info, state):
+    """放行前快照分享库该片目现有引用：[{eps:[[s,e]],movie,code,path}]。
+    分享侧为空/无该片目返回 []（自有优先不管，正常生成）。"""
+    entry = _share_entry_for(name, info, state) if state else None
+    if not entry:
+        return []
+    out = []
+    for f in entry.get("files") or []:
+        if f.get("cat") == "extra" or not f.get("share_code"):
+            continue
+        out.append({"eps": sorted([list(e) for e in f.get("eps") or []]),
+                    "movie": f.get("cat") == "movie",
+                    "code": f.get("share_code"), "path": f.get("path", "")})
+    return out
+
+def _share_snap_files(ctx, code, receive):
+    """115 分享清单（只读）：递归列自有分享全部文件 fid/sha/大小/文件名，
+    与本体生成分享 strm 的 URL 段逐项对齐。失败抛错，调用方保留旧引用。"""
+    files, seen_dirs = [], set()
+    def snap(cid, offset):
+        url = ("https://webapi.115.com/share/snap?" + urllib.parse.urlencode(
+            {"share_code": code, "receive_code": receive, "cid": cid,
+             "offset": offset, "limit": 1000}))
+        req = urllib.request.Request(url, headers={
+            "User-Agent": "Mozilla/5.0", "Referer": "https://115.com/"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            resp = json.load(r)
+        if not isinstance(resp, dict) or resp.get("state") not in (True, 1, "true", "1"):
+            raise RuntimeError("分享清单读取失败")
+        data = resp.get("data") or {}
+        lst = data.get("list")
+        if not isinstance(lst, list):
+            raise RuntimeError("分享清单格式异常")
+        return lst, int(data.get("count") or len(lst))
+    def walk(cid, depth):
+        if depth > 6 or str(cid) in seen_dirs or len(files) > 5000:
+            return
+        seen_dirs.add(str(cid))
+        offset = 0
+        while True:
+            lst, count = snap(cid, offset)
+            for it in lst:
+                if it.get("fid"):
+                    files.append(it)
+                elif it.get("cid"):
+                    walk(it["cid"], depth + 1)
+            offset += len(lst)
+            if not lst or offset >= count:
+                break
+    walk(0, 0)
+    return files
+
+def _aux_of_stem(dir_path, stem):
+    """同目录同名附属（字幕/mediainfo/nfo 等）：stem.ext、stem.语言.ext、
+    stem-mediainfo.json。通用海报 poster.jpg 等非同名文件不带。"""
+    out = []
+    try:
+        names = os.listdir(dir_path)
+    except OSError:
+        return out
+    for n in names:
+        if n == stem + ".strm":
+            continue
+        if n == stem + "-mediainfo.json" or _is_mediainfo(n) and n.startswith(stem):
+            out.append(Path(dir_path) / n)
+        elif n.startswith(stem + "."):
+            ext = n.rsplit(".", 1)[-1].lower()
+            if ext in SUB_EXTS or ext in LOCAL_CLEAN_EXTS or ext == "json":
+                out.append(Path(dir_path) / n)
+    return sorted(out)
+
+def _local_aux_by_ep(local_dir):
+    """网盘侧本地普通 strm 目录按集号索引附属：{(季,集): [(本地文件, 后缀)]}，
+    后缀含字幕语言段/mediainfo，复制时改名与新 strm 同名对齐。电影用
+    (0,0)。本地 strm 本身不复制（分享侧重建）。"""
+    by_ep = {}
+    if not local_dir or not Path(local_dir).is_dir():
+        return by_ep
+    for dp, dn, fn in os.walk(local_dir):
+        for f in fn:
+            if not f.lower().endswith(".strm"):
+                continue
+            pf = _parse_main_file(f, os.path.relpath(Path(dp) / f, local_dir))
+            if pf["cat"] == "ep":
+                keys = sorted(pf["eps"])
+            elif pf["cat"] == "movie":
+                keys = [(0, 0)]
+            else:
+                continue
+            stem = f[:-5]
+            for aux in _aux_of_stem(dp, stem):
+                suffix = aux.name[len(stem):]  # .zh.srt / -mediainfo.json 等
+                for k in keys:
+                    by_ep.setdefault(k, []).append((aux, suffix))
+    return by_ep
+
+def apply_self_share_priority(ctx, name, info, before, state, local, dry,
+                              changed=None):
+    """自有优先：本体生成自有分享后，自有覆盖集数的旧引用（别人的分享）
+    换成自有 strm，旧 strm+同名字幕/附属备份后删，新字幕/附属从网盘侧
+    本地目录按集复制对齐重建；没覆盖的集数不动，分享侧原为空不管。
+    返回 (是否已处理完, 说明)。生成未完成（认不出新分享码）返回未处理，
+    下轮重试；演练只报告。"""
+    before = before or []
+    if not before:
+        return True, ""
+    entry = _share_entry_for(name, info, state) if state else None
+    if not entry or not entry.get("files"):
+        return False, "自有优先待分享产物生成"
+    before_codes = {b.get("code") for b in before if b.get("code")}
+    target_eps = set()
+    for pair in (info or {}).get("eps") or []:
+        try:
+            target_eps.add((int(pair[0]), int(pair[1])))
+        except (TypeError, ValueError, IndexError):
+            continue
+    if local:
+        target_eps |= local.get("eps") or set()
+    is_movie = not target_eps
+    cur = [f for f in entry["files"] if f.get("cat") != "extra"
+           and f.get("share_code")]
+    # 自有分享码=放行前不存在、且覆盖目标集数（电影看无集号主文件）的新码
+    new_files = [f for f in cur if f["share_code"] not in before_codes
+                 and (f.get("cat") == "movie" if is_movie
+                      else bool((f.get("eps") or set()) & target_eps))]
+    if not new_files:
+        return False, "自有优先待新分享生成（旧引用保留）"
+    codes = {}
+    for f in new_files:
+        codes[f["share_code"]] = codes.get(f["share_code"], 0) + 1
+    own_code = max(codes, key=codes.get)
+    template = next(f for f in new_files if f["share_code"] == own_code)
+    # 旧引用：目标集数上仍指非自有分享的主文件
+    olds = []
+    for f in cur:
+        if f["share_code"] == own_code:
+            continue
+        if is_movie:
+            if f.get("cat") == "movie":
+                olds.append((f, {(0, 0)}))
+        else:
+            hit = (f.get("eps") or set()) & target_eps
+            if hit:
+                olds.append((f, hit))
+    if not olds:
+        return True, "自有优先：覆盖集数已全指自有分享"
+    need_eps = set()
+    for _f, hit in olds:
+        need_eps |= hit
+    if dry:
+        return True, ("[演练] 自有优先将换%s旧引用%d个为自有分享"
+                      "（旧strm+字幕附属备份删、新附属网盘侧对齐复制）"
+                      % (_fmt_eps(need_eps) if not is_movie else "电影", len(olds)))
+    # 自有分享文件清单：集号 -> 文件（fid/sha/大小/文件名）
+    try:
+        snap_files = _share_snap_files(ctx, own_code, template.get("receive_code", ""))
+    except Exception as e:
+        return False, "自有优先分享清单读取失败（%s），旧引用保留下轮重试" % e
+    snap_by_ep, snap_movie = {}, []
+    seasons = {s for s, _e in target_eps}
+    for it in snap_files:
+        fname = it.get("n") or ""
+        if fname.rsplit(".", 1)[-1].lower() not in VIDEO_EXTS:
+            continue
+        pf = _parse_main_file(fname, fname)
+        if pf["cat"] == "ep":
+            for ep in pf["eps"]:
+                snap_by_ep.setdefault(ep, it)
+        elif pf["cat"] == "ep_unknown" and len(seasons) == 1:
+            s = next(iter(seasons))
+            for n in pf["unknown"]:
+                snap_by_ep.setdefault((s, n), it)
+        elif pf["cat"] == "movie":
+            snap_movie.append(it)
+    local_aux = _local_aux_by_ep((local or {}).get("dir"))
+    backup_root = (ctx.data_dir / "backup-self-share" /
+                   (datetime.now(TZ).strftime("%Y%m%d%H%M%S") + "-" +
+                    re.sub(r"[^\w\-]+", "_", name or "item")[:60]))
+    replaced, aux_copied, missing = [], 0, []
+    for f, hit in olds:
+        old_path = Path(f.get("path") or "")
+        if not old_path.is_file() or old_path.is_symlink() \
+                or not _is_share_path(old_path):
+            missing.append(str(old_path))
+            continue
+        # 合集旧引用逐集拆：每集用自有清单对应文件建新 strm
+        built = []
+        for ep in sorted(hit):
+            it = snap_movie[0] if is_movie and snap_movie else snap_by_ep.get(ep)
+            if not it:
+                missing.append(_fmt_eps({ep}) if not is_movie else "电影")
+                continue
+            fname = it.get("n") or ""
+            stem = re.sub(r"\.[^.]+$", "", fname)
+            url = "%s/play115share/%s/%s/%s/%s/%s/%s" % (
+                template.get("url_prefix") or "http://127.0.0.1:12366",
+                urllib.parse.quote(own_code, safe=""),
+                urllib.parse.quote(template.get("receive_code", ""), safe=""),
+                it.get("fid"), it.get("sha") or it.get("sha1") or "",
+                it.get("s"), urllib.parse.quote(fname, safe=""))
+            built.append((ep, stem, url))
+        if not built:
+            continue
+        # 备份旧 strm+同名字幕/附属，再删（复用附属识别，不另写一套）
+        old_stem = old_path.name[:-5] if old_path.name.lower().endswith(".strm") \
+            else old_path.stem
+        victims = [old_path] + _aux_of_stem(old_path.parent, old_stem)
+        for v in victims:
+            dest = backup_root / v.name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(v, dest)
+        for v in victims:
+            v.unlink()
+        for ep, stem, url in built:
+            new_path = old_path.parent / (stem + ".strm")
+            if not new_path.exists():
+                new_path.write_text(url + "\n", encoding="utf-8")
+            replaced.append(ep)
+            for aux, suffix in local_aux.get(ep, []):
+                dest = old_path.parent / (stem + suffix)
+                if not dest.exists() and aux.is_file():
+                    shutil.copy2(aux, dest)
+                    aux_copied += 1
+        if changed is not None:
+            changed.append((str(old_path.parent), "Modified"))
+    # 已是自有引用的集数缺附属时也从网盘侧补齐对齐（不覆盖已有）
+    for f in new_files:
+        if f["share_code"] != own_code or not f.get("path"):
+            continue
+        stem = Path(f["path"]).name[:-5]
+        for ep in sorted(f.get("eps") or {(0, 0)}):
+            for aux, suffix in local_aux.get(ep, []):
+                dest = Path(f["path"]).parent / (stem + suffix)
+                if not dest.exists() and aux.is_file():
+                    shutil.copy2(aux, dest); aux_copied += 1
+    if missing and not replaced:
+        return False, ("自有优先未换成（缺%s），旧引用保留下轮重试"
+                       % "、".join(missing[:5]))
+    detail = ("自有优先已换%s为自有分享（旧引用strm+字幕附属备份删，"
+              "新字幕附属网盘侧复制%d个，备份%s）"
+              % (_fmt_eps(set(replaced)) if not is_movie else "电影",
+                 aux_copied, backup_root))
+    if missing:
+        detail += "；未换%s下轮重试" % "、".join(missing[:5])
+        return False, detail
+    return True, detail
+
+
 def complete_skip_reason(name, info, state, led, fid):
     """已完结/库里已集齐判定：候选季集已被分享库现有实际分享 strm
     全部覆盖（或电影已在库）时返回跳过原因，不再移动、不再生成新分享，
@@ -2203,7 +2478,7 @@ def _run_check(params, context, ctx):
             led.setdefault("released",{})[fid]={
                 "name":info.get("name"),"path":info.get("path"),
                 "time":info.get("time") or now_str(),"stage":"moved",
-                "info":info.get("info") or {},
+                "info":info.get("info") or {},"share_before":info.get("share_before") or [],
                 "detail":"移动后中断，中转目录对账补记"}
             led["pending_moves"].pop(fid,None)
             lines.append("《%s》上轮移动后中断，已在中转目录对账补记，不重复移动" % info.get("name"))
@@ -2222,7 +2497,7 @@ def _run_check(params, context, ctx):
                 led.setdefault("released",{})[fid]={
                     "name":info.get("name"),"path":info.get("path"),
                     "time":info.get("time") or now_str(),"stage":"confirmed",
-                    "info":info.get("info") or {},
+                    "info":info.get("info") or {},"share_before":info.get("share_before") or [],
                     "detail":"移动后中断，分享产物已确认，对账补记"}
                 led["pending_moves"].pop(fid,None)
                 lines.append("《%s》上轮移动后中断，分享产物已确认，对账补记" % info.get("name"))
@@ -2287,7 +2562,7 @@ def _run_check(params, context, ctx):
         for fid,info in list(led.get("released",{}).items()):
             if fid in led.get("cleaned_local",{}): continue
             local_hits=find_local_dirs(roots, info.get("name",""), local_index()) if roots else [1]
-            if roots and not local_hits:
+            if roots and not local_hits and not (info.get("share_before") and not info.get("self_share_done")):
                 # 无本地目录可保护：标记本地已清不每轮卡住（旧账本同理）；
                 # 但生成中阶段不降级，仍按分享确认推进，防同轮重复生成被放行
                 if not dry:
@@ -2300,11 +2575,31 @@ def _run_check(params, context, ctx):
                         info["stage"]="cleaned"
                 continue
             state,state_err=get_share_state()
+            local=None
+            if state_err is None and params.get("self_share_priority") is not False \
+                    and info.get("share_before") and not info.get("self_share_done"):
+                local=local_strm_info(roots,info.get("name",""),local_index()) if roots else None
+                try:
+                    _done,_sdesc=apply_self_share_priority(
+                        ctx,info.get("name",""),info.get("info") or {},
+                        info.get("share_before"),state,local,dry,changed)
+                except Exception as e:
+                    _done,_sdesc=False,"自有优先失败：%s，旧引用保留下轮重试" % e
+                if _sdesc:
+                    lines.append("《%s》%s"%(info.get("name"),_sdesc))
+                    led["records"].append({"time":now_str(),"name":info.get("path") or info.get("name"),"action":"演练自有优先" if dry else "自有优先","detail":_sdesc})
+                if _done and not dry:
+                    info["self_share_done"]=True
+                if _sdesc and not dry:
+                    _share_state[0]=None; _share_state_err[0]=None
+                    state,state_err=get_share_state()
+                    local=None
             if state_err is not None:
                 confirmed=False
                 confirm_desc="分享库读取失败（%s），与确实缺集区分，普通strm保留下轮重试" % state_err
             else:
-                local=local_strm_info(roots,info.get("name",""),local_index()) if roots else None
+                if local is None:
+                    local=local_strm_info(roots,info.get("name",""),local_index()) if roots else None
                 confirmed,confirm_desc=share_confirm_detail(
                     info.get("name",""),info.get("info") or {},state,local)
             if not confirmed:
@@ -2658,7 +2953,8 @@ def _run_check(params, context, ctx):
             led["records"].append({"time":now_str(),"name":path,"action":"演练放行","detail":detail})
             continue
         # G7：移动前保存意图并落账；请求异常结果未知保留意图下一轮对账
-        led.setdefault("pending_moves",{})[fid]={"name":name,"path":path,"time":now_str(),"info":info}
+        _before=_share_snapshot(name,info,state) if params.get("self_share_priority") is not False else []
+        led.setdefault("pending_moves",{})[fid]={"name":name,"path":path,"time":now_str(),"info":info,"share_before":_before}
         save()
         try:
             r=ctx.api115("POST","https://webapi.115.com/files/move",{"fid[]":fid,"pid":target})
@@ -2677,7 +2973,8 @@ def _run_check(params, context, ctx):
         moved+=1; stats["released"]+=1; moved_fids.append(fid)
         led.setdefault("released",{})[fid]={"name":name,"path":path,"time":now_str(),
                                             "detail":detail,"stage":"moved",
-                                            "info":info,"ts":int(time.time())}
+                                            "info":info,"ts":int(time.time()),
+                                            "share_before":_before}
         led["pending_moves"].pop(fid,None)
         pend=led.setdefault("emby_pending",[])
         if not any(e.get("share_name")==name for e in pend):
@@ -2772,7 +3069,7 @@ def _page_extra(action, payload, context):
 
 
 # ---------- 侧边栏设置页（与插件表单同一份 settings.json） ----------
-_PAGE_FIELDS = [('action', 'select', 'scheduled', ['check', 'scheduled', 'status']), ('token', 'secret', '', None), ('staging_folder_id', 'text', '', None), ('target_folder_id', 'text', '', None), ('interval_minutes', 'number', 30, (1, 10080)), ('enabled', 'boolean', True, None), ('check_completeness', 'boolean', True, None), ('cleanup_enabled', 'boolean', True, None), ('cleanup_delay_minutes', 'number', 10, (0, 10080)), ('local_strm_root', 'text', '', None), ('dry_run', 'boolean', False, None), ('single_item_mode', 'boolean', False, None), ('emby_url', 'text', '', None), ('emby_api_key', 'secret', '', None), ('emby_path_prefix', 'text', '', None), ('emby_host_prefix', 'text', '', None)]
+_PAGE_FIELDS = [('action', 'select', 'scheduled', ['check', 'scheduled', 'status']), ('token', 'secret', '', None), ('staging_folder_id', 'text', '', None), ('target_folder_id', 'text', '', None), ('interval_minutes', 'number', 30, (1, 10080)), ('enabled', 'boolean', True, None), ('check_completeness', 'boolean', True, None), ('cleanup_enabled', 'boolean', True, None), ('self_share_priority', 'boolean', True, None), ('cleanup_delay_minutes', 'number', 10, (0, 10080)), ('local_strm_root', 'text', '', None), ('dry_run', 'boolean', False, None), ('single_item_mode', 'boolean', False, None), ('emby_url', 'text', '', None), ('emby_api_key', 'secret', '', None), ('emby_path_prefix', 'text', '', None), ('emby_host_prefix', 'text', '', None)]
 
 
 def _page_settings_path(context):
