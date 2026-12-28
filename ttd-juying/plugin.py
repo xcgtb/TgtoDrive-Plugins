@@ -432,6 +432,38 @@ def _pan_of(r):
     return None
 
 
+def _share_url_with_code(url, provider, code):
+    """提取码拼进分享链接：光鸭参数名 code、115 为 password。
+
+    聚影把提取码单独放 extraction_code/access_code、链接本身不带
+    参数时，本体只认 share_url 会因缺提取码转存失败（同栖影
+    v0.7.20 光鸭 bug；115 链接多自带 password 故不易暴露）。
+    链接已有提取码参数时不覆盖。"""
+    url = str(url or "").strip()
+    code = str(code or "").strip()
+    provider = _canonical_provider(provider)
+    if not code or "://" not in url or provider not in ("115", "guangya"):
+        return url
+    parts = urllib.parse.urlsplit(url)
+    qs = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+    key = "code" if provider == "guangya" else "password"
+    if any(k == key and v for k, v in qs):
+        return url
+    qs = [(k, v) for k, v in qs if k != key] + [(key, code)]
+    return urllib.parse.urlunsplit(parts._replace(
+        query=urllib.parse.urlencode(qs)))
+
+
+def _share_provider(item, url):
+    """分享目标网盘：先认条目 provider（中文也规范化），
+    再按链接域名/类型识别，认不出回空、不误默认 115。"""
+    provider = _canonical_provider((item or {}).get("provider"))
+    if provider in ("115", "guangya"):
+        return provider
+    pan = _pan_of({**(item or {}), "url": url})
+    return pan[1] if pan and pan[0] == "share" else ""
+
+
 def _clean_text(v, limit=240):
     return str(v or "").strip().replace("\r", " ").replace("\n", " ")[:limit]
 
@@ -653,7 +685,7 @@ def _resource_title(movie_title, r, spec=None):
 
 
 def _map_resource(r, movie_title, params, require_provider=False):
-    """返回 (item, provider)；分享条目不写 provider，由平台按实际链接识别目标。"""
+    """返回 (item, provider)；分享条目写规范 provider，提取码拼进链接。"""
     pan = _pan_of(r)
     if not pan:
         return None
@@ -670,8 +702,12 @@ def _map_resource(r, movie_title, params, require_provider=False):
         return None
     link = str(_pick(r, "share_link", "link", "url", "share_url") or "").strip()
     spec = _extract_specs(r)
-    item = {"title": _resource_title(movie_title, r, spec), "url": link}
     code = _clean_text(_pick(r, "extraction_code", "access_code", "code"), 40)
+    if kind == "share":
+        link = _share_url_with_code(link, provider, code)
+    item = {"title": _resource_title(movie_title, r, spec), "url": link}
+    if kind == "share":
+        item["provider"] = provider
     if code:
         item["password"] = code
     size = _clean_text(_pick(r, "file_size", "size"), 40)
@@ -997,7 +1033,8 @@ def handle_command(command, args, context):
             # 复制条目再标价，缓存里的原条目不污染；link_type=resolve
             # 让本体点选时回调 resolve_resource 统一转存/回执
             pan = _pan_of(it)
-            provider = (pan[1] if pan else "") or (
+            provider = _share_provider(it, it.get("url")) or (
+                pan[1] if pan else "") or (
                 "115" if params.get("enable_115", True) else "guangya")
             items.append({**it, "link_type": "resolve",
                           "provider": provider,
@@ -1023,9 +1060,17 @@ def resolve_resource(item, action, context):
                     "points_spent": 0}
         return {"link_type": "offline", "provider": provider,
                 "link": url, "points_spent": 0}
-    out = {"share_url": url, "points_spent": 0}
-    if item.get("password"):
-        out["password"] = item["password"]
+    # 分享回传规范 provider + 提取码拼进链接（同栖影 v0.7.20）：
+    # 只回 share_url+password 时本体缺提取码、光鸭转存失败
+    provider = _share_provider(item, url)
+    code = str(item.get("password") or item.get("access_code")
+               or item.get("extraction_code") or "").strip()
+    out = {"share_url": _share_url_with_code(url, provider, code),
+           "points_spent": 0}
+    if provider:
+        out["provider"] = provider
+    if code:
+        out["password"] = code
     return out
 
 
@@ -1071,8 +1116,11 @@ def handle_message(message, context):
         item, provider = mapped
         if want and provider != want:
             continue
-        # 公开资源按规范直接给出 provider + share_url，无需解锁
-        out = {"provider": provider, "share_url": item["url"],
+        # 公开资源按规范直接给出 provider + share_url，无需解锁；
+        # 提取码拼进链接，防本体只认 share_url 缺码转存失败
+        out = {"provider": provider,
+               "share_url": _share_url_with_code(
+                   item["url"], provider, item.get("password") or ""),
                "title": item["title"]}
         if item.get("password"):
             out["password"] = item["password"]

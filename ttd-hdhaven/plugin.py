@@ -1220,6 +1220,10 @@ def _quote_item(r, params=None, target_override=None):
         remark_bits.append(upstream_remark[:300])
     item = {"title": _title_of(r), "link_type": "resolve", "slug": slug,
             "provider": provider,
+            # 资源类型与离线目标分开：provider 是本体要求的目标网盘，
+            # resource_type/pan_type 标真实类型（磁力/ED2K 不归 115 分类）
+            "resource_type": pan, "pan_type": pan,
+            "target_provider": provider,
             "points_known": price_state != "unknown",
             "price_state": price_state, "is_unlocked": owned,
             "url": "https://hdhaven.com/media/%s/%s" % (
@@ -1367,6 +1371,8 @@ def search_resources(query, params, context):
             continue
         if pan in OFFLINE_PANS and not _offline_enabled(params, pan):
             continue
+        if provider in ED2K_TARGETS and pan in OFFLINE_PANS:
+            continue  # 离线归磁力/ED2K 分类，不混入 115/光鸭筛选
         if provider in ED2K_TARGETS and pan not in OFFLINE_PANS \
                 and PAN_PROVIDER.get(pan) != provider:
             continue
@@ -1396,6 +1402,30 @@ def _offline_result(url, provider, action, spent, balance=None):
     else:
         out = {"link_type": "offline", "provider": provider,
                "link": url, "points_spent": spent}
+    if balance is not None:
+        out["balance"] = balance
+    return out
+
+
+def _share_result(url, provider, spent, code="", balance=None):
+    """分享解锁结果：回传 provider 与报价一致，提取码拼进链接。
+
+    光鸭提取码参数名 code、115 为 password；栖影 unlock 把提取码
+    单独放 access_code、链接本身不带时，本体只认 share_url 会因
+    缺提取码转存失败（115 链接多自带 password 故不易暴露）。
+    """
+    code = str(code or "").strip()
+    if code and "://" in url:
+        parts = urllib.parse.urlsplit(url)
+        qs = dict(urllib.parse.parse_qsl(parts.query))
+        key = "code" if provider == "guangya" else "password"
+        if not qs.get(key):
+            qs[key] = code
+            url = urllib.parse.urlunsplit(parts._replace(
+                query=urllib.parse.urlencode(qs)))
+    out = {"share_url": url, "provider": provider, "points_spent": spent}
+    if code:
+        out["password"] = code
     if balance is not None:
         out["balance"] = balance
     return out
@@ -1461,7 +1491,7 @@ def resolve_resource(item, action, context):
         max_points = 0
     cache_path = _scoped_path(context, "unlocked.json", token=token)
     cache = _load_json(cache_path, {})
-    provider = str((item or {}).get("provider") or "115").strip()
+    provider = _canonical_pan((item or {}).get("provider")) or "115"
     if provider not in ED2K_TARGETS:
         provider = "115"
     hit = cache.get(slug)
@@ -1470,10 +1500,8 @@ def resolve_resource(item, action, context):
         # 重复提交由本体按相同链接去重，插件不再记 offline_submitted
         if _offline_kind(hit["url"]):
             return _offline_result(hit["url"], provider, action, 0)
-        out = {"share_url": hit["url"], "points_spent": 0}
-        if hit.get("access_code"):
-            out["password"] = hit["access_code"]
-        return out
+        return _share_result(hit["url"], provider, 0,
+                             hit.get("access_code") or "")
     # 检索报价明确（已解锁/免费/付费且积分合法）时跳过详情直解锁
     # （省 1 次计额度调用）；价格未知或报价字段非法先查详情，
     # 详情仍未知停止自动解锁，绝不按免费发解锁请求。
@@ -1548,12 +1576,8 @@ def resolve_resource(item, action, context):
     if _offline_kind(url):
         return _offline_result(url, provider, action, spent,
                                balance=balance)
-    out = {"share_url": url, "points_spent": spent}
-    if data.get("access_code"):
-        out["password"] = data["access_code"]
-    if balance is not None:
-        out["balance"] = balance
-    return out
+    return _share_result(url, provider, spent,
+                         data.get("access_code") or "", balance=balance)
 
 
 HEX32_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{32}(?![0-9a-fA-F])")
