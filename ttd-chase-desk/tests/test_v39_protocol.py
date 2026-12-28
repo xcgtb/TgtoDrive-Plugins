@@ -1,7 +1,7 @@
-"""追更 v1.10.15 / 本体 v8.10.39 协议适配回归。
+"""追更 v1.10.16 / 本体 v8.10.39 协议适配回归。
 
 heartbeat 声明、settings_section 设置卡、总开关关/未填令牌
-心跳零请求。全部模拟，不联网。
+心跳零检索请求但恢复按钮注入。全部模拟，不联网。
 """
 import importlib.util
 import json
@@ -20,8 +20,8 @@ spec.loader.exec_module(plugin)
 class ManifestV39(unittest.TestCase):
     def test_version_heartbeat_settings_card(self):
         m = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(m["version"], "1.10.15")
-        self.assertEqual(plugin.__version__, "1.10.15")
+        self.assertEqual(m["version"], "1.10.16")
+        self.assertEqual(plugin.__version__, "1.10.16")
         self.assertEqual(m["heartbeat"], {"cron": "*/5 * * * *"})
         names = [i["name"] for i in m["inputs"]]
         fields = m["settings_section"]["fields"]
@@ -37,7 +37,7 @@ class ManifestV39(unittest.TestCase):
         self.assertEqual([c["name"] for c in comps], fields)
         self.assertEqual(m["sidebar"][0]["label"], "追更订阅")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("v1.10.15", readme)
+        self.assertIn("v1.10.16", readme)
         self.assertIn("自动心跳", readme)
 
 
@@ -49,9 +49,11 @@ class HeartbeatZeroRequest(unittest.TestCase):
                     side_effect=AssertionError("关开关不许查")), \
                     mock.patch.object(
                         plugin, "ensure_detail",
-                        side_effect=AssertionError("关开关不许动注入")):
+                        return_value=(True, "按钮已恢复")) as ensure:
                 out = plugin.run({"action": "fix", "enabled": False,
                                   "token": "t"}, {"data_dir": d})
+            ensure.assert_called_once()  # 关开关也要恢复按钮注入
+            self.assertIn("按钮已恢复", out["message"])
             self.assertIn("总开关已关闭", out["message"])
             self.assertTrue((pathlib.Path(d) / "heartbeat.json").exists())
 
@@ -62,9 +64,10 @@ class HeartbeatZeroRequest(unittest.TestCase):
                     side_effect=AssertionError("无令牌不许查")), \
                     mock.patch.object(
                         plugin, "ensure_detail",
-                        side_effect=AssertionError("无令牌不许动注入")):
+                        return_value=(False, "")) as ensure:
                 out = plugin.run({"action": "fix", "enabled": True},
                                  {"data_dir": d})
+            ensure.assert_called_once()  # 无令牌也要恢复按钮注入
             self.assertIn("未填 OpenAPI 令牌", out["message"])
             self.assertTrue((pathlib.Path(d) / "heartbeat.json").exists())
 

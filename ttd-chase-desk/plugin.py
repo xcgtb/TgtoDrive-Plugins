@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.15"
+__version__ = "1.10.16"
 import contextlib
 import fcntl
 import hashlib
@@ -755,10 +755,16 @@ def run(params, context):
             raise RuntimeError(msg or '详情页按钮操作失败：缺少插件目录信息。')
         return {"message": msg, "ui": [{"type": "alert", "text": msg, "style": {"tone": "success"}}]}
     manual, params = _resolve_manual(params, context)
+    # 先恢复详情页按钮注入，再判总开关/令牌：注入只是本地文件幂等
+    # 修复、不发任何检索/解锁/转存请求；总开关关着或没填令牌时
+    # 心跳也要把本体升级冲掉的按钮补回来，否则详情页入口一直没。
+    changed, note = ensure_detail(context)
     if not _plugin_enabled(params):
         # 总开关关：零检索/解锁/转存请求。心跳只写时间戳证明
         # 定时在跑、不写追更记录冒充查过；手动明确提示已关闭。
         msg = '追更总开关已关闭，未查未转（到追更页「设置」打开总开关）'
+        if changed and note:
+            msg = msg + '\n' + note
         if manual:
             _record_history(context, msg)
         else:
@@ -769,14 +775,14 @@ def run(params, context):
         # 心跳自动启用后未填令牌：只写心跳跳过，不每 5 分钟报错；
         # 手动立即追更明确提示填令牌。零检索/解锁/转存请求。
         msg = '未填 OpenAPI 令牌，心跳跳过（到追更页「设置」填令牌保存）'
+        if changed and note:
+            msg = msg + '\n' + note
         if manual:
             _record_history(context, msg)
         else:
             _write_heartbeat(context)
         return {"message": msg, "ui": [{"type": "alert", "text": msg,
                                         "style": {"tone": "warning"}}]}
-    # 定时心跳顺带恢复注入：本体升级冲掉模板/static 后 ≤5 分钟自动回来
-    changed, note = ensure_detail(context)
     msg = chase_fix(params, context)
     if changed and note:
         msg = msg + '\n' + note
