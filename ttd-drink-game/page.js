@@ -1,4 +1,4 @@
-/* ttd-drink-game v0.1.3：纯前端聚会小游戏 */
+/* ttd-drink-game v0.1.4：纯前端聚会小游戏 */
 'use strict';
 const stage=TTD.root.querySelector('#dg-stage');
 const esc=x=>String(x==null?'':x).replace(/[&<>"]/g,k=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[k]));
@@ -28,7 +28,7 @@ const win=()=>[523,659,784,1047,1319].forEach((f,i)=>tone(f,.5,i*.1,.09));
 const lose=()=>[392,330,262].forEach((f,i)=>tone(f,.4,i*.14,.08,'triangle'));
 function confetti(){
  const colors=['#f472b6','#fbbf24','#22d3ee','#a3e635','#a78bfa','#fb7185'];
- for(let i=0;i<70;i++){
+ for(let i=0;i<36;i++){
   const d=document.createElement('div');d.className='dg-confetti';
   d.style.left=(Math.random()*100)+'%';
   d.style.background=pick(colors);
@@ -95,6 +95,7 @@ function drawChips(hit){
 /* ---------- 转盘 ---------- */
 let rotation=0,spinning=false;
 function renderWheel(){
+ spinning=false;clearTimeout(spinTimer);clearTimeout(tickTimer);
  const p=stage.querySelector('#dg-panel');
  const step=360/SEGMENTS.length;
  const grad='conic-gradient(from -'+(step/2)+'deg,'+SEGMENTS.map((s,i)=>s.c+' '+(i*step)+'deg '+((i+1)*step)+'deg').join(',')+')';
@@ -104,35 +105,39 @@ function renderWheel(){
  });
  for(let i=0;i<24;i++){
   const a=i/24*Math.PI*2;
-  bulbs+='<span class="dg-bulb" style="left:'+(50+49*Math.cos(a))+'%;top:'+(50+49*Math.sin(a))+'%;background:'+pick(['#fbbf24','#f472b6','#22d3ee'])+';box-shadow:0 0 9px currentColor;animation-delay:'+(i%2*.35)+'s"></span>';
+  bulbs+='<span class="dg-bulb" style="left:'+(50+49*Math.cos(a))+'%;top:'+(50+49*Math.sin(a))+'%;background:'+pick(['#fbbf24','#f472b6','#22d3ee'])+';animation-delay:'+(i%2*.35)+'s"></span>';
  }
  p.innerHTML='<div class="dg-msg" id="dg-wmsg">点中间「开转」，停在哪喝哪！</div>'
-  +'<div class="dg-wheel-wrap"><div class="dg-pointer"></div>'+bulbs
+  +'<div class="dg-wheel-wrap" data-act="spin" role="button" aria-label="开转"><div class="dg-pointer"></div>'+bulbs
   +'<div class="dg-wheel" id="dg-wheel" style="background:'+grad+';transform:rotate('+rotation+'deg)">'+labels+'</div>'
   +'<button class="dg-hub" data-act="spin">开转</button></div>';
 }
+let spinTimer=null,tickTimer=null;
 function spin(){
- if(spinning)return;spinning=true;
+ if(spinning)return;
  const wheel=stage.querySelector('#dg-wheel'),msg=stage.querySelector('#dg-wmsg'),hub=stage.querySelector('.dg-hub');
- if(hub)hub.disabled=true;
+ if(!wheel)return;
+ spinning=true;
+ if(hub){hub.disabled=true;hub.textContent='转…';}
+ if(msg)msg.textContent='🎡 转起来了…';
  const step=360/SEGMENTS.length,idx=rnd(SEGMENTS.length);
  const target=rotation+360*(5+rnd(3))+((360-idx*step)-(rotation%360)+360)%360;
- const start=rotation,t0=performance.now(),dur=4200;let lastSeg=-1;
- function frame(now){
-  const k=Math.min(1,(now-t0)/dur),ease=1-Math.pow(1-k,4);
-  rotation=start+(target-start)*ease;
-  if(wheel)wheel.style.transform='rotate('+rotation+'deg)';
-  const seg=Math.floor(rotation/step);
-  if(seg!==lastSeg){lastSeg=seg;tick();}
-  if(k<1)requestAnimationFrame(frame);
-  else{
-   spinning=false;rotation=rotation%360;
-   if(msg)msg.textContent='🎉 停在：'+SEGMENTS[idx].t;
-   if(hub)hub.disabled=false;
-   win();confetti();
-  }
- }
- requestAnimationFrame(frame);
+ rotation=target;
+ wheel.style.transition='transform 3.6s cubic-bezier(.12,.8,.08,1)';
+ wheel.style.transform='rotate('+target+'deg)';
+ // 音效节流：间隔逐渐拉长，最多约 22 声，不每帧建音频节点
+ let delay=60;
+ const tickLoop=()=>{tick();delay=Math.min(320,delay*1.16);tickTimer=setTimeout(tickLoop,delay);};
+ tickTimer=setTimeout(tickLoop,60);
+ clearTimeout(spinTimer);
+ spinTimer=setTimeout(()=>{
+  clearTimeout(tickTimer);spinning=false;rotation=rotation%360;
+  const w=stage.querySelector('#dg-wheel'),m=stage.querySelector('#dg-wmsg'),h=stage.querySelector('.dg-hub');
+  if(w){w.style.transition='none';w.style.transform='rotate('+rotation+'deg)';}
+  if(m)m.textContent='🎉 停在：'+SEGMENTS[idx].t;
+  if(h){h.disabled=false;h.textContent='开转';}
+  win();confetti();
+ },3700);
 }
 
 /* ---------- 国王牌 ---------- */

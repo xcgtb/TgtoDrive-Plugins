@@ -2,11 +2,11 @@ html,body{margin:0;padding:0;width:100%;max-width:none;background:transparent}
 :host{display:block;width:100%;max-width:none;margin:0;padding:0}
 .dg-scope{box-sizing:border-box;width:100%;max-width:none;margin:0;position:relative;overflow:hidden;padding:16px 8px 26px;color:#fff;font-size:14px;line-height:1.5;font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
  background:radial-gradient(600px 300px at 15% 0%,#db277788,transparent 60%),radial-gradient(600px 320px at 85% 8%,#f59e0b77,transparent 60%),radial-gradient(700px 420px at 50% 112%,#06b6d488,transparent 60%),linear-gradient(160deg,#160a2e,#2b0f3f 45%,#0a1a3a);
- background-size:180% 180%;animation:dg-bg 9s ease-in-out infinite alternate;min-height:100%}
+ min-height:100%}
 @keyframes dg-bg{from{background-position:0% 0%}to{background-position:100% 100%}}
-.dg-scope *{box-sizing:border-box}
+.dg-scope *{box-sizing:border-box;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 .dg-head{text-align:center;position:relative;z-index:3}
-.dg-head h2{margin:0;font-size:clamp(26px,7vw,34px);letter-spacing:2px;background:linear-gradient(90deg,#f0abfc,#fbbf24,#22d3ee,#a3e635,#f0abfc);background-size:200%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:dg-bg 4s linear infinite;filter:drop-shadow(0 0 12px #ec489966)}
+.dg-head h2{margin:0;font-size:clamp(26px,7vw,34px);letter-spacing:2px;background:linear-gradient(90deg,#f0abfc,#fbbf24,#22d3ee,#a3e635,#f0abfc);background-size:200%;-webkit-background-clip:text;background-clip:text;color:transparent;}
 .dg-head p{margin:5px 0 0;color:#fde68a;font-size:13px;font-weight:700}
 .dg-tabs{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:10px;margin:16px auto 6px;position:relative;z-index:3;max-width:720px;padding:0 4px}
 .dg-tab{font-size:16px;font-weight:900;border:1px solid #f0abfc88;border-radius:16px;padding:14px 8px;text-align:center;background:#ffffff1c;color:#fff;cursor:pointer;box-shadow:0 0 14px #a855f755;transition:transform .12s}
@@ -21,9 +21,9 @@ html,body{margin:0;padding:0;width:100%;max-width:none;background:transparent}
 .dg-btn.on{background:linear-gradient(90deg,#06b6d4,#8b5cf6);border-color:#a5f3fc}
 .dg-row{display:flex;flex-wrap:wrap;justify-content:center;gap:10px;margin:14px 0}
 /* 转盘 */
-.dg-wheel-wrap{position:relative;width:min(94vw,500px);aspect-ratio:1;margin:14px auto 4px}
+.dg-wheel-wrap{touch-action:manipulation;-webkit-tap-highlight-color:transparent;cursor:pointer;position:relative;width:min(94vw,500px);aspect-ratio:1;margin:14px auto 4px}
 .dg-pointer{position:absolute;left:50%;top:-4px;transform:translateX(-50%);z-index:6;width:0;height:0;border-left:17px solid transparent;border-right:17px solid transparent;border-top:32px solid #fbbf24;filter:drop-shadow(0 0 10px #f59e0b)}
-.dg-wheel{position:absolute;inset:0;border-radius:50%;border:4px solid #f0abfc;box-shadow:0 0 28px #d946efaa,0 0 80px #ec489966,inset 0 0 60px #0006;will-change:transform;overflow:hidden}
+.dg-wheel{position:absolute;inset:0;border-radius:50%;border:4px solid #f0abfc;box-shadow:0 0 18px #d946ef88,inset 0 0 40px #0006;will-change:transform;transform:translateZ(0);backface-visibility:hidden;overflow:hidden;cursor:pointer}
 .dg-seg-label{position:absolute;left:50%;top:50%;width:44%;transform-origin:0 0;font-weight:900;font-size:clamp(13px,3.6vw,17px);color:#fff;text-shadow:0 1px 4px #000c;white-space:nowrap}
 .dg-bulb{position:absolute;width:11px;height:11px;border-radius:50%;transform:translate(-50%,-50%);z-index:2;animation:dg-blink .7s steps(2) infinite}
 @keyframes dg-blink{50%{opacity:.25}}
