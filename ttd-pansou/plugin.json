@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "ttd-pansou",
   "name": "盘搜 PanSou",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "author": "β",
   "entry": "plugin.py",
   "timeout": 30,
@@ -75,7 +75,7 @@
     ]
   },
   "sidebar": {
-    "label": "盘搜",
+    "label": "盘搜资源",
     "icon": "plugin://icons/pansou.png",
     "group": "影视发现",
     "order": 13,
