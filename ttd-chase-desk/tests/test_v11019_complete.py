@@ -84,7 +84,8 @@ class Sentinel(unittest.TestCase):
 
         with mock.patch.object(urllib.request, 'urlopen', fake_urlopen):
             msg = plugin.chase_fix(
-                {'token': 't', 'hdhaven_enabled': False},
+                {'token': 't', 'hdhaven_enabled': False,
+                 'manual_force': True},
                 {'data_dir': td})
         return msg, transfers
 

@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.20"
+__version__ = "1.10.21"
 import contextlib
 import fcntl
 import hashlib
@@ -175,6 +175,47 @@ def _complete_map(complete, sid, target):
             if len(k) == 3 and k[0] == sid and k[1] == target}
 
 
+def _effective_have(have, sid, target, season):
+    """跨桶已有集数：季未知进度挡已知季低集数候选。
+
+    未知季整包多为第一季（本体没给季号），S01 候选按未知桶
+    已有集数去重，防盘搜 S01 低集数被当新集误转；S02+ 候选
+    不被未知桶挡（未知可能是上一季，S02E01 不能误杀）。"""
+    season = _season_key(season)
+    exact = (have or {}).get(_have_key(sid, target, season), 0) or 0
+    if season == 1:
+        return max(exact, (have or {}).get(
+            _have_key(sid, target, None), 0) or 0)
+    return exact
+
+
+def _has_complete(complete, sid, target, season):
+    """完结标记跨桶：未知季标记挡 S01 未知全集包重复转。"""
+    season = _season_key(season)
+    if _have_key(sid, target, season) in (complete or {}):
+        return True
+    return season == 1 and _have_key(sid, target, None) in (
+        complete or {})
+
+
+def _effective_quality(quality, sid, target, season):
+    """洗版画质基准跨桶取最新：S01/季未知互看，取画质更高一份，
+    任一桶洗版记账后另一桶同候选不再重复洗。"""
+    season = _season_key(season)
+    keys = [_have_key(sid, target, season)]
+    if season in (1, None):
+        keys.append(_have_key(sid, target, None))
+        keys.append(_have_key(sid, target, 1))
+    ents = [(quality or {}).get(k) for k in dict.fromkeys(keys)]
+    ents = [e for e in ents if isinstance(e, dict)]
+    if not ents:
+        return None
+    return max(ents, key=lambda e: (e.get('res') or 0,
+                                    e.get('tag') or 0,
+                                    e.get('size') or 0,
+                                    e.get('episode') or 0))
+
+
 def _have_text(have, sid, target, complete=None):
     m = _have_map(have, sid, target)
     cm = _complete_map(complete, sid, target)
@@ -320,8 +361,13 @@ def _save_quality(context, quality):
 
 def _record_quality(context, quality, key, ep, qual, source,
                     complete_unknown=False):
-    """转存成功记画质账；同集洗版覆盖、更高集覆盖，旧集不回写。"""
+    """转存成功记画质账；同集洗版覆盖、更高集覆盖，旧集不回写。
+
+    未知全集 ep=0 洗版时用旧账终点集记账：旧账 30 集不能因
+    ep=0 被挡下不更新，否则每轮心跳都判更好、连环洗版花分。"""
     old = quality.get(key) or {}
+    if not ep and (old.get('episode') or 0):
+        ep = old['episode']
     if (old.get('episode') or 0) > (ep or 0):
         return
     quality[key] = {'episode': ep or 0, 'res': qual.get('res', 0),
@@ -1468,6 +1514,60 @@ def chase_fix(params, context=None):
     only_sub = params.get('_only_sub')
     subs = {s['id']: s for s in guarded
             if only_sub is None or s['id'] == only_sub}
+    # 到期门（v1.10.21）：间隔管住检索+转存+洗版全部。未到期
+    # 心跳整部不判不转，不拿旧候选池重判洗版连环花分；手动
+    # 立即检查/立即追更除外。插件自记上次检查时间，本体
+    # next_check_at 不更新/被改也不能让心跳每 5 分钟重跑。
+    _state_path = Path(context.get('data_dir') or '.') / 'chase_state.json'
+    try:
+        _state = json.loads(_state_path.read_text(encoding='utf-8'))
+    except Exception:
+        _state = {}
+    if not isinstance(_state, dict):
+        _state = {}
+    _last = _state.get('last_check') if isinstance(
+        _state.get('last_check'), dict) else {}
+    not_due_lines = []
+    _active = {}
+    for _sid in sorted(subs):
+        _sub = subs[_sid]
+        if not _sub.get('enabled') or manual or only_sub is not None:
+            _active[_sid] = _sub
+            continue
+        try:
+            _iv = max(30, min(int(
+                _sub.get('interval_minutes') or 360), 10080))
+        except (TypeError, ValueError):
+            _iv = 360
+        _own = int(_last.get(str(_sid)) or 0)
+        _due = (search_started - _own >= _iv * 60) if _own \
+            else _sub_due(_sub, search_started)
+        if _due:
+            _active[_sid] = _sub
+        else:
+            _left = max(1, int((_iv * 60 - (
+                search_started - _own)) // 60)) if _own else None
+            not_due_lines.append(
+                '《%s》未到检查间隔（每%d分钟查%s），本轮未查未转'
+                % (_sub.get('title'), _iv,
+                   '，约%d分钟后再查' % _left if _left else ''))
+    # 本轮实际处理的启用订阅先记检查时间（检索失败也记，防
+    # 心跳每 5 分钟重试同一批候选反复花分；手动可随时再查）
+    _ran = [_sid for _sid in sorted(_active)
+            if _active[_sid].get('enabled')]
+    if _ran:
+        for _sid in _ran:
+            _last[str(_sid)] = int(search_started)
+        _state['last_check'] = _last
+        try:
+            _state_path.parent.mkdir(parents=True, exist_ok=True)
+            _save_json_locked(_state_path, _state)
+        except Exception:
+            pass
+    subs = _active
+    params['_not_due_sids'] = [
+        _g['id'] for _g in guarded
+        if _g['id'] not in _active] if only_sub is None else []
     # 检索走逐部手动 run（本体停用时 run-due 不产候选，手动 run
     # 产候选且上限0挡付费转存）：手动/单部全查，定时只查到期。
     # 盘搜/栖影与 TG/Re0 同轮并行检索，不串行等一路没新集才查
@@ -1491,7 +1591,9 @@ def chase_fix(params, context=None):
         except Exception as exc:
             # 检索失败不吞：下面只是已有候选，不冒充本轮已检索
             run_due_err = exc
-    cands = _rows(req('/api/media/subscriptions/candidates?limit=200'))
+    cands = _rows(req(
+        '/api/media/subscriptions/candidates?limit=200')) if any(
+            s.get('enabled') for s in subs.values()) else []
     try:
         pansou_rows = _pansou_fut.result()
     except Exception:
@@ -1665,20 +1767,24 @@ def chase_fix(params, context=None):
                 # 全集集数未知：已有完结标记/已有集数时不重复转
                 # 整包，除非能识别出更好版本洗版；一集没有时转
                 # 一次并记标记。集齐不自动停追。
-                if _hkey in complete or have.get(_hkey, 0):
-                    if _quality_better(_qual, quality.get(_hkey)):
+                if _has_complete(complete, sid, target,
+                                 info['season']) or _effective_have(
+                                     have, sid, target, info['season']):
+                    if _quality_better(_qual, _effective_quality(
+                            quality, sid, target, info['season'])):
                         _wash = True
                     else:
                         _reason(st, '已有全集（集数未知），'
                                 '无更好版本不重复转整包')
                         continue
-            elif e < have.get(_hkey, 0):
+            elif e < _effective_have(have, sid, target, info['season']):
                 _reason(st, '已有集数高于候选')
                 continue
-            elif e == have.get(_hkey, 0) and e:
+            elif e == _effective_have(have, sid, target, info['season']) and e:
                 # 同集洗版：能识别更好版本才转，低于/等于/识别
                 # 不出不乱转
-                if _quality_better(_qual, quality.get(_hkey)):
+                if _quality_better(_qual, _effective_quality(
+                        quality, sid, target, info['season'])):
                     _wash = True
                 else:
                     _reason(st, '已有同集，无更好版本不洗版')
@@ -1790,19 +1896,25 @@ def chase_fix(params, context=None):
                     _qual = _quality_of(row)
                     _wash = False
                     if _is_complete_unknown(info):
-                        if _hkey in complete or have.get(_hkey, 0):
-                            if _quality_better(_qual,
-                                               quality.get(_hkey)):
+                        if _has_complete(complete, sid, target,
+                                         info['season']) or \
+                                _effective_have(have, sid, target,
+                                                info['season']):
+                            if _quality_better(
+                                    _qual, _effective_quality(
+                                        quality, sid, target,
+                                        info['season'])):
                                 _wash = True
                             else:
                                 _reason(st, '已有全集（集数未知），'
                                         '无更好版本不重复转整包')
                                 continue
-                    elif e < have.get(_hkey, 0):
+                    elif e < _effective_have(have, sid, target, info['season']):
                         _reason(st, '已有集数高于候选')
                         continue
-                    elif e == have.get(_hkey, 0) and e:
-                        if _quality_better(_qual, quality.get(_hkey)):
+                    elif e == _effective_have(have, sid, target, info['season']) and e:
+                        if _quality_better(_qual, _effective_quality(
+                                quality, sid, target, info['season'])):
                             _wash = True
                         else:
                             _reason(st, '已有同集，无更好版本不洗版')
@@ -1844,14 +1956,23 @@ def chase_fix(params, context=None):
                 _hkey = _have_key(sid, target, info['season'])
                 _qual = _quality_of(row)
                 if _is_complete_unknown(info):
-                    if (_hkey in complete or have.get(_hkey, 0)) and \
-                            not _quality_better(_qual,
-                                                quality.get(_hkey)):
+                    if (_has_complete(complete, sid, target,
+                                      info['season'])
+                            or _effective_have(have, sid, target,
+                                               info['season'])) and \
+                            not _quality_better(
+                                _qual, _effective_quality(
+                                    quality, sid, target,
+                                    info['season'])):
                         continue
-                elif info['end'] < have.get(_hkey, 0):
+                elif info['end'] < _effective_have(
+                        have, sid, target, info['season']):
                     continue
-                elif info['end'] == have.get(_hkey, 0) and info['end']:
-                    if not _quality_better(_qual, quality.get(_hkey)):
+                elif info['end'] == _effective_have(
+                        have, sid, target, info['season']) \
+                        and info['end']:
+                    if not _quality_better(_qual, _effective_quality(
+                            quality, sid, target, info['season'])):
                         continue
                 _price, _owned, cost = _price_of(row)
                 if cost is not None and cost > cap:
@@ -1879,7 +2000,7 @@ def chase_fix(params, context=None):
                                and h_cost < top['pts']):
             defer.add(bkey)
 
-    lines = []
+    lines = list(not_due_lines)
     if manual:
         lines.append('手动立即追更：栖影/盘搜不受检查间隔限制，'
                      '积分/额度/暂停/去重照常')
@@ -1936,7 +2057,10 @@ def chase_fix(params, context=None):
                 except Exception:
                     pass
             _record_quality(context, quality, hkey,
-                            0 if ent['comp_unknown'] else ent['e'],
+                            (_effective_have(have, sid, target,
+                                             ent['season'])
+                             or complete.get(hkey) or 0)
+                            if ent['comp_unknown'] else ent['e'],
                             ent['qual'], ent['source_label'],
                             ent['comp_unknown'])
             if ent['kind'] == 'pansou':
@@ -2048,16 +2172,20 @@ def chase_fix(params, context=None):
         sid, target = bkey
         entries = [e for e in pool.get(bkey, [])
                    if e['comp_unknown']
-                   and _have_key(sid, target, e['season'])
-                   not in complete
+                   and (not _has_complete(complete, sid, target,
+                                          e['season'])
+                        or (e['wash'] and _quality_better(
+                            e['qual'], _effective_quality(
+                                quality, sid, target, e['season']))))
                    or not e['comp_unknown']
-                   and (e['e'] > have.get(
-                       _have_key(sid, target, e['season']), 0)
-                        or (e['wash'] and e['e'] == have.get(
-                            _have_key(sid, target, e['season']), 0)
+                   and (e['e'] > _effective_have(
+                       have, sid, target, e['season'])
+                        or (e['wash'] and e['e'] == _effective_have(
+                            have, sid, target, e['season'])
                             and _quality_better(
-                                e['qual'], quality.get(_have_key(
-                                    sid, target, e['season'])))))]
+                                e['qual'], _effective_quality(
+                                    quality, sid, target,
+                                    e['season']))))]
         if entries:
             result = transfer_pool(bkey, entries)
             if result:
@@ -2198,9 +2326,12 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             saved = False
         hkey = _have_key(sid, target, season)
         if qual:
-            _record_quality(context, quality, hkey,
-                            0 if _comp_unknown else e, qual, '栖影',
-                            _comp_unknown)
+            _record_quality(
+                context, quality, hkey,
+                (_effective_have(have, sid, target, season)
+                 or complete.get(hkey) or 0)
+                if _comp_unknown else e, qual, '栖影',
+                _comp_unknown)
         if _comp_unknown:
             # 哨兵只记完结标记，不写进度、不挡更高已知集数
             _mark_complete(complete, hkey, None)
@@ -2247,6 +2378,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         _desc = ('栖影·《%s》→%s：待转存%s（已解锁链接）'
                  % ((_sub or {}).get('title') or '订阅',
                     disk_label.get(_target, _target), _ep_txt))
+        if _sid in (params.get('_not_due_sids') or []):
+            continue  # 未到期整轮不判不转，待转存等到期/手动
         _ent_scope = _ledger_entry_scope(_key, _ent)
         if not scope or _ent_scope != scope:
             lines.append(_desc + (
@@ -2264,7 +2397,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         if _season_mismatch(_sub, _season):
             lines.append(_desc + ' 跳过：季号与订阅不符，链接保留')
             continue
-        if _ep_unknown and _have_key(_sid, _target, _season) in complete:
+        if _ep_unknown and _has_complete(complete, _sid, _target,
+                                         _season):
             _ent['transfer_state'] = 'superseded'
             try:
                 save_ledger()
@@ -2272,8 +2406,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 pass
             lines.append(_desc + ' 跳过：已有全集（集数未知），不再重复转存')
             continue
-        if not _ep_unknown and _ep and _ep <= have.get(
-                _have_key(_sid, _target, _season), 0):
+        if not _ep_unknown and _ep and _ep <= _effective_have(
+                have, _sid, _target, _season):
             _ent['transfer_state'] = 'superseded'
             try:
                 save_ledger()
@@ -2629,18 +2763,21 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             cands.sort(key=lambda x: _pool_key(
                 x[0], x[5], x[8], _quality_of(x[4]), x[2]))
             def _is_new(c):
-                _k = _have_key(sid, target, c[0])
+                _eff = _effective_have(have, sid, target, c[0])
+                _qual_old = _effective_quality(quality, sid, target,
+                                               c[0])
                 if _is_complete_unknown(c[5]):
-                    if _k not in complete and not have.get(_k, 0):
+                    if not _has_complete(complete, sid, target,
+                                         c[0]) and not _eff:
                         return True
                     return _quality_better(_quality_of(c[4]),
-                                           quality.get(_k))
-                if c[1] > have.get(_k, 0):
+                                           _qual_old)
+                if c[1] > _eff:
                     return True
                 # 同集洗版：能识别更好版本才转
-                return bool(c[1] and c[1] == have.get(_k, 0)
+                return bool(c[1] and c[1] == _eff
                             and _quality_better(_quality_of(c[4]),
-                                                quality.get(_k)))
+                                                _qual_old))
             new = [c for c in cands if _is_new(c)]
             have_txt = _have_text(have, sid, target, complete)
             if not new:

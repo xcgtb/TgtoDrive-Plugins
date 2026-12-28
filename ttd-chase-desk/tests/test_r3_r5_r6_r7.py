@@ -283,7 +283,7 @@ class R5Manual(chase.HavenCase):
         self.assertEqual(calls['search'], 2, second)        # 间隔恢复
         self.assertEqual(calls['unlock'], 0, second)
         self.assertTrue((self.data_dir / 'heartbeat.json').exists())
-        self.assertIn('退避', second['message'])
+        self.assertIn('未到检查间隔', second['message'])
 
 
 def pending_entry(scope, slug='slugx', ep=5):
@@ -568,7 +568,7 @@ class EnabledSwitch(chase.HavenCase):
 
     def test_default_on_and_settings_roundtrip(self):
         manifest = json.loads((ROOT / 'plugin.json').read_text())
-        self.assertEqual(manifest['version'], '1.10.20')
+        self.assertEqual(manifest['version'], '1.10.21')
         enabled = [i for i in manifest['inputs']
                    if i['name'] == 'enabled'][0]
         self.assertIs(enabled['default'], True)
