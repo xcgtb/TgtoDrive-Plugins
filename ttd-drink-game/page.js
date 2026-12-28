@@ -1,4 +1,4 @@
-/* ttd-drink-game v0.1.4：纯前端聚会小游戏 */
+/* ttd-drink-game v0.2.0：纯前端聚会小游戏 */
 'use strict';
 const stage=TTD.root.querySelector('#dg-stage');
 const esc=x=>String(x==null?'':x).replace(/[&<>"]/g,k=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[k]));
@@ -59,14 +59,10 @@ const KING_TASKS={
  Q:'Q · 右边的人喝一杯',
  K:'K · 国王牌！指定任意两人做一件事，或各喝一杯'};
 const SUITS=['♠','♥','♦','♣'];
-const QA={
- easy:{truth:['最近一次心动是什么时候？','你手机里最舍不得删的照片是什么？','说一个你偷偷羡慕的人','你做过最丢脸的事是什么？','如果中了彩票第一件事干嘛？','你最想改掉自己的哪个毛病？','最近一次哭是因为什么？','你偷偷学过什么技能？'],
-       dare:['学一种动物叫三声','用方言说一句话','模仿左边的人说话一分钟','做十个深蹲','唱一句你最拿手的歌','给右边的人捶捶肩','用屁股写自己的名字','闭眼转三圈走直线']},
- mid:{truth:['你谈过几次恋爱？','初恋叫什么名字？','你对在场谁印象最深？','说一个没人知道的你的秘密','你最长一次暗恋多久？','被拒绝过吗？讲讲经过','你删过谁的联系方式？为什么','你做过最疯狂的事是什么？'],
-      dare:['给通讯录第 5 个人打电话说想他了','和左边的人对视 30 秒不许笑','模仿一个在场的人让大家猜','发一条朋友圈：今晚真开心','学猫叫并做招财猫动作','让右边的人喂你一口吃的','站起来跳一段舞','用三种语气说「我爱你」']},
- crazy:{truth:['在场有没有你曾经心动过的人？','你最不想被爸妈知道的事？','说出你手机里最私密的搜索记录','你和前任最后一次联系是什么时候？','如果今晚必须选一个人带回家，你选谁？','你做过最出格的事是什么？','你对自己的颜值打几分？为什么','说一个你一直没敢说出口的愿望'],
-        dare:['和指定的人喝交杯酒','给前任发一句「在吗」','让全场给你拍照发朋友圈','模仿求婚现场向左边的人求婚','闭眼让右边的人喂你喝一杯','大喊三声「我是全场最帅/最美的」','和左边的人脸贴脸合影','跳一段你最放得开的舞']}};
-const TIER_LABEL={easy:'😊 轻松',mid:'😏 进阶',crazy:'🔥 疯狂'};
+const QA={truth:[
+ '你和谁舌吻过？当着大家说出名字','你最想和在场谁上床？当面说出来','你第一次性交是什么时候？和谁？','你最喜欢什么体位？详细说','你试过口交吗？给人做还是被人做？','你最长一次做爱多久？','你有没有一夜情过？讲讲那晚','你在床上最疯狂的一次是什么样？','你最想尝试还没试过的性玩法是什么？','你自慰频率多少？用什么幻想？','你和几个人发生过关系？','你最敏感的部位在哪？被人碰会怎样？','你有没有在公共场合做过？在哪？','你对在场谁有过性幻想？幻想了什么？','你叫床吗？学给大家听听','你最受不了对方在床上做什么？'],
+ dare:[
+ '和指定异性舌吻 30 秒，不许浅尝辄止','和指定异性舌吻一分钟，手放对方腰上','坐到异性腿上，舌吻 30 秒','给异性喂酒，嘴对嘴喂','脱到只剩内衣裤，跳一段贴身热舞','让异性摸你的胸/腹肌 15 秒','咬异性的耳垂，在耳边说一句最骚的话','和异性进房间单独待 3 分钟，出来汇报干了啥','用嘴给异性喂一颗葡萄/一口吃的','舔异性的脖子，从耳后舔到锁骨','跨坐到异性腿上，贴身扭 30 秒','让异性解开你一颗扣子/拉链，停在那 10 秒','和异性舌吻，输的人脱一件','隔着衣服摸异性大腿内侧 10 秒','在异性锁骨上种一个草莓','把手伸进异性衣服里摸腰 15 秒','和指定两人轮流舌吻','说出你最想对在场某人做的性事，当面说','模仿叫床声 10 秒，越像越好','让异性用嘴含冰块，再嘴对嘴传给你']};
 
 /* ---------- 框架 ---------- */
 const TABS=[['wheel','🎡 转盘'],['king','👑 国王牌'],['qa','💬 真心话大冒险'],['dice','🎲 骰子猜大小'],['board','♟️ 成人走步棋']];
@@ -169,11 +165,9 @@ function drawCard(){
 }
 
 /* ---------- 真心话大冒险 ---------- */
-let tier='easy';
 function renderQA(){
  const p=stage.querySelector('#dg-panel');
- p.innerHTML='<div class="dg-row">'+Object.keys(TIER_LABEL).map(k=>'<button class="dg-btn'+(tier===k?' on':'')+'" data-tier="'+k+'">'+TIER_LABEL[k]+'</button>').join('')+'</div>'
-  +'<div class="dg-qcard"><div class="kind" id="dg-qkind">真心话 · 大冒险</div><div class="q" id="dg-q">选好档位，点下面抽一题</div><div class="tip">答不上来 / 做不到，就喝一杯 🍺</div></div>'
+ p.innerHTML='<div class="dg-qcard"><div class="kind" id="dg-qkind">🔞 成人版 · 真心话大冒险</div><div class="q" id="dg-q">点下面抽一题，全是成人刺激题</div><div class="tip">答不上来 / 做不到，喝三杯 🍺🍺🍺</div></div>'
   +'<div class="dg-row"><button class="dg-btn hot" data-act="truth">💬 真心话</button>'
   +'<button class="dg-btn hot" data-act="dare">🔥 大冒险</button>'
   +'<button class="dg-btn" data-act="either">🎲 随机</button></div>';
@@ -183,9 +177,9 @@ function drawQ(kind){
  const q=stage.querySelector('#dg-q'),k=stage.querySelector('#dg-qkind');
  if(!q)return;
  let n=0;
- const iv=setInterval(()=>{q.textContent=pick(QA[tier][kind]);tick();if(++n>9){clearInterval(iv);
-  q.textContent=pick(QA[tier][kind]);
-  if(k)k.textContent=TIER_LABEL[tier]+' · '+(kind==='truth'?'💬 真心话':'🔥 大冒险');
+ const iv=setInterval(()=>{q.textContent=pick(QA[kind]);tick();if(++n>9){clearInterval(iv);
+  q.textContent=pick(QA[kind]);
+  if(k)k.textContent='🔞 成人版 · '+(kind==='truth'?'💬 真心话':'🔥 大冒险');
   tone(1047,.35,0,.09);
  }},70);
 }
@@ -230,29 +224,29 @@ function rollDice(guess){
 /* ---------- 成人走步棋 ---------- */
 const BOARD=[
  {icon:'🏁',task:'起点：全场先干一杯热身 🍻'},
- {icon:'🍺🍺',task:'连喝两杯，不许养鱼，拒绝再加两杯'},
- {icon:'👀',task:'和异性鼻尖贴鼻尖对视 15 秒，先躲闪的人喝三杯'},
- {icon:'💋',task:'亲一下右边异性的脸颊，亲完对视三秒；不敢就喝四杯'},
- {icon:'🥂',task:'和指定异性喝交杯酒，喝完互相喂一口吃的'},
- {icon:'🪑',task:'坐到指定异性腿上 15 秒，全场起哄；不敢喝四杯'},
- {icon:'💬',task:'坦白：说出你最私密的一次心动/暧昧经历，含糊其辞喝三杯'},
- {icon:'🍺🍺🍺',task:'连喝三杯，全场数着喝，停下重数'},
- {icon:'👉',task:'指定一男一女喝交杯酒，再脸贴脸合影发群里'},
- {icon:'💃',task:'贴身热舞 30 秒，贴近指定异性跳；不跳喝四杯'},
- {icon:'🔥',task:'在异性耳边吹气，用最暧昧的语气说一句情话，说到对方脸红'},
+ {icon:'💋',task:'和右边异性舌吻 30 秒，不做喝四杯'},
+ {icon:'🍺🍺',task:'连喝两杯，不许养鱼'},
+ {icon:'👅',task:'舔异性的脖子到锁骨，再种一个草莓；不做喝四杯'},
+ {icon:'🥂',task:'嘴对嘴喂异性喝一杯酒'},
+ {icon:'🪑',task:'跨坐异性腿上贴身扭 30 秒，再舌吻 15 秒'},
+ {icon:'💬',task:'坦白：你最想和在场谁上床？当面说并敬他一杯'},
+ {icon:'🍺🍺🍺',task:'连喝三杯，全场数着喝'},
+ {icon:'👕',task:'脱到只剩内衣裤，跳贴身热舞 30 秒；不脱喝五杯'},
+ {icon:'🔥',task:'咬异性耳垂，在耳边说最骚的一句话，说到对方脸红'},
+ {icon:'💋',task:'和指定异性舌吻一分钟，手不许闲着'},
  {icon:'⏩',task:'运气爆棚，前进 2 格',move:2},
- {icon:'👕',task:'脱掉一件外衣/配饰（外套、帽子、围巾都算），不脱喝四杯'},
- {icon:'🍷',task:'让异性喂你喝一杯，你不许用手扶杯'},
- {icon:'💘',task:'选一个异性，牵手十指紧扣，夸他三个让你心跳加速的点'},
- {icon:'🥂',task:'和对面异性交杯干一杯，喝完拥抱 10 秒'},
- {icon:'🙈',task:'闭眼摸异性的手和脸猜是谁，猜错喝三杯，猜对对方喝两杯'},
+ {icon:'🖐️',task:'让异性把手伸进你衣服里摸 15 秒；不让喝四杯'},
+ {icon:'🍷',task:'让异性用嘴含冰块，嘴对嘴传给你'},
+ {icon:'💘',task:'选一个异性，详细说你想怎么和他做爱'},
+ {icon:'🛏️',task:'和指定异性进房间单独待 3 分钟，出来汇报干了啥'},
+ {icon:'👅',task:'用嘴给异性喂吃的，喂完舌吻 15 秒'},
  {icon:'⏪',task:'酒意上头，后退 2 格',move:-2},
- {icon:'💬',task:'坦白：今晚在场谁最让你想单独带走？当面说出来并敬他一杯'},
- {icon:'🍺🍺🍺',task:'连喝三杯，或选一个异性坐腿喂你喝完这三杯'},
- {icon:'🤝',task:'和右边异性十指紧扣、额头贴额头对视 15 秒，先笑的人喝三杯'},
- {icon:'🔥',task:'给异性发一句「今晚别走，陪我」，截图给大家看；不发喝四杯'},
- {icon:'👑',task:'女王/国王格：指定任意两人亲脸颊或坐腿合影，拒绝各喝四杯'},
- {icon:'🏆',task:'终点！全场为你干杯，指定两人各喝三杯，你选一个异性亲脸颊庆祝 🎉'}];
+ {icon:'💬',task:'坦白：你试过口交吗？给谁做过/被谁做过？'},
+ {icon:'🍺🍺🍺',task:'连喝三杯，或坐异性腿上让他喂你喝完'},
+ {icon:'💋',task:'和左右两个异性轮流舌吻各 20 秒'},
+ {icon:'🔥',task:'隔着衣服摸异性大腿内侧 10 秒，再亲他脖子'},
+ {icon:'👑',task:'国王格：指定任意两人舌吻一分钟，拒绝各喝五杯'},
+ {icon:'🏆',task:'终点！指定一个异性舌吻庆祝，全场为你干杯 🎉'}];
 let boardPos=0,boardBusy=false;
 function boardOrder(){
  // 蛇形排布：偶数行正序、奇数行逆序
@@ -271,7 +265,7 @@ function renderBoard(){
   +'<div class="dg-board">'+cells+'</div>'
   +'<div class="dg-row"><button class="dg-btn hot" data-act="boardroll">🎲 掷骰子走步</button>'
   +'<button class="dg-btn" data-act="boardreset">↺ 回到起点</button></div>'
-  +'<div style="color:#c7d2fe;font-size:12px">轮流掷骰子共用一颗棋子，或一人一局比谁先到终点；暧昧任务量力而行，不想做就喝一杯代替。</div>';
+  +'<div style="color:#c7d2fe;font-size:12px">轮流掷骰子共用一颗棋子，或一人一局比谁先到终点；成人任务自愿量力，不想做喝三杯代替。</div>';
 }
 function rollBoard(){
  if(boardBusy)return;boardBusy=true;
@@ -311,9 +305,8 @@ function callName(){
  },110);
 }
 stage.addEventListener('click',e=>{
- const t=e.target.closest('[data-tab],[data-act],[data-tier]');if(!t)return;
+ const t=e.target.closest('[data-tab],[data-act]');if(!t)return;
  if(t.dataset.tab){tab=t.dataset.tab;render();return;}
- if(t.dataset.tier){tier=t.dataset.tier;renderQA();return;}
  const act=t.dataset.act;
  if(act==='sound'){soundOn=!soundOn;save();render();}
  else if(act==='spin')spin();
