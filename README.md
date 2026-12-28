@@ -8,7 +8,6 @@ TgtoDrive（TTD）插件合集，作者 β（电视直播原仓库 xcgtb/tgto-ap
 | [追更订阅](ttd-chase-desk/) | v1.10.15 | 追剧自动搜新集转存，115/光鸭/123 可多选、集数最新优先不重复解锁，可联动栖影，自动心跳。 | [ttd-chase-desk-v1.10.15.zip](releases/ttd-chase-desk-v1.10.15.zip) |
 | [聚影 Juying](ttd-juying/) | v1.1.3 | 聚影资源站适配（作者 G od、执风）：影视探索搜 115/光鸭/磁力/电驴，含每日签到与通知，填自己的聚影 API Key。 | [ttd-juying-v1.1.3.zip](releases/ttd-juying-v1.1.3.zip) |
 | [随机选片转盘](ttd-wheel/) | v0.7.4 | 最近入库 50 部抽 8 部上海报转盘，停哪部看哪部，只读不转存、无需令牌。 | [ttd-wheel-v0.7.4.zip](releases/ttd-wheel-v0.7.4.zip) |
-| [喝酒小游戏](ttd-drink-game/) | v0.3.0 | 聚会喝酒小游戏：转盘、国王牌、真心话大冒险、骰子猜大小、情趣成人飞行棋，底部记杯数、随机点名，纯前端无需令牌。 | [ttd-drink-game-v0.3.0.zip](releases/ttd-drink-game-v0.3.0.zip) |
 | [夜航酒馆](ttd-nightbar/) | v1.2.1 | 聚会游戏（作者 β）：转盘、国王牌、真心话大冒险、成人飞行棋 2–8 人，纯前端无需令牌。 | [ttd-nightbar-v1.2.1.zip](releases/ttd-nightbar-v1.2.1.zip) |
 | [完整性守门分享](ttd-share-gate/) | v0.3.18 | 115 剧集按季/整部集齐才生成免转存分享 strm 并清理空壳，分享侧不碰，自动心跳防重复放行。 | [ttd-share-gate-v0.3.18.zip](releases/ttd-share-gate-v0.3.18.zip) |
 | [STRM 增量同步触发](strm-incremental-sync/) | v1.2.8 | 一键/定时/mdc webhook 触发全部手动增量组，任务冲突自动等待重试。 | [strm-incremental-sync-v1.2.8.zip](releases/strm-incremental-sync-v1.2.8.zip) |
@@ -16,7 +15,7 @@ TgtoDrive（TTD）插件合集，作者 β（电视直播原仓库 xcgtb/tgto-ap
 
 ## 安装
 
-**工具箱插件（栖影/聚影/追更/转盘/喝酒小游戏/守门/增量）**：TTD v8.10.39+ 在「我的插件 → 插件市场」一键安装/更新（栖影/追更/守门启用后自动心跳每 5 分钟跑，不用再建定时计划）；或下载上表 zip（不要解压），到「实用工具 → 我的插件 → 导入插件」导入并勾信任，再按各插件 README 配置。追更详情页按钮靠注入，刷新仍没有时重启容器一次。
+**工具箱插件（栖影/聚影/追更/转盘/夜航酒馆/守门/增量）**：TTD v8.10.39+ 在「我的插件 → 插件市场」一键安装/更新（栖影/追更/守门启用后自动心跳每 5 分钟跑，不用再建定时计划）；或下载上表 zip（不要解压），到「实用工具 → 我的插件 → 导入插件」导入并勾信任，再按各插件 README 配置。追更详情页按钮靠注入，刷新仍没有时重启容器一次。
 
 **电视直播（插件虚拟库）**：影视发现 → 插件虚拟库，添加订阅地址，读取目录后选目标 Emby 反代、勾「APTV 电视直播」保存，细节见 [tgto-aptv/README.md](tgto-aptv/README.md)。
 
