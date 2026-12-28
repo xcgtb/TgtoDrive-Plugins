@@ -122,3 +122,10 @@ class PrefSort(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ManifestActions(unittest.TestCase):
+    def test_edit_meta_declared(self):
+        import json
+        meta = json.loads((ROOT / 'plugin.json').read_text())
+        self.assertIn('edit_meta', meta['sidebar'][0]['actions'])

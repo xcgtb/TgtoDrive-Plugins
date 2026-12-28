@@ -124,6 +124,7 @@
         "check_sub",
         "search_media",
         "providers",
+        "edit_meta",
         "get_settings",
         "save_settings",
         "run_now",
