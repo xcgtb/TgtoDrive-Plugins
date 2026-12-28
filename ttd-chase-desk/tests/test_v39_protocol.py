@@ -20,8 +20,8 @@ spec.loader.exec_module(plugin)
 class ManifestV39(unittest.TestCase):
     def test_version_heartbeat_settings_card(self):
         m = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(m["version"], "1.10.16")
-        self.assertEqual(plugin.__version__, "1.10.16")
+        self.assertEqual(m["version"], "1.10.17")
+        self.assertEqual(plugin.__version__, "1.10.17")
         self.assertEqual(m["heartbeat"], {"cron": "*/5 * * * *"})
         names = [i["name"] for i in m["inputs"]]
         fields = m["settings_section"]["fields"]
