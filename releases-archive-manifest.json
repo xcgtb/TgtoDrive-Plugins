@@ -1,0 +1,968 @@
+{
+  "backup_commit": "ff5c8fd4401e86c367b15a9bbc032a9d530c5685",
+  "prune_commit": "2281d27 (Actions 打包提交，releases 只留最新 8 个)",
+  "recovery": "旧包全在 backup_commit 的 releases/ 下，GitHub 网页切到该 commit 即可下载任意旧 zip；或 git fetch 后 git show ff5c8fd:releases/<文件名> > 文件。archive 分支连接器建不了（create_branch 只接受分支名不接受 SHA），git 历史本身即备份，勿 force-push main。",
+  "kept": [
+    "strm-incremental-sync-v1.2.12.zip",
+    "tgto-aptv-v1.3.2.zip",
+    "ttd-chase-desk-v1.10.66.zip",
+    "ttd-hdhaven-v0.7.28.zip",
+    "ttd-juying-v1.1.12.zip",
+    "ttd-pansou-v0.2.20.zip",
+    "ttd-share-gate-v0.3.27.zip",
+    "ttd-wheel-v0.7.9.zip"
+  ],
+  "deleted_count": 190,
+  "deleted": [
+    {
+      "name": "strm-incremental-sync-v1.2.0.zip",
+      "sha": "06d85a20bba6936d9dc10617582e7b7ca352296d",
+      "size": 7597
+    },
+    {
+      "name": "strm-incremental-sync-v1.2.1.zip",
+      "sha": "1014013bc627d0d806ab70412f341d9d5b25d210",
+      "size": 5981
+    },
+    {
+      "name": "strm-incremental-sync-v1.2.10.zip",
+      "sha": "44e34bf8ebbce0ebdf060f6ac324c41b89c20ea4",
+      "size": 20144
+    },
+    {
+      "name": "strm-incremental-sync-v1.2.11.zip",
+      "sha": "a844d9988d22a793c3904f78f865843a20038e36",
+      "size": 20373
+    },
+    {
+      "name": "strm-incremental-sync-v1.2.2.zip",
+      "sha": "7e0dec587c4c65a65ac563797032332dbff1292c",
+      "size": 5805
+    },
+    {
+      "name": "strm-incremental-sync-v1.2.3.zip",
+      "sha": "38733c4d2bb3491902ce6a34a93867155e89785f",
+      "size": 11390
+    },
+    {
+      "name": "strm-incremental-sync-v1.2.4.zip",
+      "sha": "685ccb54f3d96d1e24a8efa10077c3b1bf7e3d8c",
+      "size": 11443
+    },
+    {
+      "name": "strm-incremental-sync-v1.2.5.zip",
+      "sha": "f696a50c9eb877bc41acd2315a498c19ffad7eca",
+      "size": 13142
+    },
+    {
+      "name": "strm-incremental-sync-v1.2.6.zip",
+      "sha": "1f1c4d5fe16506bbe1b5831975ad63e308076c7d",
+      "size": 15127
+    },
+    {
+      "name": "strm-incremental-sync-v1.2.7.zip",
+      "sha": "8de736dd1d0a6a5c60243be38e4ab2110e48341e",
+      "size": 16556
+    },
+    {
+      "name": "strm-incremental-sync-v1.2.8.zip",
+      "sha": "753414a0a73d572b922134bf14938f17bcde0db7",
+      "size": 16596
+    },
+    {
+      "name": "strm-incremental-sync-v1.2.9.zip",
+      "sha": "300ef12164ca5c79f5af3cd5800fde347c94c8ce",
+      "size": 16828
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.0.zip",
+      "sha": "6b141b7744574a07d738d2e2f03d4aaff057153f",
+      "size": 36474
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.1.zip",
+      "sha": "70dd9c887ba677c5bcc62e7fc9116a2275802d50",
+      "size": 42688
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.10.zip",
+      "sha": "05428cea8b7a18a1ae8ce89b3b8ec2d5db39acf9",
+      "size": 39664
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.11.zip",
+      "sha": "8dfece6ff1b085f1c941ad2e2305cb8890aa0946",
+      "size": 39784
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.12.zip",
+      "sha": "f450248dea58b6e115c279993a1ac02dfa80b88e",
+      "size": 43522
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.13.zip",
+      "sha": "2a859f73e33ade90b48d4358333ca2043f4b9441",
+      "size": 48322
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.14.zip",
+      "sha": "3da03bfb153f6de5aee623ccf05eac998a94bd92",
+      "size": 52950
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.15.zip",
+      "sha": "efb75154d3875e370de2404d86d93b092e7e4284",
+      "size": 53195
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.16.zip",
+      "sha": "ed8c4223e13809a85e134ed27626b492657961f4",
+      "size": 53405
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.17.zip",
+      "sha": "58db1ed7efef72c7703fc2da4c5cc0b0cc3ab52c",
+      "size": 53276
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.18.zip",
+      "sha": "a584b5ef24b0796c717e737a200dad7d895d73bb",
+      "size": 57345
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.19.zip",
+      "sha": "7355bd3d071ff0fea6cef56387f677303de46a65",
+      "size": 59276
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.2.zip",
+      "sha": "0061173356b5a416d4ef67926cbfc45f38dba965",
+      "size": 44507
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.20.zip",
+      "sha": "1c1327de5e7e97b4da037b6b86f0c154ec9e1db9",
+      "size": 66370
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.21.zip",
+      "sha": "9db77266106967aff5a42ad7424dec9258dc70f9",
+      "size": 67950
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.22.zip",
+      "sha": "edf0b44b128d2f2b12d4d6af270b053fceef3314",
+      "size": 70490
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.23.zip",
+      "sha": "ff4b03741db5abe86ada1e7c80f4cda88d6d0d31",
+      "size": 76827
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.24.zip",
+      "sha": "eb681565dfde6ad8a726ca8301009fcf3be60897",
+      "size": 79266
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.25.zip",
+      "sha": "93145768b50faa717104f86ada5d10a9972fe85d",
+      "size": 79526
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.26.zip",
+      "sha": "9e8111cee6d7433de32f6aa11f1d1b82fec99eb3",
+      "size": 84668
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.27.zip",
+      "sha": "02ce9c953c8ea1237968dcd4986c0fb1977a6da7",
+      "size": 86607
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.28.zip",
+      "sha": "f1d7ed1308a5c314af3c7653f7996fa8d29faebd",
+      "size": 88796
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.29.zip",
+      "sha": "b0e1cabaed9044e2990a12e9ea10ad08e252e5fe",
+      "size": 89573
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.3.zip",
+      "sha": "717cd755596629c64f6f8161ca7b8020f8307886",
+      "size": 47457
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.30.zip",
+      "sha": "cab1c5c2821962aaf63e8d07bbeb7a2cc1a8e6e5",
+      "size": 89763
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.31.zip",
+      "sha": "be4959694ce26c26e9d9049c06cf0d823c156c38",
+      "size": 89815
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.32.zip",
+      "sha": "6a0ce34e42999f1bfcb764279fc66a818cc55549",
+      "size": 90697
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.33.zip",
+      "sha": "b8c1418ad67a53b7cd29df5dfa5b98c19c462b7d",
+      "size": 91383
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.34.zip",
+      "sha": "73e3ef7623714d1e1cfc331e55b57c09e72e7595",
+      "size": 92127
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.37.zip",
+      "sha": "7538a3985ec8dcef063a7525c2741cb55cbb27e7",
+      "size": 93199
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.38.zip",
+      "sha": "9eefbbd937be3283acead067c337780ccf2b5931",
+      "size": 93587
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.39.zip",
+      "sha": "dcf7a2741a5f9e5e32db5a8aed14f729a49660ce",
+      "size": 95070
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.4.zip",
+      "sha": "0f78f1b290d6411304f2f1af9dba69e4eee2fc32",
+      "size": 38410
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.40.zip",
+      "sha": "a433386e3eff412dc4171b8c65a9fde001698660",
+      "size": 95305
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.41.zip",
+      "sha": "d079312b7a1d363303c284e6a1ade22eec2851ff",
+      "size": 95537
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.42.zip",
+      "sha": "8f5c268a0683453809f2783535cd92680db0707f",
+      "size": 99145
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.43.zip",
+      "sha": "aecaff804f1fd4e5677a505436b27730678be3ab",
+      "size": 99589
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.44.zip",
+      "sha": "ab7a4b8a8190d97d485dbf66da5849f69183e808",
+      "size": 99947
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.45.zip",
+      "sha": "dacede2376cdeb2a9cf5286fc95fce799114f1f1",
+      "size": 101934
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.46.zip",
+      "sha": "97823f8b7431da10c540448cd3460b9f3b6cc7e9",
+      "size": 105377
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.47.zip",
+      "sha": "24693b5c0d9563a50be0b4327e82cc189b4b9b31",
+      "size": 105708
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.48.zip",
+      "sha": "676c2debc87a8eb575e2ab629f202d555d00ea74",
+      "size": 107511
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.49.zip",
+      "sha": "c38a3395898b826bdf127a13c1e9a16bef2dbfcc",
+      "size": 107502
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.5.zip",
+      "sha": "195d6a8d83c775d6ab8018945ae1f0239df463d2",
+      "size": 38045
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.50.zip",
+      "sha": "7d0ed7ab845617e89d24f50e4438e7f6453f1044",
+      "size": 109354
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.51.zip",
+      "sha": "433b7507501b4e164366448b4690df5f6ad8d610",
+      "size": 109411
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.52.zip",
+      "sha": "802006d2dd6f25c200fa7db0a3e87725844b6b4c",
+      "size": 110110
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.53.zip",
+      "sha": "b0cd44702e78ecac9118617ef09a42d55cd65815",
+      "size": 111202
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.54.zip",
+      "sha": "b84d4d93bb19e942e9a5c650e59e3efd4195bc11",
+      "size": 111409
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.55.zip",
+      "sha": "b7694a59dd5968f618ee01ec2d57b886a6ebc08b",
+      "size": 112055
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.56.zip",
+      "sha": "1a1222f678b88ddf06656c629af46cf6ac2fe155",
+      "size": 112949
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.6.zip",
+      "sha": "a237493b2eae96424aa7272017ca7499d827ea0b",
+      "size": 36898
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.60.zip",
+      "sha": "f03803f47a5c3cc01342a54bf4e317fbd075ed61",
+      "size": 113332
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.62.zip",
+      "sha": "95d938a92a9e4e9a6e7faec26301f15089fa9589",
+      "size": 113987
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.63.zip",
+      "sha": "25ee5848a7594b33584c27e5ca6987ce4c0c7288",
+      "size": 113974
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.64.zip",
+      "sha": "645cfc09cf12d30fc91d03939d79ee2fb76eede3",
+      "size": 113561
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.65.zip",
+      "sha": "fe0bec5a3e7d628c8a05d8abeb360a93595e460b",
+      "size": 113960
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.7.zip",
+      "sha": "bcdbcccbbc2fa304d02b78c32602ef4a12718ccf",
+      "size": 37281
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.8.zip",
+      "sha": "540242289135a26aa86545a900bd5fd4cf481003",
+      "size": 38233
+    },
+    {
+      "name": "ttd-chase-desk-v1.10.9.zip",
+      "sha": "7f4c11398ad23633035cb657a935207f2c197519",
+      "size": 39245
+    },
+    {
+      "name": "ttd-chase-desk-v1.5.0.zip",
+      "sha": "c9b42b34d0c0c16b36b4d792468852254325d87e",
+      "size": 21618
+    },
+    {
+      "name": "ttd-chase-desk-v1.6.0.zip",
+      "sha": "6fb23cd613faa91a350a4075f72bd79b3f285208",
+      "size": 26670
+    },
+    {
+      "name": "ttd-chase-desk-v1.7.0.zip",
+      "sha": "b7524fa4283bcbb2976ba30ad5593cd8cd2210ef",
+      "size": 10948
+    },
+    {
+      "name": "ttd-chase-desk-v1.8.1.zip",
+      "sha": "c4623e83e4b84d935d97282d6d0ae04c11922d90",
+      "size": 18328
+    },
+    {
+      "name": "ttd-chase-desk-v1.9.0.zip",
+      "sha": "d5a05cfafa382687d0ae703de94e5fcef394c180",
+      "size": 24259
+    },
+    {
+      "name": "ttd-chase-desk-v1.9.1.zip",
+      "sha": "3e01a00dd5844b9da1218855fb567728019678ff",
+      "size": 30821
+    },
+    {
+      "name": "ttd-chase-desk-v1.9.2.zip",
+      "sha": "788de710dcc9d2b0f0522ee5f284187924785cab",
+      "size": 31169
+    },
+    {
+      "name": "ttd-chase-desk-v1.9.3.zip",
+      "sha": "f2f6235f7ca8e67d91fa732455ce01b95d6d964b",
+      "size": 29126
+    },
+    {
+      "name": "ttd-chase-desk-v1.9.5.zip",
+      "sha": "32c008ff3e71a2b2a8ecea492ccfaf22a556a3ce",
+      "size": 32958
+    },
+    {
+      "name": "ttd-chase-desk-v1.9.6.zip",
+      "sha": "4bb9c64b7e1ac317ce6624d6d1355a6efc71faa2",
+      "size": 33846
+    },
+    {
+      "name": "ttd-chase-desk-v1.9.7.zip",
+      "sha": "6e705b1614136b6a296c222563559ad83ce0dbf8",
+      "size": 34198
+    },
+    {
+      "name": "ttd-hdhaven-v0.4.3.zip",
+      "sha": "5a53a37a4a6057683423ce5f5a66fde594a1c4f9",
+      "size": 16466
+    },
+    {
+      "name": "ttd-hdhaven-v0.4.4.zip",
+      "sha": "63ec637b9cd053d29ec55f1d1105209d48aeb46a",
+      "size": 18727
+    },
+    {
+      "name": "ttd-hdhaven-v0.4.5.zip",
+      "sha": "4df3f81728fa8000f491f70d33597f01cf415831",
+      "size": 21259
+    },
+    {
+      "name": "ttd-hdhaven-v0.4.6.zip",
+      "sha": "a31995a5d72fcb05ffab1c68dcf460e717ee3269",
+      "size": 23807
+    },
+    {
+      "name": "ttd-hdhaven-v0.4.8.zip",
+      "sha": "03f6c2d0415b6974651901d7fd43d975b4d91b57",
+      "size": 24614
+    },
+    {
+      "name": "ttd-hdhaven-v0.4.9.zip",
+      "sha": "932732bd89e90118324e17b0c0cdde41315d60c8",
+      "size": 25356
+    },
+    {
+      "name": "ttd-hdhaven-v0.5.0.zip",
+      "sha": "7abbac038aa9ee11c3601d7fde0c09f40b9776b6",
+      "size": 27772
+    },
+    {
+      "name": "ttd-hdhaven-v0.6.0.zip",
+      "sha": "a521a5762570e7188cb3ef019019629d7dd93b9c",
+      "size": 30783
+    },
+    {
+      "name": "ttd-hdhaven-v0.6.1.zip",
+      "sha": "cf14ce713bcdf5e8e22cbb03212d443036c2ff81",
+      "size": 158341
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.0.zip",
+      "sha": "d7845a9ab1258868bd4fc345ba12e449e6bc2e59",
+      "size": 159328
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.1.zip",
+      "sha": "ce90b1d2739a9608fbb3997b8843257b362201c7",
+      "size": 150901
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.10.zip",
+      "sha": "06a6546a2178fa8a7c1f07254ab4dac48a7743e2",
+      "size": 161966
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.11.zip",
+      "sha": "d28a9d245ad7b14a6bfc3ed49865edcaa1a1a074",
+      "size": 162589
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.12.zip",
+      "sha": "99bee7f14c973e07920a31b3c91d588fbb651976",
+      "size": 162620
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.13.zip",
+      "sha": "ee25efccba09495fd034d14863a932ed5f638430",
+      "size": 161359
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.14.zip",
+      "sha": "ca27fa66b7a9652202b48cb440ac8d1e0dec892f",
+      "size": 159658
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.15.zip",
+      "sha": "eb069f415f6cbade3a04f3d698d171f22b949045",
+      "size": 160118
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.16.zip",
+      "sha": "eb42d23b4fe98d135341342c6ceed05c1f3d2644",
+      "size": 160801
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.17.zip",
+      "sha": "23a31b078a5618818c23f573d72c669caa7d067c",
+      "size": 162136
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.18.zip",
+      "sha": "b0bb6fed3044fd8f0bbf536120a7b8a04e487b4c",
+      "size": 163690
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.19.zip",
+      "sha": "1854d28dd92224a91911b73c4b854f32cf320244",
+      "size": 164710
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.2.zip",
+      "sha": "fafc5a53b537fa9ba734be9e1a654edbe2a4b6b7",
+      "size": 151609
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.20.zip",
+      "sha": "253f3a475b9b7c9556307b6489809c53f4714d99",
+      "size": 165069
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.21.zip",
+      "sha": "657bc6e428a3a1f7ef5f0ad2663fd9af8b580193",
+      "size": 165265
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.22.zip",
+      "sha": "a3dca1134316e5dd6affb7070dcb5e3d30f9ebd9",
+      "size": 165386
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.23.zip",
+      "sha": "75621a66334cc0d39b6307bfdc53e9e08d256f40",
+      "size": 165440
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.24.zip",
+      "sha": "d6d12123ff9463a5676f18446a4b6996f26c138c",
+      "size": 165705
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.25.zip",
+      "sha": "5779dfc64613654875e74f2c5e7a0678ca9d1ed8",
+      "size": 165931
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.26.zip",
+      "sha": "d8ae9305d47c38e038e22f485d5e82ac814ec7be",
+      "size": 165732
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.27.zip",
+      "sha": "17facd611b95e95cb6d9fc3f9b31162343da2d1c",
+      "size": 166496
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.3.zip",
+      "sha": "47c62290dc763efa131e21bd83b6056ef484cb86",
+      "size": 151686
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.4.zip",
+      "sha": "7046eceaf0b54e70893c4c0698d57cb1b443f830",
+      "size": 150341
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.5.zip",
+      "sha": "80df687e135ed31b53d1429c53fd376492697791",
+      "size": 148422
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.6.zip",
+      "sha": "fe423c2c13ee91b6813c3709d7aa701d69b55ff1",
+      "size": 148892
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.7.zip",
+      "sha": "83948cbb7d5a84963a9d7e1a946db3c2cc7bbcae",
+      "size": 155109
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.8.zip",
+      "sha": "9f31d9f7e60916e9a55f661bc177dedec58364e0",
+      "size": 156134
+    },
+    {
+      "name": "ttd-hdhaven-v0.7.9.zip",
+      "sha": "5103fcafe8ecd59817ffd9784d4c71f621d275fd",
+      "size": 159619
+    },
+    {
+      "name": "ttd-juying-v1.0.3.zip",
+      "sha": "c02ecc7518ab24036b2ed8274d4df4a51e451fac",
+      "size": 24987
+    },
+    {
+      "name": "ttd-juying-v1.0.4.zip",
+      "sha": "3037c990b9eac40f1b62c3730268a1e2a33d4147",
+      "size": 25254
+    },
+    {
+      "name": "ttd-juying-v1.1.0.zip",
+      "sha": "14df309dc20a63630140f366650fa760bf012ca6",
+      "size": 25818
+    },
+    {
+      "name": "ttd-juying-v1.1.1.zip",
+      "sha": "683bf3fbec2c8cc26a8f1d029573007b688db043",
+      "size": 28650
+    },
+    {
+      "name": "ttd-juying-v1.1.10.zip",
+      "sha": "eb5d1bdfc8c4b3158b223725b8f2d496b753ba81",
+      "size": 36079
+    },
+    {
+      "name": "ttd-juying-v1.1.11.zip",
+      "sha": "2554f2abe34c51dcb7997153442c9b6d4e34a0e4",
+      "size": 38839
+    },
+    {
+      "name": "ttd-juying-v1.1.2.zip",
+      "sha": "0c612bec4097e0a809b854c33ab418a8759623b5",
+      "size": 29742
+    },
+    {
+      "name": "ttd-juying-v1.1.3.zip",
+      "sha": "50425f1937f4cdd2075cdd4fad54249e18458873",
+      "size": 29786
+    },
+    {
+      "name": "ttd-juying-v1.1.4.zip",
+      "sha": "80cda2fb9254768f65fedc5f2562e3eeae1bd862",
+      "size": 31285
+    },
+    {
+      "name": "ttd-juying-v1.1.5.zip",
+      "sha": "e9e8c66ad37ced99e4e19ed1440885d4901a3b60",
+      "size": 32179
+    },
+    {
+      "name": "ttd-juying-v1.1.6.zip",
+      "sha": "b1123fa0f4fbad26c4b85c51ba89dc41e677dd53",
+      "size": 32259
+    },
+    {
+      "name": "ttd-juying-v1.1.7.zip",
+      "sha": "c45d1ba2e1a1766ba083c8e8d508d24c4df4a356",
+      "size": 32239
+    },
+    {
+      "name": "ttd-juying-v1.1.8.zip",
+      "sha": "cd8a970f8513cff1362db535d351155c140a264e",
+      "size": 32580
+    },
+    {
+      "name": "ttd-juying-v1.1.9.zip",
+      "sha": "86bfbb024d8bb72f6ab8b85a5229cf7df006ca63",
+      "size": 35855
+    },
+    {
+      "name": "ttd-pansou-v0.1.0.zip",
+      "sha": "aa6fedb838b4777172353594d2e999af9943b60e",
+      "size": 1898
+    },
+    {
+      "name": "ttd-pansou-v0.2.0.zip",
+      "sha": "c1362c5c2612f6bd9019d0c8632fa8a2ba823d96",
+      "size": 13095
+    },
+    {
+      "name": "ttd-pansou-v0.2.1.zip",
+      "sha": "b599244c5d01aaab3cba6b48b36eef765154a5aa",
+      "size": 13913
+    },
+    {
+      "name": "ttd-pansou-v0.2.10.zip",
+      "sha": "67fe3fa95cb8efdd1906d9cfd84c664010c8b2d3",
+      "size": 15634
+    },
+    {
+      "name": "ttd-pansou-v0.2.11.zip",
+      "sha": "79f0c4317f0eda1e3a1dbd4779901491ae70ba63",
+      "size": 15706
+    },
+    {
+      "name": "ttd-pansou-v0.2.12.zip",
+      "sha": "8b635fac1aa8c318b7b69a770bb11d74dc2f1d9b",
+      "size": 15826
+    },
+    {
+      "name": "ttd-pansou-v0.2.13.zip",
+      "sha": "2a6665a33283233bcd6a6ae10238f9062e55d3b4",
+      "size": 15892
+    },
+    {
+      "name": "ttd-pansou-v0.2.14.zip",
+      "sha": "0a606b2c60c1fd09169a59fdb45b0db7c1491638",
+      "size": 17099
+    },
+    {
+      "name": "ttd-pansou-v0.2.15.zip",
+      "sha": "bf75f98ac9130fbbcfde6e0146daca217dbfa792",
+      "size": 17321
+    },
+    {
+      "name": "ttd-pansou-v0.2.16.zip",
+      "sha": "dd938837569e690a043f7f990026d7df9636eecd",
+      "size": 18620
+    },
+    {
+      "name": "ttd-pansou-v0.2.17.zip",
+      "sha": "c75bd82b9739988b3e6994310e66e58a7cbef622",
+      "size": 19770
+    },
+    {
+      "name": "ttd-pansou-v0.2.18.zip",
+      "sha": "42a16cb4223fc149e06f0f44997b93d25298af17",
+      "size": 21084
+    },
+    {
+      "name": "ttd-pansou-v0.2.19.zip",
+      "sha": "ac740d209c3ac19550e57acfb76686b47ceadd16",
+      "size": 22441
+    },
+    {
+      "name": "ttd-pansou-v0.2.2.zip",
+      "sha": "e3e35656edeb2939e7bf16411ac4ca122598265a",
+      "size": 13943
+    },
+    {
+      "name": "ttd-pansou-v0.2.3.zip",
+      "sha": "477c6299c236d7a76725fb3cd2f67ba31d345b6a",
+      "size": 13992
+    },
+    {
+      "name": "ttd-pansou-v0.2.4.zip",
+      "sha": "50cac7bb420d2a30dd3cd3e09815c7bd6cd81be9",
+      "size": 14403
+    },
+    {
+      "name": "ttd-pansou-v0.2.5.zip",
+      "sha": "a628b6f2705c5e1e4186572863a83c70fbda9202",
+      "size": 14313
+    },
+    {
+      "name": "ttd-pansou-v0.2.6.zip",
+      "sha": "50c618c8c9afe11e744545ca4afeb55ae77d1270",
+      "size": 14574
+    },
+    {
+      "name": "ttd-pansou-v0.2.7.zip",
+      "sha": "2744429ab3d02c90c0de2cc4ac703bbb8958225a",
+      "size": 14576
+    },
+    {
+      "name": "ttd-pansou-v0.2.8.zip",
+      "sha": "8f321728e0083638f28347500c41ef0b98852cbe",
+      "size": 15390
+    },
+    {
+      "name": "ttd-pansou-v0.2.9.zip",
+      "sha": "0142e051c3a36952772cb51d88a861a6737946f7",
+      "size": 15570
+    },
+    {
+      "name": "ttd-share-gate-v0.3.10.zip",
+      "sha": "82e378e998a1b22dbfc1dc9833d355da924a9f53",
+      "size": 32994
+    },
+    {
+      "name": "ttd-share-gate-v0.3.11.zip",
+      "sha": "065112495c3c17a2b1294d8a5667938fd1d8c38f",
+      "size": 37801
+    },
+    {
+      "name": "ttd-share-gate-v0.3.12.zip",
+      "sha": "0d3c374dbbcae9867fab2bec599875b1ec3d7a19",
+      "size": 39748
+    },
+    {
+      "name": "ttd-share-gate-v0.3.13.zip",
+      "sha": "3da1927f160fe40b4ce7876672b9d66abc6cf7e9",
+      "size": 45976
+    },
+    {
+      "name": "ttd-share-gate-v0.3.14.zip",
+      "sha": "07ddf3eae361c184af46810ef8f0dcdb11f65d35",
+      "size": 47455
+    },
+    {
+      "name": "ttd-share-gate-v0.3.15.zip",
+      "sha": "b4b745615a404b5b386704d71c51a69763f5493a",
+      "size": 49375
+    },
+    {
+      "name": "ttd-share-gate-v0.3.16.zip",
+      "sha": "791c1c30be29213b8fc4c162a6be8d7772713288",
+      "size": 50621
+    },
+    {
+      "name": "ttd-share-gate-v0.3.17.zip",
+      "sha": "387c9af608a3635cb94b0978ad3f82b7b55a40da",
+      "size": 54645
+    },
+    {
+      "name": "ttd-share-gate-v0.3.18.zip",
+      "sha": "0974d7584eb106e84ecf6ba203ebbf8b7db84fa8",
+      "size": 55792
+    },
+    {
+      "name": "ttd-share-gate-v0.3.19.zip",
+      "sha": "ec7c58cc2a5f698162c1ffa0328c24581de1b79e",
+      "size": 60367
+    },
+    {
+      "name": "ttd-share-gate-v0.3.20.zip",
+      "sha": "332197463cb1f6f77b0d6e3849d79f0816058dda",
+      "size": 60868
+    },
+    {
+      "name": "ttd-share-gate-v0.3.21.zip",
+      "sha": "f4488a92b118ab542c0d9bf39a443dd8aa93c010",
+      "size": 65513
+    },
+    {
+      "name": "ttd-share-gate-v0.3.22.zip",
+      "sha": "ed1be119b8b46d9e5071f30da9df1aff6b7c78e7",
+      "size": 65918
+    },
+    {
+      "name": "ttd-share-gate-v0.3.23.zip",
+      "sha": "f0e7579ba287adea59e52eaea08b1acda46d2df1",
+      "size": 66514
+    },
+    {
+      "name": "ttd-share-gate-v0.3.24.zip",
+      "sha": "f50376a0de705b7fb5b17d87770702101618a310",
+      "size": 66746
+    },
+    {
+      "name": "ttd-share-gate-v0.3.25.zip",
+      "sha": "c14dcaf9d1a7e78ccc80184695967c662358be1d",
+      "size": 65241
+    },
+    {
+      "name": "ttd-share-gate-v0.3.26.zip",
+      "sha": "f0f2a86dfec95a853ed4d7eb4ad46676fc27c62b",
+      "size": 65857
+    },
+    {
+      "name": "ttd-share-gate-v0.3.3.zip",
+      "sha": "34b09df7c719685f416c7438231c2c1d278c1ded",
+      "size": 24280
+    },
+    {
+      "name": "ttd-share-gate-v0.3.4.zip",
+      "sha": "a742c6410342d60f7262ecb56500d5aa4fd57341",
+      "size": 25405
+    },
+    {
+      "name": "ttd-share-gate-v0.3.5.zip",
+      "sha": "7a70ff81ea8b78f55b5e825b6af83ea432a55fb2",
+      "size": 26472
+    },
+    {
+      "name": "ttd-share-gate-v0.3.6.zip",
+      "sha": "ec5830440d10577f664f05528103d13004b45445",
+      "size": 21177
+    },
+    {
+      "name": "ttd-share-gate-v0.3.7.zip",
+      "sha": "c0ecf97b1c8ba8602a820527466d944f7b015fea",
+      "size": 20549
+    },
+    {
+      "name": "ttd-share-gate-v0.3.8.zip",
+      "sha": "a1db33ab4a779659f8be9756e561b49773c460c8",
+      "size": 26931
+    },
+    {
+      "name": "ttd-share-gate-v0.3.9.zip",
+      "sha": "93b42ec4dc02a0a80427f111d294c52e21100978",
+      "size": 28087
+    },
+    {
+      "name": "ttd-wheel-v0.5.2.zip",
+      "sha": "c096cc490862d50681599b84dcb37efa1ce83f3f",
+      "size": 14408
+    },
+    {
+      "name": "ttd-wheel-v0.6.0.zip",
+      "sha": "1d46e962db819aeb51b8df696e268723335e79f4",
+      "size": 13715
+    },
+    {
+      "name": "ttd-wheel-v0.7.0.zip",
+      "sha": "774b0214d71345063d7e5887bc49e4c8a3355c3e",
+      "size": 13514
+    },
+    {
+      "name": "ttd-wheel-v0.7.1.zip",
+      "sha": "1d51faebc9f09a18fccdcff5ca201f1d035a23ea",
+      "size": 13762
+    },
+    {
+      "name": "ttd-wheel-v0.7.2.zip",
+      "sha": "28ff46703625cb1cc0afcb9ee3bbc2a19084cb5b",
+      "size": 12269
+    },
+    {
+      "name": "ttd-wheel-v0.7.3.zip",
+      "sha": "0dcc714b2b33f51faea87b3e0b283c7d5563ffb1",
+      "size": 12144
+    },
+    {
+      "name": "ttd-wheel-v0.7.4.zip",
+      "sha": "0b151db1c99e43a830dec8ef1639f2c5361f7b08",
+      "size": 13695
+    },
+    {
+      "name": "ttd-wheel-v0.7.5.zip",
+      "sha": "7b4663beb0e76dfc3a590703fafdc7fa8274ffa6",
+      "size": 13806
+    },
+    {
+      "name": "ttd-wheel-v0.7.6.zip",
+      "sha": "668e6c6871458c775738ec576d66b9a5699303cf",
+      "size": 14032
+    },
+    {
+      "name": "ttd-wheel-v0.7.7.zip",
+      "sha": "91c4f96c2424ac09732d901c3488e099e36e0c61",
+      "size": 14209
+    },
+    {
+      "name": "ttd-wheel-v0.7.8.zip",
+      "sha": "ad4cf8d5c742828380669745f5682cf4212133a4",
+      "size": 15100
+    }
+  ]
+}
