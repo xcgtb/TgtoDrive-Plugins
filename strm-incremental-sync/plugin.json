@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "strm-incremental-sync",
   "name": "STRM 增量同步触发",
-  "version": "1.2.10",
+  "version": "1.2.11",
   "description": "触发已保存的手动增量组同步 STRM。",
   "author": "β",
   "timeout": 600,
@@ -58,7 +58,7 @@
         "style": {
           "tone": "warning"
         },
-        "text": "填令牌保存，侧边栏点「立即同步」触发。"
+        "text": "令牌只在这里填，侧边栏只看已保存/未填状态。"
       },
       {
         "type": "grid",

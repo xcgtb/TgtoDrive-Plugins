@@ -2,8 +2,8 @@
   "schema_version": 1,
   "id": "ttd-juying",
   "name": "聚影 Juying",
-  "version": "1.1.11",
-  "description": "作者：G od（原版）、执风（侧边栏改版）。聚影资源检索转存与每日自动签到，填自己的 API Key。",
+  "version": "1.1.12",
+  "description": "作者：G od（原版）、执风（侧边栏改版）。聚影检索转存与每日签到，来源按开关，填自己的 API Key。",
   "author": "G od、执风",
   "entry": "plugin.py",
   "timeout": 120,
@@ -34,7 +34,7 @@
   },
   "settings_section": {
     "title": "聚影签到与资源",
-    "description": "签到与资源开关；API Key 在插件页填。",
+    "description": "签到与资源开关；Key 只在实用工具填。",
     "fields": [
       "auto_checkin",
       "checkin_time",
@@ -87,10 +87,11 @@
   "inputs": [
     {
       "name": "api_key",
-      "label": "聚影 API Key（X-API-Key）",
+      "label": "聚影 API Key（必填）",
       "type": "password",
       "required": true,
-      "help": "个人首页验证邮箱后查看，只存本机。"
+      "default": "",
+      "help": "已保存显示为空属正常，留空不清除。"
     },
     {
       "name": "action",
@@ -179,13 +180,14 @@
       "label": "签到通知",
       "type": "boolean",
       "default": true,
-      "help": "签到后机器人推送，需下方令牌。"
+      "help": "签到后机器人推送，令牌在实用工具填。"
     },
     {
       "name": "ttd_token",
       "label": "TTD OpenAPI 令牌（可选）",
       "type": "password",
-      "help": "仅签到通知用。"
+      "default": "",
+      "help": "仅签到通知用，已保存显示为空属正常。"
     }
   ],
   "ui": {
@@ -196,7 +198,7 @@
         "style": {
           "tone": "warning"
         },
-        "text": "填 API Key 保存即可，检索只读不扣分。"
+        "text": "Key/令牌只在这里填：已保存显示为空属正常。"
       },
       {
         "type": "field",
@@ -285,7 +287,7 @@
       },
       {
         "type": "text",
-        "text": "自动心跳每 5 分钟签到，不用建定时计划；机器人搜片 /juying 片名。"
+        "text": "自动心跳每 5 分钟签到；机器人 /juying 片名。"
       }
     ]
   },

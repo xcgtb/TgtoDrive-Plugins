@@ -2,20 +2,12 @@
   "schema_version": 1,
   "id": "ttd-pansou",
   "name": "盘搜 PanSou",
-  "version": "0.2.18",
+  "version": "0.2.19",
   "author": "β",
   "entry": "plugin.py",
   "timeout": 30,
   "description": "盘搜资源接入影视探索和侧边栏，检索115/123/光鸭/磁力/ED2K并转存。",
   "inputs": [
-    {
-      "name": "api_base",
-      "type": "text",
-      "label": "盘搜服务地址",
-      "help": "留空自动读本体。",
-      "required": false,
-      "default": ""
-    },
     {
       "name": "enable_115",
       "type": "switch",
@@ -47,10 +39,18 @@
       "default": true
     },
     {
+      "name": "api_base",
+      "type": "text",
+      "label": "盘搜服务地址",
+      "help": "留空自动读本体。",
+      "required": false,
+      "default": ""
+    },
+    {
       "name": "token",
       "type": "password",
       "label": "OpenAPI 令牌",
-      "help": "侧边栏转存用。",
+      "help": "侧栏转存用；有掩码=已保存，空=未填。",
       "required": false,
       "default": ""
     }
@@ -74,6 +74,7 @@
       "icons/pansou.png"
     ],
     "actions": [
+      "status",
       "search",
       "transfer"
     ]

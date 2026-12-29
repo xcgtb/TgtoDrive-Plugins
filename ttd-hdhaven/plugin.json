@@ -43,12 +43,6 @@
       "type": "boolean"
     },
     {
-      "help": "仅签到通知用，勿分享。",
-      "label": "OpenAPI 令牌（可选）",
-      "name": "ttd_token",
-      "type": "password"
-    },
-    {
       "default": true,
       "label": "启用 115 资源",
       "name": "enable_115",
@@ -90,6 +84,13 @@
         }
       ],
       "type": "select"
+    },
+    {
+      "default": "",
+      "help": "可选；仅通知用，侧栏看已保存状态。",
+      "label": "OpenAPI 令牌",
+      "name": "ttd_token",
+      "type": "password"
     },
     {
       "default": "scheduled",
@@ -207,18 +208,6 @@
         "type": "grid"
       },
       {
-        "name": "ttd_token",
-        "type": "field"
-      },
-      {
-        "action": "run",
-        "label": "发送签到通知测试",
-        "params": {
-          "action": "notify_test"
-        },
-        "type": "button"
-      },
-      {
         "type": "divider"
       },
       {
@@ -257,11 +246,30 @@
       {
         "text": "心跳每 5 分钟自动跑定时签到，机器人搜片发 /hdhaven 片名。",
         "type": "text"
+      },
+      {
+        "type": "divider"
+      },
+      {
+        "type": "text",
+        "text": "令牌配置一次基本不改，在实用工具这里填。"
+      },
+      {
+        "name": "ttd_token",
+        "type": "field"
+      },
+      {
+        "action": "run",
+        "label": "发送签到通知测试",
+        "params": {
+          "action": "notify_test"
+        },
+        "type": "button"
       }
     ],
     "layout": "stack"
   },
-  "version": "0.7.26",
+  "version": "0.7.27",
   "sidebar": {
     "actions": [
       "get_settings"

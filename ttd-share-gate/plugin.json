@@ -5,23 +5,11 @@
  "id": "ttd-share-gate",
  "inputs": [
   {
-   "help": "实用工具 → OpenAPI 创建。",
+   "help": "只在此填；实用工具 → OpenAPI 创建，已保存点小眼睛查看。",
    "label": "OpenAPI令牌",
    "name": "token",
-   "type": "password"
-  },
-  {
-   "help": "真目录，如 影视媒体库/剧集；根目录不整体移动。",
-   "label": "监控目录",
-   "name": "staging_folder_id",
-   "type": "text"
-  },
-  {
-   "default": 30,
-   "help": "默认 30；手动立即检查不受限。",
-   "label": "检查间隔（分钟）",
-   "name": "interval_minutes",
-   "type": "number"
+   "type": "password",
+   "default": ""
   },
   {
    "default": true,
@@ -51,6 +39,19 @@
    "type": "boolean"
   },
   {
+   "help": "真目录，如 影视媒体库/剧集；根目录不整体移动。",
+   "label": "监控目录",
+   "name": "staging_folder_id",
+   "type": "text"
+  },
+  {
+   "default": 30,
+   "help": "默认 30；手动立即检查不受限。",
+   "label": "检查间隔（分钟）",
+   "name": "interval_minutes",
+   "type": "number"
+  },
+  {
    "default": 30,
    "help": "超期自动删；0 不清理。",
    "label": "旧strm备份保留（天）",
@@ -67,13 +68,13 @@
     "style": {
      "tone": "warning"
     },
-    "text": "只填令牌和监控目录，其余自动。",
+    "text": "令牌与监控目录必填，其余自动。",
     "type": "alert"
    }
   ],
   "layout": "stack"
  },
- "version": "0.3.25",
+ "version": "0.3.26",
  "sidebar": {
   "label": "守门分享",
   "icon": "🛡️",
