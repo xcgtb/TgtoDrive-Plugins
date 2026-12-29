@@ -62,12 +62,15 @@ class PriceAndQuota(chase.HavenCase):
     def test_manual_flag_is_consumed_once(self):
         ctx = {'data_dir': str(self.data_dir),
                'params': {'token': 'demo', 'hdhaven_enabled': False}}
-        # v1.10.37 run_now 同步直跑手动轮，不写标记、不冒充心跳
+        # v1.10.43 run_now 全部立即检查后台跑，不写标记、不冒充心跳
         with mock.patch.object(plugin, 'chase_fix',
                                lambda p, c: '追更完成：手动'), \
-                mock.patch.object(plugin, '_due_status',
-                                  return_value=(1, '')):
+                mock.patch.object(plugin, '_page_req', return_value={'data': [
+                    {'id': 1, 'title': 'x', 'enabled': True}]}), \
+                mock.patch.object(plugin, '_enforce_guard',
+                                  lambda raw, patch, c: raw):
             plugin.handle_page_action('run_now', {}, ctx)
+            plugin._ALL_CHECK_LOCK.acquire(); plugin._ALL_CHECK_LOCK.release()
         self.assertFalse((self.data_dir / 'manual_force.json').exists())
         self.assertFalse((self.data_dir / 'heartbeat.json').exists())
         (self.data_dir / 'manual_force.json').write_text(
@@ -574,7 +577,7 @@ class EnabledSwitch(chase.HavenCase):
 
     def test_default_on_and_settings_roundtrip(self):
         manifest = json.loads((ROOT / 'plugin.json').read_text())
-        self.assertEqual(manifest['version'], '1.10.42')
+        self.assertEqual(manifest['version'], '1.10.43')
         enabled = [i for i in manifest['inputs']
                    if i['name'] == 'enabled'][0]
         self.assertIs(enabled['default'], True)

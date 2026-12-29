@@ -6,8 +6,8 @@ MOVIE={"id":29,"media_type":"movie","title":"沙丘2"}
 TV={"id":1,"media_type":"tv","title":"剧"}
 def test_version():
     j=json.loads((root/"plugin.json").read_text())
-    assert j["version"]=="1.10.42" and m.__version__=="1.10.42"
-    assert (root/"README.md").read_text().startswith("# 追更订阅 v1.10.42")
+    assert j["version"]=="1.10.43" and m.__version__=="1.10.43"
+    assert (root/"README.md").read_text().startswith("# 追更订阅 v1.10.43")
 def test_movie_record_texts():
     assert m._ep_text(None,1,movie=True)=="正片"
     assert m._ep_text(None,1)=="第1集"
@@ -35,4 +35,4 @@ def test_page_ledger_movie():
     js=(root/"page.js").read_text()
     assert "types[e.subscription_id] === 'movie'" in js
     assert "const epTxt = isMovie ? '正片'" in js
-    assert "[isMovie ? '内容' : '集数', isMovie ? '正片'" in js
+    assert "[isMovie ? '内容' : '集数', epTxt]" in js

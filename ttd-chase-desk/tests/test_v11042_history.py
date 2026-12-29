@@ -4,8 +4,8 @@ spec = importlib.util.spec_from_file_location('chase', root / 'plugin.py')
 mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
 
 def test_version():
-    assert json.loads((root/'plugin.json').read_text())['version'] == '1.10.42'
-    assert (root/'README.md').read_text().startswith('# 追更订阅 v1.10.42')
+    assert json.loads((root/'plugin.json').read_text())['version'] == '1.10.43'
+    assert (root/'README.md').read_text().startswith('# 追更订阅 v1.10.43')
 
 def test_run_stats():
     msg = ('追更完成：\nRe0·《广州风云》→115 网盘：来源Re0，候选17条，'
@@ -77,9 +77,9 @@ def test_due_status_hint_and_frontend():
     finally:
         mod._page_req, mod._enforce_guard = orig_req, orig_guard
     js = (root/'page.js').read_text()
-    assert '检查请求超时' in js and "btn.textContent = '检查中…'" in js
+    assert '检查请求超时' in js
     src = (root/'plugin.py').read_text()
-    assert 'due_only=True' in src
+    assert '_submit_all' in src
 
 def test_poster_retry():
     js = (root/'page.js').read_text()

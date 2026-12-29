@@ -912,7 +912,7 @@ $('#cd-run').addEventListener('click', async () => {
   const btn = $('#cd-run');
   const old = btn.textContent;
   btn.disabled = true;
-  btn.textContent = '检查中…';
+  btn.textContent = '已开始…';
   try {
     const r = await call('run_now');
     TTD.notify(r.message, 'success');

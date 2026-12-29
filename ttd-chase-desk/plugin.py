@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.42"
+__version__ = "1.10.43"
 import contextlib
 import fcntl
 import hashlib
@@ -2655,7 +2655,7 @@ def run(params, context):
     if changed and note:
         msg = msg + '\n' + note
     if not manual and not params.get('_due_check'):
-        # 只有定时运行写心跳，手动/检查到期不冒充定时自检
+        # 只有定时运行写心跳，手动检查不冒充定时自检
         _write_heartbeat(context)
     _record_history(context, msg)
     return {"message": msg, "ui": [{"type": "alert", "text": msg, "style": {"tone": "success"}}]}
@@ -5899,19 +5899,62 @@ def _due_status(params, context):
                % (title, when, iv, len(waiting)))
 
 
-def _submit_manual(params, context, only_sub=None, due_only=False):
-    """立即检查同步直跑；检查到期只查到期订阅，没到期秒回
-    提示不跑全轮，避免页面请求超时报网络失败。"""
+_ALL_CHECK_LOCK = None
+
+
+def _submit_all(params, context):
+    """全部检查：所有追更中订阅（暂停/完结停止不查）后台
+    线程跑，页面秒回防请求超时；结果写运行记录。重复点击
+    不重复跑。"""
+    global _ALL_CHECK_LOCK
+    import threading
+    if _ALL_CHECK_LOCK is None:
+        _ALL_CHECK_LOCK = threading.Lock()
+    if not _ALL_CHECK_LOCK.acquire(blocking=False):
+        return '全部检查正在运行，请稍后看运行记录（不会重复跑）'
+    try:
+        # 先数追更中部数：暂停/完结停止不查；没有就秒回不跑
+        raw = _rows(_page_req(params, '/api/media/subscriptions'))
+        subs = _enforce_guard(
+            raw,
+            lambda sid, body: _page_req(
+                params, '/api/media/subscriptions/%d' % sid,
+                method='PATCH', data=body),
+            context)
+        stopped = _load_stopped(context)
+        auto_stop = _complete_auto_stop(params)
+        active = [s for s in subs if s.get('enabled')
+                  and not (auto_stop and _stop_whole(s, stopped))]
+        if not active:
+            _ALL_CHECK_LOCK.release()
+            msg = '暂无追更中的订阅，未查未转（已暂停/已完结停止的不查）'
+            _record_history(context, msg)
+            return msg
+    except Exception:
+        _ALL_CHECK_LOCK.release()
+        raise
     job_params = dict(params or {})
-    if due_only:
-        due, hint = _due_status(params, context)
-        if not due:
-            _record_history(context, hint)
-            return hint
-        job_params['manual_force'] = False
-        job_params['_due_check'] = True
-    else:
-        job_params['manual_force'] = True
+    job_params['manual_force'] = True
+    job_params['_manual_flag_consumed'] = True
+
+    def _bg():
+        try:
+            run(job_params, context)
+        except Exception as exc:
+            _record_history(context, '全部检查失败：%s' % exc)
+        finally:
+            _ALL_CHECK_LOCK.release()
+
+    threading.Thread(target=_bg, daemon=True,
+                     name='chase-all-check').start()
+    return ('已开始全部检查：%d部追更中（暂停/完结停止不查），'
+            '后台运行中，结果看运行记录' % len(active))
+
+
+def _submit_manual(params, context, only_sub=None):
+    """单部立即检查同步直跑。"""
+    job_params = dict(params or {})
+    job_params['manual_force'] = True
     job_params['_manual_flag_consumed'] = True
     if only_sub is not None:
         job_params['_only_sub'] = only_sub
@@ -6023,7 +6066,7 @@ def handle_page_action(action, payload, context):
         if not _plugin_enabled(params):
             return {'message': '追更总开关已关闭，未查未转'
                                '（到追更页「设置」打开总开关）'}
-        msg = _submit_manual(params, context, due_only=True)
+        msg = _submit_all(params, context)
         return {'message': msg}
     if action == 'history':
         return _history(params, context)
