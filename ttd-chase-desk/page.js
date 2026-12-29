@@ -292,25 +292,14 @@ function mergeHistRounds(items) {
       best.changed = !!(best.changed || it.changed);
     } else rest.push(it);
   }
-  // 同时间同剧多条追更合一张卡（3 分钟内、同剧名集合）
+  // 不同轮次不合卡：1分钟连查3次是3轮，候选不能累加成3倍；
+  // 只去掉同 id 的重复写入，本体/账本明细仍并入最近一轮。
   const merged = [];
+  const seenIds = new Set();
   for (const c of chases.sort((a, b) => histAt(b) - histAt(a))) {
-    const key = histTitlesOf(c).slice().sort().join('|');
-    const hit = key && merged.find((x) => x._mergeKey === key &&
-      Math.abs(histAt(x) - histAt(c)) <= 180);
-    if (!hit) { c._mergeKey = key; merged.push(c); continue; }
-    hit.changed = !!(hit.changed || c.changed);
-    hit.mergedBody.push(...(c.mergedBody || []));
-    hit.mergedLedger.push(...(c.mergedLedger || []));
-    const a = hit.stats || {}, b = c.stats || {};
-    hit.stats = { ...a,
-      rows: (a.rows || []).concat(b.rows || []),
-      notes: [...new Set((a.notes || []).concat(b.notes || []))],
-      titles: [...new Set((a.titles || []).concat(b.titles || []))],
-      candidates: (a.candidates || 0) + (b.candidates || 0),
-      transferred: (a.transferred || 0) + (b.transferred || 0),
-      failed: (a.failed || 0) + (b.failed || 0),
-      points_spent: (a.points_spent || 0) + (b.points_spent || 0) };
+    if (c.id && seenIds.has(c.id)) continue;
+    if (c.id) seenIds.add(c.id);
+    merged.push(c);
   }
   return merged.concat(rest).sort((a, b) => histAt(b) - histAt(a));
 }

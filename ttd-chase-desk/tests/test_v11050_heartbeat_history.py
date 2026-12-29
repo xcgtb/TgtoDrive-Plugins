@@ -5,8 +5,8 @@ m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 
 def test_version():
     j = json.loads((root / "plugin.json").read_text())
-    assert j["version"] == "1.10.55" and m.__version__ == "1.10.55"
-    assert (root / "README.md").read_text().startswith("# 追更订阅 v1.10.55")
+    assert j["version"] == "1.10.57" and m.__version__ == "1.10.57"
+    assert (root / "README.md").read_text().startswith("# 追更订阅 v1.10.57")
 
 def test_stock_not_due_hidden_real_kept():
     rows = [
@@ -30,7 +30,7 @@ def test_detail_expand_and_due_title():
     js = (root / "page.js").read_text()
     assert "cd-cands" in js  # 候选展开块存在
     assert "点开全看" in js and "分享者 " in js and "未注明" in js
-    assert "_mergeKey" in js and "<= 180" in js  # 同时间同剧合卡
+    assert "seenIds" in js  # 不同轮次不合卡累加
     assert "it.title !== '到期检查'" in js
     items = m._history_items([], [], [
         {"started_at": 100, "status": "success", "title": "到期检查",

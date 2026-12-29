@@ -1,8 +1,8 @@
 import json,pathlib
 root=pathlib.Path(__file__).parents[1]
 def test_version():
- j=json.loads((root/'plugin.json').read_text()); assert j['version']=='1.10.55'
- assert (root/'README.md').read_text().startswith('# 追更订阅 v1.10.55')
+ j=json.loads((root/'plugin.json').read_text()); assert j['version']=='1.10.57'
+ assert (root/'README.md').read_text().startswith('# 追更订阅 v1.10.57')
 def test_one_unified_table_no_sections():
  js=(root/'page.js').read_text()
  assert "histTable(['来源', '内容', '积分', '结果'], rows)" in js

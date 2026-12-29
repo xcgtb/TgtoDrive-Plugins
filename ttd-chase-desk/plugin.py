@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.56"
+__version__ = "1.10.57"
 import contextlib
 import fcntl
 import hashlib
@@ -2736,8 +2736,8 @@ def _pansou_fetch(params, context, subs, req, manual):
         except (TypeError, ValueError):
             interval = 360
         hit = cache.get(str(sid)) or {}
-        if hit.get('rows') is not None and now - int(
-                hit.get('at') or 0) < (900 if manual else 1800):
+        if not manual and hit.get('rows') is not None and now - int(
+                hit.get('at') or 0) < 1800:
             out[sid] = {'rows': hit['rows']}
             continue
         if not manual and now - int(last_check.get(str(sid)) or 0) \
@@ -2854,8 +2854,8 @@ def _juying_fetch(params, context, subs, req, manual):
         except (TypeError, ValueError):
             interval = 360
         hit = cache.get(str(sid)) or {}
-        if hit.get('rows') is not None and now - int(
-                hit.get('at') or 0) < (900 if manual else 1800):
+        if not manual and hit.get('rows') is not None and now - int(
+                hit.get('at') or 0) < 1800:
             out[sid] = {'rows': hit['rows']}
             continue
         if not manual and now - int(last_check.get(str(sid)) or 0) \
@@ -2984,11 +2984,7 @@ def _hdhaven_prefetch(params, context, subs, req, manual):
             continue
         _ck = 'v2:%s:%s' % (sub.get('tmdb_id') or sub.get('external_id'),
                              sub.get('media_type') or 'tv')
-        _hit = state['cache'].get(_ck) or {}
-        if manual and _hit.get('rows') is not None and now - int(
-                _hit.get('at') or 0) < 900:
-            _cached[sid] = {'rows': _hit['rows']}
-            continue
+        # 手动检查不复用栖影缓存：新集不能被缓存挡住，额度由子预算守
         todo.append(sid)
     if not todo:
         return _cached
@@ -5424,6 +5420,7 @@ def _run_stats(message):
 
     transferred = sum(1 for r in rows
                       if r['result'].startswith(('转存', '洗版')))
+    timeout_notes = [n for n in clean_notes if '查询超时' in n]
     failed = sum(1 for r in rows if r['result'] == '失败')
     failed += sum(1 for n in clean_notes if '失败' in n)
     spent = sum(r['points'] for r in rows)
@@ -5447,8 +5444,14 @@ def _run_stats(message):
             who, '、'.join(r['result'] for r in done_rows), spent)
     elif failed:
         summary = '%s检查失败 · 候选%d' % (who, cand)
+        if timeout_notes:
+            summary += ' · 部分来源超时未查全'
     elif rows:
         summary = '%s无新集 · 候选%d · 0分' % (who, cand)
+        if timeout_notes:
+            # 超时跳过的来源没查，不能假装查全无新集
+            summary = '%s暂无新集 · 候选%d · 部分来源超时未查全' % (
+                who, cand)
     elif clean_notes:
         summary = clean_notes[0]
     else:
@@ -5458,7 +5461,7 @@ def _run_stats(message):
                       else '跳过'),
              'text': '%s %s' % (r['source'], r['result'])} for r in rows]
     return {'candidates': cand, 'transferred': transferred,
-            'failed': failed, 'skipped': skipped,
+            'failed': failed + len(timeout_notes), 'skipped': skipped,
             'points_spent': spent, 'sources': sources,
             'rows': rows, 'notes': clean_notes,
             'summary': summary, 'titles': titles,
