@@ -82,4 +82,4 @@ def test_receipt_success_and_unknown(monkeypatch):
 
 def test_version():
     d = json.loads((pathlib.Path(__file__).parents[1] / "plugin.json").read_text())
-    assert d["version"] == "0.2.19" and m.VERSION == "0.2.19"
+    assert d["version"] == "0.2.20" and m.VERSION == "0.2.20"

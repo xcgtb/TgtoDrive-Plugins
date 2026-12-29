@@ -5,10 +5,8 @@
     <button id="ps-go" type="button">搜索</button>
   </div>
   <div class="ps-filters">
-    <div class="ps-types" id="ps-types" role="group" aria-label="来源筛选">
-      <button type="button" data-t="115" class="on" aria-pressed="true">115</button><button type="button" data-t="123" class="on" aria-pressed="true">123</button>
-      <button type="button" data-t="guangya" class="on" aria-pressed="true">光鸭</button>
-      <button type="button" data-t="magnet" class="on" aria-pressed="true">磁力</button><button type="button" data-t="ed2k" class="on" aria-pressed="true">ED2K</button>
+    <div class="ps-types" id="ps-types" role="group" aria-label="已打开的来源（在右上角设置里开关）">
+      <span class="ps-source" data-t="115" hidden>115</span><span class="ps-source" data-t="123" hidden>123</span><span class="ps-source" data-t="guangya" hidden>光鸭</span><span class="ps-source" data-t="magnet" hidden>磁力</span><span class="ps-source" data-t="ed2k" hidden>ED2K</span>
     </div>
     <div class="ps-kind" id="ps-kind" role="group" aria-label="电影剧集筛选">
       <button type="button" data-k="all" class="on" aria-pressed="true">全部</button><button type="button" data-k="movie" aria-pressed="false">电影</button><button type="button" data-k="tv" aria-pressed="false">剧集</button><button type="button" data-k="unknown" aria-pressed="false">未分类</button>
@@ -20,21 +18,21 @@
       <div class="ps-card-head"><h2>最近搜索</h2><button id="ps-recent-clear" type="button">清空</button></div>
       <div class="ps-chips" id="ps-recent"></div>
     </section>
-    <section class="ps-card">
+    <section class="ps-card" id="ps-hot-card">
       <div class="ps-card-head"><h2>快捷词</h2></div>
       <div class="ps-chips" id="ps-hot"></div>
       <p class="ps-card-note">点快捷词填入搜索框，可再加片名一起搜，如「片名 2160p 杜比」。</p>
     </section>
-    <section class="ps-card">
+    <section class="ps-card" id="ps-guide-card">
       <div class="ps-card-head"><h2>使用说明</h2></div>
       <ol class="ps-steps">
-        <li>选来源：只留常用的，如 115 + ED2K，选择会自动记住。</li>
-        <li>搜片名：结果可按全部 / 电影 / 剧集 / 未分类筛选，同样会记住。</li>
+        <li>来源在右上角设置里开关：需要的打开，不需要的关掉，侧栏只显示打开的来源。</li>
+        <li>搜片名：结果可按全部 / 电影 / 剧集 / 未分类筛选。</li>
         <li>点转存由本体执行；复制链接可粘贴到网盘或离线下载。</li>
       </ol>
     </section>
   </div>
   <div id="ps-list"></div>
-  <div id="ps-empty" class="ps-empty" hidden>没搜到，换个关键词或多选几个来源试试。</div>
+  <div id="ps-empty" class="ps-empty" hidden>没搜到，换个关键词试试，或到右上角设置多打开几个来源。</div>
   <p id="ps-config-note" hidden></p>
 </div>

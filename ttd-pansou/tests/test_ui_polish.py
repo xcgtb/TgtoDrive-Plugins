@@ -1,4 +1,4 @@
-"""盘搜侧栏交互优雅化静态断言：清除×、筛选记忆、loading、空状态、
+"""盘搜侧栏交互优雅化静态断言：清除×、来源只由设置开关、loading、空状态、
 转存已提交锁定、复制短反馈。只读页面文件与 plugin.json，不改接口/payload。
 运行：python3 -m unittest discover -s ttd-pansou/tests
 """
@@ -25,16 +25,20 @@ class PansouSidebarPolish(unittest.TestCase):
         self.assertIn("kw.value = ''", self.js)
         self.assertIn("#ps-clear", self.css)
 
-    def test_no_select_all_and_prefs_memory(self):
+    def test_no_select_all_and_no_prefs_memory(self):
         self.assertNotIn('id="ps-all"', self.html)
         self.assertNotIn('id="ps-invert"', self.html)
         self.assertNotIn("全选", self.html)
         self.assertNotIn("反选", self.html)
-        self.assertIn("ttd-pansou-prefs-v1", self.js)
-        self.assertIn("localStorage.getItem(PREF_KEY)", self.js)
-        self.assertIn("localStorage.setItem(PREF_KEY", self.js)
-        self.assertIn("types: selectedTypes(), kind: kindFilter", self.js)
-        self.assertIn("至少保留一个来源", self.js)
+        # 来源不再本地记忆/恢复，只清旧版记忆键
+        self.assertIn("localStorage.removeItem('ttd-pansou-prefs-v1')", self.js)
+        self.assertNotIn("localStorage.getItem(PREF_KEY)", self.js)
+        self.assertNotIn("localStorage.setItem(PREF_KEY", self.js)
+        self.assertNotIn("savePrefs", self.js)
+        self.assertNotIn("savedPrefs", self.js)
+        self.assertNotIn("自动记住", self.html)
+        self.assertNotIn("同样会记住", self.html)
+        self.assertIn("来源都关了，到右上角设置打开需要的来源再搜。", self.js)
         self.assertLess(self.js.index("if (!types.length)"),
                         self.js.index("TTD.call('search'"))
         # 无格子描边分段
@@ -90,7 +94,7 @@ class PansouSidebarPolish(unittest.TestCase):
                                ("enable_ed2k", "switch", True),
                                ("api_base", "text", ""),
                                ("token", "password", "")])
-        self.assertEqual(self.m["version"], "0.2.19")
+        self.assertEqual(self.m["version"], "0.2.20")
         for i in self.m["inputs"]:
             self.assertLessEqual(len(i["label"]), 10, i)
             self.assertLessEqual(len(i.get("help") or ""), 20, i)

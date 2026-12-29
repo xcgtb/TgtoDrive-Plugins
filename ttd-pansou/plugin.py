@@ -1,7 +1,7 @@
 import json, os, re, urllib.parse, urllib.request
 from datetime import datetime
 
-VERSION = "0.2.19"
+VERSION = "0.2.20"
 DEFAULT_BASE = "https://pansou.259952.xyz"
 TYPE_LABEL = {"115": "115", "123": "123", "guangya": "光鸭", "magnet": "磁力", "ed2k": "ED2K"}
 SHARE_TYPES = ("115", "123", "guangya")

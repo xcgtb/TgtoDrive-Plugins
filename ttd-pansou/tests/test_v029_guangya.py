@@ -15,5 +15,5 @@ def test_types_and_search(monkeypatch):
     assert out[0]["url"]=="https://www.guangyapan.com/s/abc" and out[0]["password"]=="xy12"
 def test_manifest():
     d=json.loads((pathlib.Path(__file__).parents[1]/"plugin.json").read_text())
-    assert d["version"]=="0.2.19"
+    assert d["version"]=="0.2.20"
     assert any(i["name"]=="enable_guangya" and i["default"] is True for i in d["inputs"])

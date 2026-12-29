@@ -5,10 +5,11 @@
       clear = root.querySelector('#ps-clear'), empty = root.querySelector('#ps-empty');
   var logo = TTD.asset ? TTD.asset('icons/pansou.png') : '';
   if (logo) root.querySelector('#ps-logo').src = logo;
-  var chips = Array.from(root.querySelectorAll('#ps-types button'));
-  function syncChip(b) { b.setAttribute('aria-pressed', b.classList.contains('on') ? 'true' : 'false'); }
-  function selectedTypes() {
-    return chips.filter(function (b) { return b.classList.contains('on'); })
+  // 来源只由右上角设置开关决定：侧栏只展示已打开的，关掉的直接隐藏，
+  // 打开的自动弹出；侧栏不点选、不本地记忆/恢复选择。
+  var chips = Array.from(root.querySelectorAll('#ps-types .ps-source'));
+  function shownTypes() {
+    return chips.filter(function (b) { return !b.hidden; })
       .map(function (b) { return b.dataset.t; });
   }
   var TYPE_LABEL = { '115': '115', '123': '123', guangya: '光鸭', magnet: '磁力', ed2k: 'ED2K' };
@@ -18,8 +19,9 @@
     return types.map(function (t) { return TYPE_LABEL[t] || t; }).join(' / ');
   }
   function updateSubtitle() {
-    var sel = selectedTypes();
-    subtitle.textContent = sel.length ? typeLabels(sel) + ' 聚合搜索' : '聚合搜索';
+    var sel = shownTypes();
+    subtitle.textContent = sel.length ? typeLabels(sel) + ' 聚合搜索'
+      : '未打开来源，去右上角设置打开';
   }
   function renderConfigNote(st) {
     if (!st || typeof st.token_saved !== 'boolean') return;
@@ -30,51 +32,30 @@
   function applyEnabled(enabled) {
     if (!Array.isArray(enabled)) return;
     chips.forEach(function (b) {
-      var off = enabled.indexOf(b.dataset.t) < 0;
-      b.disabled = off;
-      b.title = off ? '已在实用工具关闭' : '';
-      if (off) { b.classList.remove('on'); syncChip(b); }
+      var on = enabled.indexOf(b.dataset.t) >= 0;
+      if (on && b.hidden) {  // 新打开的来源弹出显示
+        b.hidden = false;
+        b.classList.remove('ps-pop');
+        void b.offsetWidth;
+        b.classList.add('ps-pop');
+      } else if (!on) {
+        b.hidden = true;  // 关掉的直接隐藏，不留变灰占位
+        b.classList.remove('ps-pop');
+      }
     });
-    if (!selectedTypes().length) {
-      var first = chips.filter(function (b) { return !b.disabled; })[0];
-      if (first) { first.classList.add('on'); syncChip(first); }
-    }
     updateSubtitle();
   }
-  TTD.call('status', {}).then(function (st) {
-    applyEnabled(st.enabled_types); renderConfigNote(st);
-  }).catch(function () { /* 状态读不到就不标注，不造假 */ });
-  // 来源/类型选择记忆：下次进来自动恢复（如只留 115+ED2K）
-  var PREF_KEY = 'ttd-pansou-prefs-v1';
-  function loadPrefs() {
-    try { return JSON.parse(localStorage.getItem(PREF_KEY) || '{}') || {}; }
-    catch (e) { return {}; }
-  }
-  function savePrefs() {
-    try {
-      localStorage.setItem(PREF_KEY, JSON.stringify({
-        types: selectedTypes(), kind: kindFilter
-      }));
-    } catch (e) { /* 存储不可用时不影响搜索 */ }
-  }
-  var savedPrefs = loadPrefs();
-  if (Array.isArray(savedPrefs.types) && savedPrefs.types.length) {
-    chips.forEach(function (b) {
-      b.classList.toggle('on', savedPrefs.types.indexOf(b.dataset.t) >= 0);
-      syncChip(b);
+  var statusAt = 0;
+  function refreshStatus() {
+    statusAt = Date.now();
+    return TTD.call('status', {}).then(function (st) {
+      applyEnabled(st.enabled_types); renderConfigNote(st);
+    }).catch(function () {
+      // 状态读不到按设置默认值（全开）展示；后端搜索仍按设置过滤，不造假令牌标注
+      if (!shownTypes().length) applyEnabled(Object.keys(TYPE_LABEL));
     });
-    if (!selectedTypes().length) chips.forEach(function (b) { b.classList.add('on'); syncChip(b); });
   }
-  updateSubtitle();
-  chips.forEach(function (b) {
-    b.addEventListener('click', function () {
-      if (b.classList.contains('on') && selectedTypes().length === 1) {
-        status.textContent = '至少保留一个来源';
-        return;
-      }
-      b.classList.toggle('on'); syncChip(b); savePrefs(); updateSubtitle();
-    });
-  });
+  try { localStorage.removeItem('ttd-pansou-prefs-v1'); } catch (e) {}  // 清旧版选择记忆
   function syncClear() { clear.hidden = !kw.value; }
   kw.addEventListener('input', syncClear);
   clear.addEventListener('click', function () { kw.value = ''; syncClear(); kw.focus(); });
@@ -92,7 +73,7 @@
   var kindBtns = Array.from(root.querySelectorAll('#ps-kind button'));
   var itemState = {};  // url|type -> 已提交，切筛选重渲染保留
   var lastTypes = [];
-  var kindFilter = ['all', 'movie', 'tv', 'unknown'].indexOf(savedPrefs.kind) >= 0 ? savedPrefs.kind : 'all', lastItems = [], lastQuery = '';
+  var kindFilter = 'all', lastItems = [], lastQuery = '';  // 筛选不记忆，每次进来默认全部
   kindBtns.forEach(function (x) {
     x.classList.toggle('on', x.dataset.k === kindFilter);
     x.setAttribute('aria-pressed', x.dataset.k === kindFilter ? 'true' : 'false');
@@ -105,7 +86,6 @@
         x.classList.toggle('on', x === b);
         x.setAttribute('aria-pressed', x === b ? 'true' : 'false');
       });
-      savePrefs();
       renderItems();
     });
   });
@@ -137,7 +117,7 @@
       (kindFilter === 'all' ? '' : '，' + KIND_LABEL[kindFilter] + ' ' + shown.length + ' 条');
     empty.hidden = shown.length > 0;
     if (!shown.length) empty.textContent = lastItems.length ?
-      '这一类没有结果，切到全部看看。' : '没搜到，换个关键词或多选几个来源试试。';
+      '这一类没有结果，切到全部看看。' : '没搜到，换个关键词试试，或到右上角设置多打开几个来源。';
     shown.forEach(function (it) {
       var el = document.createElement('div'); el.className = 'ps-item';
       var tags = [it.type_label].concat(it.source_tags || []);
@@ -225,12 +205,21 @@
     hotBox.appendChild(b);
   });
   renderRecent();
+  var statusPromise = refreshStatus();
+  function maybeRefresh() {
+    if (Date.now() - statusAt > 1000) statusPromise = refreshStatus();
+  }
+  window.addEventListener('focus', maybeRefresh);
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) maybeRefresh();
+  });
   var searching = false;
   async function search() {
     if (searching) return;
     var q = kw.value.trim(); if (!q) { status.textContent = '先输入关键词'; kw.focus(); return; }
-    var types = selectedTypes();
-    if (!types.length) { status.textContent = '至少选一个类型再搜'; return; }
+    await statusPromise;
+    var types = shownTypes();
+    if (!types.length) { status.textContent = '来源都关了，到右上角设置打开需要的来源再搜。'; return; }
     searching = true;
     go.disabled = true; go.classList.add('loading'); go.textContent = '搜索中…';
     status.textContent = '搜索中…（' + typeLabels(types) + '）'; pushRecent(q);
