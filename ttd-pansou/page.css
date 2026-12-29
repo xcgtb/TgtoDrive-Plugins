@@ -66,3 +66,14 @@ padding:16px;color:var(--ttd-text,#eee);font-family:system-ui,sans-serif}
 .ps-card-note{margin:12px 0 0;color:var(--ttd-sub,#999);font-size:13px;line-height:1.5}
 .ps-steps{margin:0;padding-left:20px;color:var(--ttd-sub,#999);font-size:14px;line-height:1.7}
 #ps-config-note{margin:18px 0 0;color:var(--ttd-sub,#999);font-size:12px;word-break:break-all}
+
+/* 优雅收紧 v0.2.22：标题两行截断、标签收紧、首页不再三列空荡 */
+.ps-title{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}
+.ps-tags{gap:4px;margin:6px 0}
+.ps-tag{font-size:11.5px;padding:1px 9px;line-height:1.45;white-space:nowrap}
+.ps-item{padding:11px 12px}
+.ps-btns{margin-top:8px}
+.ps-btns button{padding:9px}
+#ps-home{grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));max-width:920px}
+.ps-chips button{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.ps-steps{line-height:1.6}

@@ -120,9 +120,10 @@
       '这一类没有结果，切到全部看看。' : '没搜到，换个关键词试试，或到右上角设置多打开几个来源。';
     shown.forEach(function (it) {
       var el = document.createElement('div'); el.className = 'ps-item';
-      var tags = [it.type_label].concat(it.source_tags || []);
+      var tags = [it.type_label].concat((it.source_tags || []).slice(0, 4));
       if (it.size) tags.push(it.size);
-      el.innerHTML = '<div class="ps-title">' + esc(it.title) + '</div>' +
+      tags = tags.filter(function (x, i) { return x && tags.indexOf(x) === i; });
+      el.innerHTML = '<div class="ps-title" title="' + esc(it.title) + '">' + esc(it.title) + '</div>' +
         '<div class="ps-tags">' + tags.map(function (t) { return '<span class="ps-tag">' + esc(t) + '</span>'; }).join('') +
         (it.collection ? '<span class="ps-tag warn">合集大包</span>' : '') + '<span class="ps-tag kind">' + KIND_LABEL[it._kind] + '</span>' + '</div>' +
         '<div class="ps-meta">' + esc([it.sharer, (it.published_at || '').slice(0, 10)].filter(Boolean).join(' · ')) + '</div>' +

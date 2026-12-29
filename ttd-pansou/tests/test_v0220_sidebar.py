@@ -9,7 +9,7 @@ CSS = (ROOT / "page.css").read_text()
 
 
 def test_version():
-    assert MANIFEST["version"] == m.VERSION == "0.2.21"
+    assert MANIFEST["version"] == m.VERSION == "0.2.22"
 
 
 def test_sources_display_only_hidden_when_off():
@@ -45,6 +45,9 @@ def test_guide_copy():
     assert "来源在右上角设置里开关：需要的打开，不需要的关掉" in HTML
     assert "选来源" not in HTML
     assert "多选几个来源" not in HTML + JS
+    assert HTML.count("<li>") == 2  # 使用说明精简两句
+    assert "-webkit-line-clamp:2" in CSS  # 结果卡标题两行截断
+    assert ".ps-tag{font-size:11.5px;padding:1px 9px" in CSS  # 标签收紧
 
 
 def test_home_collapses_after_results():
@@ -80,8 +83,8 @@ def test_token_and_base_unchanged():
 
 def test_root_readme_synced():
     root_readme = (ROOT.parent / "README.md").read_text(encoding="utf-8")
-    assert "v0.2.21" in root_readme
-    assert "releases/ttd-pansou-v0.2.21.zip" in root_readme
+    assert "v0.2.22" in root_readme
+    assert "releases/ttd-pansou-v0.2.22.zip" in root_readme
 
 
 def test_guide_copy_in_root_readme_scope():
