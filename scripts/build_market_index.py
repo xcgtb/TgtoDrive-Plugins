@@ -13,7 +13,8 @@ releases/ 旧包太多（候选 >200）会仓库识别失败、可更新恒为 0
       # （Actions 里跑，GH_TOKEN 由 workflow 注入；本地不要跑这一档）
 每个插件只收录 plugin.json 声明的当前版本，zip 必须已在 releases/ 里，
 且包内 manifest 的 id/version 与源码一致、无占位符，否则报错停下，
-不生成指向坏包的索引。旧版 zip 不删，只是不进索引。
+不生成指向坏包的索引。releases/ 只留各插件最新版（+ APTV 最新版），
+旧 zip 直接删——堆太多会让无索引时的快照扫描候选超限、市场识别失败。
 """
 import hashlib
 import json
@@ -113,10 +114,28 @@ def publish_releases(entries):
             print(f"{tag}: Release 已创建")
 
 
+def prune_old_zips(entries):
+    """releases/ 只留最新版：7 个工具箱插件当前包 + APTV 最高版本包。"""
+    keep = {pathlib.Path(e["_zpath"]).name for e in entries}
+    aptv = sorted((ROOT / "releases").glob("tgto-aptv-v*.zip"),
+                  key=lambda p: [int(x) for x in
+                                 re.search(r"v([\d.]+)\.zip$", p.name).group(1).split(".")])
+    if aptv:
+        keep.add(aptv[-1].name)
+    removed = 0
+    for z in (ROOT / "releases").glob("*.zip"):
+        if z.name not in keep:
+            z.unlink()
+            removed += 1
+    if removed:
+        print(f"已删旧版 zip {removed} 个，releases/ 只留最新 {len(keep)} 个")
+
+
 def main():
     entries = build_entries()
     if "--publish-releases" in sys.argv:
         publish_releases(entries)
+    prune_old_zips(entries)
     for e in entries:
         e.pop("_tag")
         e.pop("_zpath")

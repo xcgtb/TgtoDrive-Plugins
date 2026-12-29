@@ -40,7 +40,7 @@ def git(*args,check=True):
     return subprocess.run(["git",*args],check=check)
 git("config","user.name","github-actions[bot]")
 git("config","user.email","41898282+github-actions[bot]@users.noreply.github.com")
-git("add","releases","plugins.json")
+git("add","-A","releases","plugins.json")
 if subprocess.run(["git","diff","--cached","--quiet"]).returncode:
     git("commit","-m","打包插件zip到releases（含侧栏js）")
     # 并发提交（手动上传 zip 等）会让 push 被拒：拉取变基后重试
@@ -53,7 +53,7 @@ if subprocess.run(["git","diff","--cached","--quiet"]).returncode:
         if subprocess.run(["git","rebase","origin/main"]).returncode:
             # 同名 zip 冲突：保留本次生成的（rebase 中 theirs 是正在重放的本地提交）
             git("checkout","--theirs","releases","plugins.json",check=False)
-            git("add","releases","plugins.json")
+            git("add","-A","releases","plugins.json")
             env={"GIT_EDITOR":"true"}
             import os
             subprocess.run(["git","rebase","--continue"],env={**os.environ,**env},check=True)
