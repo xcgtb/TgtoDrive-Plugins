@@ -49,3 +49,20 @@ class MergeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CategoryTest(unittest.TestCase):
+    def test_categories_order(self):
+        self.assertEqual([k for k, _ in plugin.CATEGORIES],
+                         ["recommend", "tv", "movie", "short", "anime", "variety"])
+
+    def test_badge_and_short(self):
+        it = plugin._norm_board_item(
+            {"title": "剧A", "year": "2026", "media_type": "tv",
+             "origin_country": ["CN"]}, "豆瓣实时")
+        it.update(episodes=34, status="Returning Series", ep_runtime=45)
+        self.assertEqual(plugin._badge(it), "共34集 · 2026 · 中国大陆")
+        self.assertFalse(plugin._is_short(it))
+        it.update(episodes=30, status="Ended", ep_runtime=10)
+        self.assertEqual(plugin._badge(it), "全30集 · 2026 · 中国大陆")
+        self.assertTrue(plugin._is_short(it))

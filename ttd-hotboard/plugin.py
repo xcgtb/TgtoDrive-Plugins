@@ -1,4 +1,4 @@
-"""聚合热榜：综艺/电视剧/电影最新热播一页看，点选搜资源转存。
+"""聚合热榜：推荐/电视剧/电影/短剧/动漫/综艺分类热播，点选搜资源转存。
 
 数据走本体榜单接口 /api/media/rankings/{provider}（豆瓣/猫眼多榜合并去重），
 不用再切来源逐个看。搜资源/转存走本体 resources 接口，积分点转存才扣。
@@ -10,29 +10,27 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 BASE = "http://127.0.0.1:12366"  # 插件在本体里跑，写死本地
 CACHE_TTL = 1800  # 榜单缓存 30 分钟，点刷新强制重拉
 
-# 板块 -> [(provider, media_type, 来源标签)]，多榜合并去重
-BOARDS = [
-    ("variety", "综艺热播", "tv", [
-        ("douban", "tv_variety_show", "豆瓣综艺"),
-        ("maoyan", "variety", "猫眼综艺"),
-    ]),
-    ("tv", "电视剧热播", "tv", [
-        ("douban", "tv_realtime", "豆瓣实时"),
-        ("douban", "tv_domestic", "豆瓣国产剧"),
-        ("maoyan", "tv", "猫眼电视剧"),
-        ("maoyan", "web_tv", "猫眼网络剧"),
-    ]),
-    ("movie", "电影热播", "movie", [
-        ("douban", "movie_realtime", "豆瓣实时"),
-        ("douban", "movie_hot", "豆瓣热门"),
-        ("maoyan", "movie", "猫眼电影"),
-    ]),
-]
-BOARD_LIMIT = 30
+# 分类 -> [(provider, media_type, 来源标签)]，多榜合并去重；推荐/短剧由其它分类派生
+FEEDS = {
+    "tv": [("douban", "tv_realtime", "豆瓣实时"), ("douban", "tv_domestic", "豆瓣国产剧"),
+           ("maoyan", "tv", "猫眼电视剧"), ("maoyan", "web_tv", "猫眼网络剧"),
+           ("tencent", "tv", "腾讯电视剧")],
+    "movie": [("douban", "movie_realtime", "豆瓣实时"), ("douban", "movie_hot", "豆瓣热门"),
+              ("maoyan", "movie", "猫眼电影"), ("tencent", "movie", "腾讯电影")],
+    "anime": [("douban", "tv_animation", "豆瓣动画"), ("tencent", "cartoon", "腾讯动漫")],
+    "variety": [("douban", "tv_variety_show", "豆瓣综艺"), ("maoyan", "variety", "猫眼综艺")],
+}
+CATEGORIES = [("recommend", "推荐"), ("tv", "电视剧"), ("movie", "电影"),
+              ("short", "短剧"), ("anime", "动漫"), ("variety", "综艺")]
+BOARD_LIMIT = 36
+COUNTRY = {"CN": "中国大陆", "HK": "中国香港", "TW": "中国台湾", "US": "美国",
+           "GB": "英国", "JP": "日本", "KR": "韩国", "FR": "法国", "DE": "德国",
+           "IN": "印度", "TH": "泰国", "ES": "西班牙", "IT": "意大利", "CA": "加拿大",
+           "AU": "澳大利亚", "RU": "俄罗斯"}
 
 
 def _token(params):
@@ -69,6 +67,13 @@ def _norm_board_item(it, label):
         "overview": (it.get("overview") or "")[:220],
         "genres": (it.get("genres") or [])[:3],
         "rank": it.get("rank") or 999,
+        "backdrop": (it.get("backdrop_url") or "").replace("/t/p/w1280/", "/t/p/w780/"),
+        "country": COUNTRY.get((it.get("origin_country") or [""])[0],
+                               (it.get("origin_country") or [""])[0]),
+        "popularity": it.get("popularity") or 0,
+        "heat": it.get("maoyan_heat") or 0,
+        "release_date": it.get("release_date") or "",
+        "episodes": 0, "ep_runtime": 0, "status": "",
         "sources": [label],
     }
 
@@ -92,6 +97,10 @@ def _merge(items):
                 cur["overview"] = it["overview"]
             if not cur["poster"] and it["poster"]:
                 cur["poster"] = it["poster"]
+            if not cur["backdrop"] and it["backdrop"]:
+                cur["backdrop"] = it["backdrop"]
+            cur["popularity"] = max(cur["popularity"], it["popularity"])
+            cur["heat"] = max(cur["heat"], it["heat"])
         else:
             merged[key] = it
             order.append(key)
@@ -101,9 +110,7 @@ def _merge(items):
     return out[:BOARD_LIMIT]
 
 
-def _fetch_board(token, board):
-    key, title, media_type, feeds = board
-
+def _fetch_feeds(token, feeds):
     def one(feed):
         provider, mtype, label = feed
         q = urllib.parse.urlencode({"media_type": mtype, "region": "GLOBAL",
@@ -114,16 +121,87 @@ def _fetch_board(token, board):
             return [_norm_board_item(it, label) for it in items if it.get("title")]
         except Exception:
             return []
-
     with ThreadPoolExecutor(max_workers=len(feeds)) as ex:
         groups = list(ex.map(one, feeds))
-    items = _merge([it for g in groups for it in g])
-    return {"key": key, "title": title, "media_type": media_type, "items": items}
+    return _merge([it for g in groups for it in g])
+
+
+def _enrich(token, items):
+    """剧集补总集数/集长/状态（本体详情），给海报徽标和短剧筛选；失败留空不编。"""
+    tv = [it for it in items if it["media_type"] == "tv" and it["tmdb_id"]]
+    def one(it):
+        try:
+            d = _req(token, "/api/media/details/tmdb/tv/%s" % it["tmdb_id"], timeout=20)
+            data = d.get("data") or {}
+            it["episodes"] = data.get("number_of_episodes") or 0
+            rt = data.get("episode_run_time") or []
+            it["ep_runtime"] = min(rt) if rt else 0
+            it["status"] = data.get("status") or ""
+            if not it["genres"] and data.get("genres"):
+                it["genres"] = data["genres"][:3]
+            if not it["score"] and data.get("score"):
+                it["score"] = round(float(data["score"]), 1)
+        except Exception:
+            pass
+    if tv:
+        with ThreadPoolExecutor(max_workers=10) as ex:
+            list(ex.map(one, tv))
+    return items
+
+
+def _badge(it):
+    """海报底部徽标：集数 · 年份 · 地区（集数是 TMDB 总集数，不冒充更新至）。"""
+    parts = []
+    if it.get("episodes"):
+        parts.append(("全" if it.get("status") == "Ended" else "共")
+                     + "%s集" % it["episodes"])
+    if it.get("year"):
+        parts.append(it["year"])
+    if it.get("country"):
+        parts.append(it["country"])
+    return " · ".join(parts)
+
+
+def _is_short(it):
+    return bool((it.get("ep_runtime") and it["ep_runtime"] <= 20)
+                or "短剧" in (it.get("genres") or []))
+
+
+def _build_categories(token):
+    with ThreadPoolExecutor(max_workers=len(FEEDS)) as ex:
+        fetched = dict(zip(FEEDS, ex.map(lambda k: _fetch_feeds(token, FEEDS[k]), FEEDS)))
+    # 同一片跨分类只补一次详情
+    seen, uniq = set(), []
+    for items in fetched.values():
+        for it in items:
+            k = (it["media_type"], str(it["tmdb_id"]), it["title"])
+            if k not in seen:
+                seen.add(k); uniq.append(it)
+    _enrich(token, uniq)
+    by_key = {(it["media_type"], str(it["tmdb_id"]), it["title"]): it for it in uniq}
+    for key, items in fetched.items():
+        fetched[key] = [by_key[(it["media_type"], str(it["tmdb_id"]), it["title"])]
+                        for it in items]
+    # 推荐：各分类轮流取头部混排，去重
+    recommend, used = [], set()
+    pools = [fetched[k] for k in ("tv", "variety", "anime", "movie")]
+    for i in range(BOARD_LIMIT):
+        for pool in pools:
+            if i < len(pool):
+                it = pool[i]
+                k = (it["media_type"], str(it["tmdb_id"]), it["title"])
+                if k not in used:
+                    used.add(k); recommend.append(it)
+    cats = {"recommend": recommend[:BOARD_LIMIT],
+            "short": [it for it in fetched["tv"] if _is_short(it)]}
+    cats.update(fetched)
+    return [{"key": k, "title": t, "items": cats.get(k, [])}
+            for k, t in CATEGORIES]
 
 
 def _cache_path(context):
     d = (context or {}).get("data_dir")
-    return os.path.join(d, "boards_cache.json") if d else None
+    return os.path.join(d, "boards_cache_v2.json") if d else None
 
 
 def _boards(params, context, force=False):
@@ -139,8 +217,7 @@ def _boards(params, context, force=False):
                 return {"boards": cache["boards"], "cached": True}
         except Exception:
             pass
-    with ThreadPoolExecutor(max_workers=len(BOARDS)) as ex:
-        boards = list(ex.map(lambda b: _fetch_board(token, b), BOARDS))
+    boards = _build_categories(token)
     if not any(b["items"] for b in boards):
         return {"error": "榜单拉不到，检查令牌或本体榜单来源。"}
     if path:
@@ -275,6 +352,8 @@ def run(params, context):
                         "style": {"tone": "warning"}}]}
     lines = []
     for b in r["boards"]:
+        if not b["items"]:
+            continue
         lines.append("【%s】%s" % (b["title"], "、".join(
             "%s%s" % (it["title"], "⭐%.1f" % it["score"] if it["score"] else "")
             for it in b["items"][:8])))
@@ -282,5 +361,5 @@ def run(params, context):
     return {"message": msg, "ui": [
         {"type": "heading", "text": "🔥 聚合热榜"},
         {"type": "text", "text": msg},
-        {"type": "text", "text": "海报榜单在侧边栏「聚合热榜」，点片搜资源转存。"},
+        {"type": "text", "text": "海报榜单在侧边栏「聚合热榜」，分类切换点片搜资源转存。"},
     ]}
