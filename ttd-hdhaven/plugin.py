@@ -2268,7 +2268,7 @@ def _page_status(params, context):
     done = isinstance(state, dict) and (
         state.get("last_checkin_date") == _today() or state.get("last_date") == _today())
     lines.append("今日签到：" + ("已签" if done else "未签（本地记录）"))
-    lines.append("今日额度：" + _quota_usage_text(
+    lines.append(_quota_usage_text(
         context, token=_token(params, context) or None))
     pans = [label for name, label in (("enable_115", "115"),
             ("enable_guangya", "光鸭"), ("enable_ed2k", "ED2K"),
@@ -2403,6 +2403,73 @@ def _page_status_lines(params, context):
         return []
 
 
+def _page_panel(params, context):
+    """侧栏结构化面板数据：全读本地真实状态，不打接口、不编造。
+
+    账号昵称/等级/积分来自 /me 缓存（token.json，须与当前令牌同账号，
+    带 status_at 供前端标注更新时间）；额度为本地计数+已知上限；
+    签到为本地 checkin.json；心跳为 heartbeat.json。缺失项给 None，
+    前端隐藏对应元素，不拿占位值凑数。令牌只回已保存布尔，不回真值。
+    """
+    token = _token(params, context)
+    saved = _load_json(_data_dir(context) / "token.json", {})
+    if not isinstance(saved, dict) or not token \
+            or saved.get("access_token") != token:
+        saved = {}
+    level_obj = saved.get("level") if isinstance(saved.get("level"), dict) else {}
+    level = level_obj.get("name") if level_obj else saved.get("level")
+    try:
+        points = int(saved["points"]) if saved.get("points") is not None else None
+    except (TypeError, ValueError):
+        points = None
+    state = _load_json(_scoped_path(context, "checkin.json", params=params), {})
+    if not isinstance(state, dict):
+        state = {}
+    last = state.get("last_checkin_date") or state.get("last_date") or None
+    try:
+        streak = int(state["streak"]) if state.get("streak") is not None else None
+    except (TypeError, ValueError):
+        streak = None
+    used, limit = _quota_usage(context, token=token or None)
+    hb = _load_json(_data_dir(context) / "heartbeat.json", {})
+    hb_at = hb.get("at") if isinstance(hb, dict) else None
+    try:
+        hb_at = int(hb_at) if hb_at else None
+    except (TypeError, ValueError):
+        hb_at = None
+    return {
+        "authorized": bool(token),
+        "nickname": saved.get("nickname") or None,
+        "level": str(level) if level else None,
+        "points": points,
+        "account_at": saved.get("status_at") or None,
+        "checkin": {
+            "done": last == _today(),
+            "last_date": last,
+            "streak": streak,
+            "auto": bool(params.get("auto_checkin", True)),
+            "mode": "gamble" if params.get("checkin_mode") == "gamble" else "normal",
+            "time": params.get("checkin_time") or "00:05",
+            "notify": bool(params.get("notify_checkin", True)),
+        },
+        "quota": {
+            "used": used,
+            "limit": limit,
+            "remaining": max(0, limit - used) if limit is not None else None,
+            "exceeded": bool(token) and _quota_exceeded_today(context, token),
+        },
+        "resources": [
+            {"label": label, "on": bool(params.get(name, True))}
+            for name, label in (("enable_115", "115"),
+                                ("enable_guangya", "光鸭"),
+                                ("enable_ed2k", "ED2K"),
+                                ("enable_magnet", "磁力"))],
+        "offline_target": ("光鸭" if _ed2k_target(params) == "guangya" else "115"),
+        "token_saved": bool(str(params.get("ttd_token") or "").strip()),
+        "heartbeat_at": hb_at,
+    }
+
+
 def _page_get(context):
     # 第五轮复查 E：状态查询只读，不纠正动作、不写回 settings.json
     params = _page_params(context)
@@ -2412,7 +2479,12 @@ def _page_get(context):
     if err:
         status = ["设置文件读取失败/损坏：原文件已保留未覆盖，请修复后"
                   "再保存。"] + status
-    return {"values": values, "secret_saved": saved, "status": status}
+    try:
+        panel = _page_panel(params, context)
+    except Exception:
+        panel = None
+    return {"values": values, "secret_saved": saved, "status": status,
+            "panel": panel}
 
 
 def _page_save(payload, context):

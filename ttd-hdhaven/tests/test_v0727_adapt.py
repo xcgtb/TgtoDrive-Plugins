@@ -1,4 +1,4 @@
-"""栖影 v0.7.27 新逻辑适配：令牌只在实用工具、显性已保存/未填、无假掩码、
+"""栖影 v0.7.28 新逻辑适配：令牌只在实用工具、显性已保存/未填、无假掩码、
 配置一次项放最下、侧栏展开保留不闪空、资源文案按实际启用动态显示。
 运行：python3 -m unittest discover -s ttd-hdhaven/tests
 不连接真实栖影账号。
@@ -110,15 +110,15 @@ class SidebarExpandRefresh(unittest.TestCase):
 class VersionAlign(unittest.TestCase):
     def test_version_readme_root(self):
         m = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(m["version"], "0.7.27")
+        self.assertEqual(m["version"], "0.7.28")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertTrue(readme.startswith("# 栖影 HDHaven 站点适配插件 v0.7.27"))
+        self.assertTrue(readme.startswith("# 栖影 HDHaven 站点适配插件 v0.7.28"))
         root = ROOT.parent / "README.md"
         if root.exists():
             line = [x for x in root.read_text(encoding="utf-8").splitlines()
                     if "ttd-hdhaven/" in x]
-            self.assertTrue(line and "v0.7.27" in line[0]
-                            and "ttd-hdhaven-v0.7.27.zip" in line[0], line)
+            self.assertTrue(line and "v0.7.28" in line[0]
+                            and "ttd-hdhaven-v0.7.28.zip" in line[0], line)
 
 
 if __name__ == "__main__":

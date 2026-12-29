@@ -1,7 +1,21 @@
 <div class="sp">
-  <header class="sp-head"><h1>栖影资源</h1><p>签到与资源开关在设置里改。</p></header>
-  <div id="sp-status" class="sp-status" hidden></div>
+  <header class="sp-head">
+    <div class="sp-head-main"><h1>栖影资源</h1><p id="sp-head-sub">签到与资源开关在设置里改。</p></div>
+    <span id="sp-auth-pill" class="sp-pill" hidden></span>
+  </header>
+  <div id="sp-kpis" class="sp-kpis" hidden></div>
   <p id="sp-checkin" class="sp-checkin" hidden></p>
+  <div class="sp-cols">
+    <section class="sp-panel" id="sp-res-panel" hidden>
+      <h2>资源启用</h2>
+      <div id="sp-resources" class="sp-chips"></div>
+      <div id="sp-res-note" class="sp-note"></div>
+    </section>
+    <section class="sp-panel">
+      <h2>状态</h2>
+      <div id="sp-status" class="sp-status" hidden></div>
+    </section>
+  </div>
   <div class="sp-actions"><button type="button" id="sp-open-settings" class="sp-btn primary">打开栖影设置</button><button type="button" id="sp-refresh" class="sp-btn">刷新状态</button></div>
   <p class="sp-hint">心跳每 5 分钟自动跑；机器人搜片发 <code>/hdhaven 片名</code>，只查价、点选才解锁。</p>
   <div id="sp-banner" class="sp-banner" hidden></div>

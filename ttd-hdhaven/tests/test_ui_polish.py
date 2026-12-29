@@ -79,7 +79,7 @@ class SidebarSlim(unittest.TestCase):
                          ["auto_checkin", "checkin_mode", "checkin_time",
                           "notify_checkin", "enable_115", "enable_guangya",
                           "enable_ed2k", "enable_magnet", "ed2k_target"])
-        self.assertEqual(self.m["version"], "0.7.27")
+        self.assertEqual(self.m["version"], "0.7.28")
 
 
 if __name__ == "__main__":
