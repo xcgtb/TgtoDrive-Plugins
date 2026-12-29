@@ -7,8 +7,8 @@ src = (root / "plugin.py").read_text()
 
 def test_version():
     j = json.loads((root / "plugin.json").read_text())
-    assert j["version"] == "1.10.63" and m.__version__ == "1.10.63"
-    assert (root / "README.md").read_text().startswith("# 追更订阅 v1.10.63")
+    assert j["version"] == "1.10.64" and m.__version__ == "1.10.64"
+    assert (root / "README.md").read_text().startswith("# 追更订阅 v1.10.64")
 
 def test_rounds_not_merged_candidates_not_summed():
     # 1分钟连查3轮，每轮候选60，显示不能累加成180
@@ -45,8 +45,8 @@ def test_pw_toggle_only_with_input():
 def test_token_and_save_prominent():
     css = (root / "page.css").read_text()
     assert "令牌与积分" not in js  # 侧栏隐藏令牌区，配置在实用工具
-    assert 'id="cd-save-bar">' in js and "保存设置" in js
-    assert "position:sticky" not in css.split(".cd-save-bar{")[1].split("}")[0]
+    assert 'cd-save-bar' not in js and 'requestSubmit' in js
+    assert ".cd-save-bar" not in css
     assert "padding-bottom:calc(110px" in css
 def test_pansou_copy_and_hd_token_hidden():
     assert "115 / 123 / 光鸭，免费" in js
@@ -71,8 +71,8 @@ def test_pw_toggle_only_with_input():
 def test_token_and_save_prominent():
     css = (root / "page.css").read_text()
     assert "令牌与积分" not in js  # 侧栏隐藏令牌区，配置在实用工具
-    assert 'id="cd-save-bar">' in js and "保存设置" in js
-    assert "position:sticky" not in css.split(".cd-save-bar{")[1].split("}")[0]
+    assert 'cd-save-bar' not in js and 'requestSubmit' in js
+    assert ".cd-save-bar" not in css
     assert "padding-bottom:calc(110px" in css
 
 def test_pansou_copy_and_hd_token_hidden():

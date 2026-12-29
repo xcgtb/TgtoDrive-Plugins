@@ -7,8 +7,8 @@ j = json.loads((root / "plugin.json").read_text())
 inputs = {i["name"]: i for i in j["inputs"]}
 
 def test_version():
-    assert j["version"] == "1.10.63" and m.__version__ == "1.10.63"
-    assert (root / "README.md").read_text().startswith("# 追更订阅 v1.10.63")
+    assert j["version"] == "1.10.64" and m.__version__ == "1.10.64"
+    assert (root / "README.md").read_text().startswith("# 追更订阅 v1.10.64")
 
 def test_token_matches_incremental_field():
     # 与增量 strm-incremental-sync 的 token 字段逐项对照一致

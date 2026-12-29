@@ -770,40 +770,11 @@ function renderSettings() {
     (s.hdhaven_global_max_points ?? 10) + '">' +
     '<input type="hidden" id="set-hd-token" value="">' +
     '<input type="checkbox" id="set-hd-clear" hidden>' +
-    '<div class="cd-save-bar" id="cd-save-bar">' +
-    '<span id="cd-save-bar-text">改完点保存</span>' +
-    '<button type="submit" class="cd-btn primary" ' +
-    'id="cd-save-btn">保存设置</button></div></form>';
+    '</form>';
   const form = $('#cd-settings-form');
   wireFormEnhancements(form);
-  // 脏检测：与打开/上次保存时的快照比对，改动才出现 sticky 保存条
-  const snapshot = () => JSON.stringify({
-    token: $('#set-token').value, enabled: $('#set-enabled').checked,
-    hd: $('#set-hd-enabled').checked, ps: $('#set-ps-enabled').checked,
-    jy: $('#set-jy-enabled').checked,
-    offline: $('#set-offline-enabled').checked,
-    complete: $('#set-complete-stop').checked,
-    points: $('#set-hd-points').value, hdToken: $('#set-hd-token').value,
-    clear: $('#set-hd-clear').checked });
-  let savedSnapshot = snapshot();
-  let savedTimer = null;
-  const updateSaveBar = () => {
-    const bar = $('#cd-save-bar');
-    if (!bar) return;
-    if (snapshot() !== savedSnapshot) {
-      if (savedTimer) { clearTimeout(savedTimer); savedTimer = null; }
-      $('#cd-save-bar-text').textContent = '有未保存改动';
-      $('#cd-save-btn').hidden = false;
-      $('#cd-save-btn').disabled = false;
-      bar.hidden = false;
-    } else if (!savedTimer) {
-      $('#cd-save-bar-text').textContent = '改完点保存';
-      $('#cd-save-btn').hidden = false;
-      bar.hidden = false;
-    }
-  };
-  form.addEventListener('input', updateSaveBar);
-  form.addEventListener('change', updateSaveBar);
+  let autoTimer=null;
+  form.addEventListener('change',()=>{clearTimeout(autoTimer);autoTimer=setTimeout(()=>form.requestSubmit(),250);});
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!validateNonNeg($('#set-hd-points'))) {
@@ -816,8 +787,6 @@ function renderSettings() {
       TTD.notify('OpenAPI 令牌必填，请先到实用工具填写', 'error');
       return;
     }
-    const saveBtn = $('#cd-save-btn');
-    saveBtn.disabled = true;
     try {
       const r = await call('save_settings', {
         token: $('#set-token').value,
@@ -842,19 +811,8 @@ function renderSettings() {
         $('#set-hd-token').placeholder = '已保存，留空不改';
       }
       $('#set-hd-clear').checked = false;
-      // 保存成功：快照更新，保存条短提示后恢复隐藏
-      savedSnapshot = snapshot();
-      $('#cd-save-bar-text').textContent = '已保存 ✓';
-      saveBtn.hidden = true;
-      $('#cd-save-bar').hidden = false;
-      if (savedTimer) clearTimeout(savedTimer);
-      savedTimer = setTimeout(() => {
-        savedTimer = null;
-        updateSaveBar();
-      }, 1800);
-      TTD.notify(r.message, 'success');
+      TTD.notify('已保存', 'success');
     } catch (err) {
-      saveBtn.disabled = false;
       TTD.notify(err.message || '保存失败', 'error');
     }
   });
