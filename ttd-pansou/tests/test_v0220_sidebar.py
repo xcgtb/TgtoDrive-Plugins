@@ -81,3 +81,7 @@ def test_root_readme_synced():
     root_readme = (ROOT.parent / "README.md").read_text(encoding="utf-8")
     assert "v0.2.20" in root_readme
     assert "releases/ttd-pansou-v0.2.20.zip" in root_readme
+
+
+def test_guide_copy_in_root_readme_scope():
+    assert "来源在右上角设置里开关" in HTML
