@@ -118,3 +118,4 @@ html,body{margin:0;padding:0;width:100%;max-width:none;background:transparent}
 .tw-empty{position:relative;z-index:3}
 @media(max-width:640px){.tw-scope{padding-bottom:calc(16px + env(safe-area-inset-bottom,0px))}}
 @media(prefers-reduced-motion:reduce){.tw-scope::before,.tw-head h2,.tw-bulb{animation:none}}
+.tw-scope{-webkit-tap-highlight-color:transparent;overscroll-behavior:contain}
