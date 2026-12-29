@@ -513,3 +513,11 @@ html{scroll-padding-bottom:132px}
 .cd-more-wrap .cd-btn{width:32px;min-width:32px}
 .cd-skel-lines{padding:10px 8px}
 }
+
+/* v1.10.48 海报点击看该剧记录 */
+.cd-poster[data-poster-sub]{cursor:pointer}
+.cd-poster[data-poster-sub]:focus-visible{outline:2px solid var(--cd-primary,#2563eb);outline-offset:2px}
+.cd-hist-sub{display:inline-flex;align-items:center;gap:8px;margin-left:10px;font-size:13px;font-weight:600;color:var(--ttd-sub);vertical-align:2px}
+.cd-hist-sub button{border:1px solid var(--cd-line);background:var(--cd-surface);color:var(--ttd-sub);border-radius:999px;padding:3px 10px;font-size:12px;cursor:pointer}
+.cd-hist-group{font-size:14px;font-weight:700;margin:16px 2px 8px}
+.cd-hist-group:first-of-type{margin-top:4px}

@@ -100,7 +100,9 @@ function cardHtml(x) {
     ? '<div class="cd-meta">下次检查 ' + esc(fmtTime(x.next_check_at)) + '</div>' : '';
   return '<article class="cd-card' + (x.enabled ? '' : ' off') +
     '" data-sub-id="' + x.id + '">' +
-    '<div class="cd-poster"><span class="cd-state' + state[1] + '"><i></i>' + state[0] + '</span>' +
+    '<div class="cd-poster" data-poster-sub="' + x.id + '" role="button" tabindex="0" ' +
+    'title="查看《' + esc(x.title) + '》的追更记录" aria-label="查看《' +
+    esc(x.title) + '》的追更记录"><span class="cd-state' + state[1] + '"><i></i>' + state[0] + '</span>' +
     '<span class="cd-type">' + (x.media_type === 'movie' ? '电影' : '剧集') + '</span>' + esc(x.title) +
     posterImg(x.poster_url) + '</div>' +
     '<div class="cd-info"><div class="cd-title">' + esc(x.title) +
@@ -188,7 +190,7 @@ async function toggle(btn, idArg) {
   } finally { activeOps--; }
 }
 
-// ---- 运行记录无新集合并：连续无新集条目汇总一行，有变化/失败单独显示 ----
+// ---- 追更记录无新集合并：连续无新集条目汇总一行，有变化/失败单独显示 ----
 // 单轮消息里的多处「无新集」也折成一句，完整原文在展开详情里保留。
 function runSegments(msg) {
   return String(msg || '').replace(/^追更完成：/, '')
@@ -229,9 +231,97 @@ function groupConsecutive(list, pred) {
 }
 
 let histFilter = 'all';
+let histSub = null; // 点海报指定剧集：{id, title}，只看该剧记录
+function histMatchesSub(it) {
+  if (!histSub) return true;
+  const st = it.stats || {};
+  if (it.kind === 'ledger') {
+    return (it.ledger || {}).subscription_id === histSub.id ||
+      it.title === histSub.title;
+  }
+  if (it.kind === 'body') return it.title === histSub.title;
+  if ((st.titles || []).length) return st.titles.includes(histSub.title);
+  return String(it.message || '').includes('《' + histSub.title + '》');
+}
+function openSubHistory(id) {
+  const x = ((data && data.subs) || []).find((v) => v.id === id);
+  if (!x) return;
+  histSub = { id: x.id, title: x.title };
+  histFilter = 'all';
+  const btn = root.querySelector('[data-tab="history"]');
+  if (btn) btn.click();
+}
+// 按剧分组 + 本体/追更同轮合并：同剧 15 分钟内的本体检查、栖影账本
+// 并入该轮追更一条，不再交叉分开出；细节在展开里分段全保留。
+function histAt(it) {
+  const v = it && it.at;
+  const n = typeof v === 'number' ? (v < 1e12 ? v : v / 1000)
+    : Date.parse(v) / 1000;
+  return isNaN(n) ? 0 : n;
+}
+function histTitlesOf(it) {
+  const st = it.stats || {};
+  if (it.kind === 'chase') {
+    if ((st.titles || []).length) return st.titles.slice();
+    const m = String(it.message || '').match(/《(.+?)》/g) || [];
+    return [...new Set(m.map((x) => x.slice(1, -1)))];
+  }
+  return it.title && it.title !== '订阅' ? [it.title] : [];
+}
+function mergeHistRounds(items) {
+  const chases = items.filter((it) => it.kind === 'chase')
+    .map((it) => ({ ...it, mergedBody: [], mergedLedger: [] }));
+  const rest = [];
+  for (const it of items) {
+    if (it.kind === 'chase') continue;
+    const title = histTitlesOf(it)[0];
+    let best = null, bestDiff = 901;
+    if (title) for (const c of chases) {
+      if (!histTitlesOf(c).includes(title)) continue;
+      const diff = Math.abs(histAt(c) - histAt(it));
+      if (diff < bestDiff) { best = c; bestDiff = diff; }
+    }
+    if (best) {
+      (it.kind === 'body' ? best.mergedBody : best.mergedLedger).push(it);
+      best.changed = !!(best.changed || it.changed);
+    } else rest.push(it);
+  }
+  return chases.concat(rest).sort((a, b) => histAt(b) - histAt(a));
+}
+function expandHistByTitle(items) {
+  const out = [];
+  for (const it of items) {
+    const titles = histTitlesOf(it);
+    if (it.kind === 'chase' && titles.length > 1 && !histSub) {
+      for (const t of titles) out.push({ ...it, _onlyTitle: t,
+        mergedBody: (it.mergedBody || []).filter((b) => b.title === t),
+        mergedLedger: (it.mergedLedger || []).filter((e) => e.title === t) });
+    } else out.push({ ...it, _onlyTitle: histSub ? histSub.title
+      : titles[0] || '其他记录' });
+  }
+  return out;
+}
+const onlyTitleOf = (it) => histSub ? histSub.title : it._onlyTitle;
 // 概览只一行；展开只一张表，不重复贴原文
 function histSummary(it) {
   const st = it.stats || {};
+  const onlyTitle = onlyTitleOf(it);
+  if (onlyTitle && it.kind === 'chase') {
+    const rows = (st.rows || []).filter((r) => r.title === onlyTitle);
+    if (rows.length) {
+      const done = rows.filter((r) => /^(转存|洗版)/.test(r.result));
+      const failed = rows.filter((r) => r.result === '失败');
+      const cand = rows.reduce((n, r) => n + (r.candidates || 0), 0);
+      const pts = rows.reduce((n, r) => n + (r.points || 0), 0);
+      return done.length
+        ? done.map((r) => r.result).join('、') + ' · ' + pts + '分'
+        : failed.length ? '检查失败 · 候选' + cand
+        : '无新集 · 候选' + cand + ' · 0分';
+    }
+    const note = (st.notes || []).find((n) =>
+      n.includes('《' + onlyTitle + '》'));
+    if (note) return note.replace('《' + onlyTitle + '》', '');
+  }
   if (st.summary) return st.summary;
   if (it.kind === 'ledger') {
     const e = it.ledger || {};
@@ -297,7 +387,9 @@ function histDetail(it, titles, types) {
         esc((st.points_spent || 0) + '分')]]) +
       (it.message ? '<div class="cd-notes">' + esc(it.message) + '</div>' : '');
   }
-  const rows = st.rows || [];
+  const onlyTitle = onlyTitleOf(it);
+  const rows = (st.rows || []).filter((r) =>
+    !onlyTitle || r.title === onlyTitle);
   let html = '';
   if (rows.length) {
     const multi = new Set(rows.map((r) => r.title)).size > 1;
@@ -309,12 +401,22 @@ function histDetail(it, titles, types) {
         resultCell(r.result + (r.points ? ' · ' + r.points + '分' : ''),
           r.reason)])));
   }
-  const notes = (st.notes || []).filter((n) => n !== st.summary);
+  const notes = (st.notes || []).filter((n) => n !== st.summary &&
+    (!onlyTitle || n.includes('《' + onlyTitle + '》') ||
+     !/《.+?》/.test(n)));
   if (notes.length) {
     html += '<div class="cd-notes">' + esc(notes.join(' · ')) + '</div>';
   }
   if (!html) { // 旧记录兜底：只显示一句，不贴原文长串
     html = '<div class="cd-notes">' + esc(histSummary(it)) + '</div>';
+  }
+  for (const b of it.mergedBody || []) {
+    html += '<div class="cd-notes"><b>本体检查</b> · ' +
+      esc(fmtTime(b.at)) + '</div>' + histDetail(b, titles, types);
+  }
+  for (const e of it.mergedLedger || []) {
+    html += '<div class="cd-notes"><b>栖影解锁</b> · ' +
+      esc(fmtTime(e.at)) + '</div>' + histDetail(e, titles, types);
   }
   return html;
 }
@@ -336,21 +438,30 @@ function renderHistory(h) {
   }
   const filters = [['all', '全部'], ['changed', '有转存/失败'],
     ['quiet', '无新集'], ['ledger', '栖影账本']];
-  const shown = items.filter((it) => histFilter === 'all' ? true
-    : histFilter === 'changed' ? it.changed && it.kind !== 'ledger'
-    : histFilter === 'quiet' ? !it.changed
-    : it.kind === 'ledger');
-  let html = '<div class="cd-sec">运行记录</div>' +
+  const matched = items.filter(histMatchesSub);
+  const shown = (histFilter === 'ledger'
+    ? matched.filter((it) => it.kind === 'ledger')
+    : mergeHistRounds(matched)).filter((it) =>
+    histFilter === 'all' || histFilter === 'ledger' ? true
+    : histFilter === 'changed' ? it.changed
+    : !it.changed);
+  let html = '<div class="cd-sec">追更记录' +
+    (histSub ? '<span class="cd-hist-sub">《' + esc(histSub.title) + '》' +
+      '<button type="button" data-hist-clear aria-label="清除剧集筛选，' +
+      '看全部记录">✕ 全部</button></span>' : '') + '</div>' +
     '<div class="cd-hist-filters">' + filters.map((f) =>
       '<button type="button" class="cd-chip' +
       (histFilter === f[0] ? ' on' : '') + '" data-hist-filter="' + f[0] +
       '">' + f[1] + '</button>').join('') + '</div>';
   if (!shown.length) {
-    html += '<div class="cd-empty">还没有运行记录，定时心跳或手动运行后会出现在这里。</div>';
+    html += '<div class="cd-empty">' + (histSub
+      ? '《' + esc(histSub.title) + '》还没有符合的追更记录，点上方「✕ 全部」看全部。'
+      : '还没有追更记录，定时心跳或手动运行后会出现在这里。') + '</div>';
   } else {
     const titles = {}, types = {};
     ((data && data.subs) || []).forEach((x) => { titles[x.id] = x.title; types[x.id] = x.media_type; });
     const headOf = (it) => {
+      if (it._onlyTitle) return it._onlyTitle;
       const st = it.stats || {};
       if (it.kind === 'ledger') {
         return titles[(it.ledger || {}).subscription_id] || it.title || '订阅';
@@ -372,26 +483,42 @@ function renderHistory(h) {
       '<div class="cd-log-detail" hidden>' + detailHtml + '</div></div>';
     const itemHtml = (it) => {
       const st = it.stats || {};
-      return logHtml(headOf(it), it.category,
+      return logHtml(headOf(it), (it.mergedBody || []).length ? '追更+本体' : it.category,
         st.transferred ? ' on' : st.failed ? ' warn' : '',
         it.at, histSummary(it), histDetail(it, titles, types));
     };
-    html += '<div class="cd-logs">' + groupConsecutive(shown,
-      (it) => !it.changed).map((g) => {
-      if (g.items.length > 1) {
-        const latest = g.items[0], earliest = g.items[g.items.length - 1];
-        return logHtml('暂无新集', '连续 ' + g.items.length + ' 条', '',
-          latest.at,
-          fmtTime(earliest.at) + ' – ' + fmtTime(latest.at) +
-            ' · 均无新集',
-          histTable(['时间', '分类', '概览'], g.items.map((it) => [
-            esc(fmtTime(it.at)), esc(it.category),
-            esc(histSummary(it))])));
+    const byTitle = new Map();
+    for (const it of expandHistByTitle(shown)) {
+      if (!byTitle.has(it._onlyTitle)) byTitle.set(it._onlyTitle, []);
+      byTitle.get(it._onlyTitle).push(it);
+    }
+    for (const [title, list] of byTitle) {
+      if (!histSub) {
+        html += '<div class="cd-hist-group">《' + esc(title) + '》</div>';
       }
-      return itemHtml(g.items[0]);
-    }).join('') + '</div>';
+      html += '<div class="cd-logs">' + groupConsecutive(list,
+        (it) => !it.changed).map((g) => {
+        if (g.items.length > 1) {
+          const latest = g.items[0], earliest = g.items[g.items.length - 1];
+          return logHtml('暂无新集', '连续 ' + g.items.length + ' 条', '',
+            latest.at,
+            fmtTime(earliest.at) + ' – ' + fmtTime(latest.at) +
+              ' · 均无新集',
+            histTable(['时间', '分类', '概览'], g.items.map((it) => [
+              esc(fmtTime(it.at)),
+              esc((it.mergedBody || []).length ? '追更+本体' : it.category),
+              esc(histSummary(it))])));
+        }
+        return itemHtml(g.items[0]);
+      }).join('') + '</div>';
+    }
   }
   $('#cd-main').innerHTML = html;
+  const clearBtn = root.querySelector('[data-hist-clear]');
+  if (clearBtn) clearBtn.addEventListener('click', () => {
+    histSub = null;
+    if (historyData) renderHistory(historyData);
+  });
   root.querySelectorAll('[data-hist-filter]').forEach((btn) => {
     btn.addEventListener('click', () => {
       histFilter = btn.dataset.histFilter;
@@ -878,7 +1005,7 @@ function confirmCheck(id) {
     x.status = 'running';
     mutationSeq++;
     replaceCard(x);
-    TTD.notify('检查中：《' + x.title + '》，结果看运行记录', 'success');
+    TTD.notify('检查中：《' + x.title + '》，结果看追更记录', 'success');
     activeOps++;
     try {
       const r = await call('check_sub', { id: id });
@@ -1122,7 +1249,7 @@ $('#cd-run').addEventListener('click', async () => {
   } catch (e) {
     const msg = String((e && e.message) || e || '');
     TTD.notify(/网络|超时|timeout|fetch|failed/i.test(msg)
-      ? '检查请求超时，可能仍在处理，请稍后看运行记录'
+      ? '检查请求超时，可能仍在处理，请稍后看追更记录'
       : msg || '操作失败', 'error');
     if (tab === 'history') refreshHistory({ force: true });
   } finally {
@@ -1149,6 +1276,8 @@ root.addEventListener('error', (e) => {
 
 
 $('#cd-main').addEventListener('click', (e) => {
+  const poster = e.target.closest('[data-poster-sub]');
+  if (poster) { openSubHistory(Number(poster.dataset.posterSub)); return; }
   const b = e.target.closest('[data-act]');
   if (!b) { root.querySelectorAll('.cd-menu').forEach((m) => { m.hidden = true; }); return; }
   const id = Number(b.dataset.id), act = b.dataset.act;
@@ -1164,6 +1293,13 @@ $('#cd-main').addEventListener('click', (e) => {
   else if (act === 'check') confirmCheck(id);
   else if (act === 'delete') confirmDelete(id);
   else if (act === 'toggle') toggle(b, id);
+});
+$('#cd-main').addEventListener('keydown', (e) => {
+  const poster = e.target.closest && e.target.closest('[data-poster-sub]');
+  if (poster && (e.key === 'Enter' || e.key === ' ')) {
+    e.preventDefault();
+    openSubHistory(Number(poster.dataset.posterSub));
+  }
 });
 root.querySelectorAll('[data-filter]').forEach((b) =>
   b.addEventListener('click', () => {

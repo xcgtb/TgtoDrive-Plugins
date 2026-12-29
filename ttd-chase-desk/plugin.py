@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.47"
+__version__ = "1.10.48"
 import contextlib
 import fcntl
 import hashlib
@@ -273,7 +273,7 @@ def _have_text(have, sid, target, complete=None, sub=None):
 
 
 def _latest_text(st, sub=None):
-    """运行记录最新集文案：电影正片，不写第1集/全集未知。"""
+    """追更记录最新集文案：电影正片，不写第1集/全集未知。"""
     _ls, _le = (st or {}).get('latest') or (-1, 0)
     if _is_movie_sub(sub):
         return '正片' if (_le or (st or {}).get('latest_complete')) \
@@ -3314,7 +3314,7 @@ def chase_fix(params, context=None):
         except Exception:
             pass
     pool = {}  # (sid,target) -> [候选条目]，四路统一排序
-    # 运行记录详细明细：每部剧每个网盘查了多少候选、最新集、跳过原因、积分
+    # 追更记录详细明细：每部剧每个网盘查了多少候选、最新集、跳过原因、积分
     detail = {}
     for _sid, _sub in subs.items():
         if not _sub.get('enabled'):
@@ -4891,7 +4891,7 @@ def _cand_ep(c):
 
 
 def _record_history(context, message):
-    """每轮追更结果记进 data_dir 账本，页面「运行记录」读它。"""
+    """每轮追更结果记进 data_dir 账本，页面「追更记录」读它。"""
     import json, time
     try:
         data_dir = Path((context or {}).get('data_dir') or '.')
@@ -5485,7 +5485,7 @@ def _source_label(source):
 
 
 def _cand_detail(c, movie=False):
-    """候选逐条明细（运行记录显示）：来源/集数/积分/状态，
+    """候选逐条明细（追更记录显示）：来源/集数/积分/状态，
     拼不到的如实未知，不编跳过原因。"""
     cand = c.get('candidate') or {}
     info = _cand_episode(c)
@@ -6009,14 +6009,14 @@ _ALL_CHECK_LOCK = None
 
 def _submit_all(params, context):
     """全部检查：所有追更中订阅（暂停/完结停止不查）后台
-    线程跑，页面秒回防请求超时；结果写运行记录。重复点击
+    线程跑，页面秒回防请求超时；结果写追更记录。重复点击
     不重复跑。"""
     global _ALL_CHECK_LOCK
     import threading
     if _ALL_CHECK_LOCK is None:
         _ALL_CHECK_LOCK = threading.Lock()
     if not _ALL_CHECK_LOCK.acquire(blocking=False):
-        return '全部检查正在运行，请稍后看运行记录（不会重复跑）'
+        return '全部检查正在运行，请稍后看追更记录（不会重复跑）'
     try:
         # 先数追更中部数：暂停/完结停止不查；没有就秒回不跑
         raw = _rows(_page_req(params, '/api/media/subscriptions'))
@@ -6053,7 +6053,7 @@ def _submit_all(params, context):
     threading.Thread(target=_bg, daemon=True,
                      name='chase-all-check').start()
     return ('已开始全部检查：%d部追更中（暂停/完结停止不查），'
-            '后台运行中，结果看运行记录' % len(active))
+            '后台运行中，结果看追更记录' % len(active))
 
 
 _CHECK_LOCKS = {}
@@ -6062,7 +6062,7 @@ _CHECK_LOCKS_GUARD = None
 
 def _submit_manual(params, context, only_sub=None, title=''):
     """单部立即检查后台跑，页面秒回短提示防卡顿；完整明细
-    （候选/来源/积分/跳过）由 run 写运行记录。同一部重复
+    （候选/来源/积分/跳过）由 run 写追更记录。同一部重复
     点击不重复跑。"""
     global _CHECK_LOCKS_GUARD
     import threading
@@ -6072,7 +6072,7 @@ def _submit_manual(params, context, only_sub=None, title=''):
         lock = _CHECK_LOCKS.setdefault(only_sub, threading.Lock())
     name = '《%s》' % title if title else '这部'
     if not lock.acquire(blocking=False):
-        return '%s正在检查中，结果看运行记录（不会重复跑）' % name
+        return '%s正在检查中，结果看追更记录（不会重复跑）' % name
     job_params = dict(params or {})
     job_params['manual_force'] = True
     job_params['_manual_flag_consumed'] = True
@@ -6089,7 +6089,7 @@ def _submit_manual(params, context, only_sub=None, title=''):
 
     threading.Thread(target=_bg, daemon=True,
                      name='chase-check-%s' % only_sub).start()
-    return '已开始检查%s，后台运行中，结果看运行记录' % name
+    return '已开始检查%s，后台运行中，结果看追更记录' % name
 
 
 def handle_page_action(action, payload, context):

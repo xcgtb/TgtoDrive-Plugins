@@ -4,10 +4,10 @@ spec = importlib.util.spec_from_file_location('chase', root / 'plugin.py')
 mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
 
 def test_version_and_frontend():
-    assert json.loads((root/'plugin.json').read_text())['version'] == '1.10.47'
-    assert (root/'README.md').read_text().startswith('# 追更订阅 v1.10.47')
+    assert json.loads((root/'plugin.json').read_text())['version'] == '1.10.48'
+    assert (root/'README.md').read_text().startswith('# 追更订阅 v1.10.48')
     js = (root/'page.js').read_text()
-    assert '秒反馈' in js and '结果看运行记录' in js
+    assert '秒反馈' in js and '结果看追更记录' in js
 
 def test_check_sub_background_short():
     orig = (mod._get_sub, mod._enforce_guard, mod.chase_fix)
@@ -23,7 +23,7 @@ def test_check_sub_background_short():
             t0 = time.time()
             out = mod.handle_page_action('check_sub', {'id': 26}, ctx)
             assert time.time() - t0 < 0.15
-            assert out['message'] == '已开始检查《广州风云》，后台运行中，结果看运行记录'
+            assert out['message'] == '已开始检查《广州风云》，后台运行中，结果看追更记录'
             out2 = mod.handle_page_action('check_sub', {'id': 26}, ctx)
             assert '正在检查中' in out2['message']
             assert done.wait(3)
