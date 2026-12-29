@@ -57,3 +57,24 @@ html,body{margin:0;padding:0;width:100%;max-width:none;background:transparent}
 .tw-scope{width:100%;max-width:none;min-height:100dvh;padding:20px clamp(10px,3vw,36px) 48px}
 .tw-wrap{width:min(92vw,720px)}
 @media(min-width:1100px){.tw-wrap{width:min(62vh,760px)}}
+
+/* 转盘放大铺满手机 v0.7.6 */
+.tw-scope{padding:10px 0 32px}
+.tw-head h2{font-size:clamp(26px,8vw,34px)}
+.tw-head p{margin-top:2px}
+.tw-msg{min-height:24px;margin:4px 4px 0}
+.tw-wrap{width:min(100vw,820px);margin-top:2px}
+.tw-card{width:19.5%}
+.tw-hub{width:26%}
+.tw-actions{margin-top:14px;padding:0 8px}
+.tw-btn{flex:1;max-width:220px;padding:12px 10px;font-size:15px}
+.tw-detail,.tw-hist{max-width:min(96vw,820px)}
+@media(max-width:640px){
+ .tw-scope{padding:8px 0 28px}
+ .tw-head h2{font-size:30px}
+ .tw-wrap{width:100vw}
+ .tw-card{width:20%}
+ .tw-card .tw-name{font-size:11px}
+ .tw-hub{width:27%;font-size:22px}
+ .tw-pointer{border-left-width:18px;border-right-width:18px;border-top-width:34px}
+}

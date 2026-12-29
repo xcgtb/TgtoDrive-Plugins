@@ -128,7 +128,7 @@ function render(msg,skeleton){
  const cards=list.map((w,i)=>{
   const a=i*step;
   // 风车式：海报顶部朝外、底部朝圆心，停下时八张统一径向朝外
-  const tr='translate(-50%,-50%) rotate('+a+'deg) translateY(-138%)';
+  const tr='translate(-50%,-50%) rotate('+a+'deg) translateY(-118%)';
   const img=w.poster?'<img class="tw-in" decoding="async" src="'+esc(w.poster)+'" alt="">':'';
   return '<article class="tw-card'+(skeleton?' skel':'')+'" data-i="'+i+'" data-base="'+tr+'" style="transform:'+tr+'">'
    +'<div class="tw-pic"><span>'+esc(w.title||'影视')+'</span>'+img+'</div>'

@@ -155,5 +155,14 @@ class WheelTest(unittest.TestCase):
         self.assertNotIn("i*45", js)
 
 
+    def test_wheel_fills_mobile(self):
+        css = (ROOT / "page.css").read_text()
+        js = (ROOT / "page.js").read_text()
+        self.assertIn("width:100vw", css)
+        self.assertIn("width:20%", css)
+        self.assertIn("translateY(-118%)", js)
+        self.assertEqual(json.loads((ROOT / "plugin.json").read_text())["version"], "0.7.6")
+
+
 if __name__ == "__main__":
     unittest.main()
