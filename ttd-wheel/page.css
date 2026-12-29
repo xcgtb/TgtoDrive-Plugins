@@ -99,3 +99,22 @@ html,body{margin:0;padding:0;width:100%;max-width:none;background:transparent}
 .tw-settings .tw-btn{flex:0 1 auto;max-width:220px;padding:8px 18px;font-size:13px;opacity:.92}
 .tw-btn.tw-mini{flex:none;padding:3px 12px;font-size:12px}
 @media(max-width:640px){.tw-settings{margin-top:10px}.tw-settings .tw-btn{flex:1;padding:8px 8px}}
+
+/* 背景铺满全屏 v0.7.9：深色霓虹层固定铺满视口到导航下方，内容尺寸不变、不留白、不隐藏导航 */
+:host{background:#07031a}
+.tw-scope{isolation:isolate;background:transparent;animation:none}
+.tw-scope::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
+ background:radial-gradient(720px 420px at 12% -6%,#7c3aed66,transparent 62%),radial-gradient(720px 440px at 88% 4%,#ec489955,transparent 62%),radial-gradient(820px 520px at 50% 112%,#0ea5e955,transparent 64%),radial-gradient(520px 360px at 50% 42%,#312e8144,transparent 70%),linear-gradient(165deg,#07031a 0%,#150a33 46%,#081631 100%);
+ background-size:160% 160%;animation:tw-bg 14s ease-in-out infinite alternate}
+.tw-scope::after{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;opacity:.38;
+ background-image:radial-gradient(circle,#ffffffcc 0 1px,transparent 1.6px),radial-gradient(circle,#f0abfc99 0 1px,transparent 1.6px),radial-gradient(circle,#67e8f999 0 1px,transparent 1.6px);
+ background-size:137px 137px,197px 197px,251px 251px;background-position:12px 24px,68px 96px,130px 40px}
+.tw-head p{color:#dbe4ff;letter-spacing:.06em}
+.tw-btn{background:linear-gradient(160deg,#ffffff26,#ffffff12);box-shadow:0 10px 26px #0006,0 0 18px #a855f755,inset 0 1px 0 #ffffff38;transition:transform .15s,box-shadow .2s}
+.tw-btn:active{transform:translateY(1px) scale(.99)}
+.tw-btn:focus-visible,.tw-hub:focus-visible{outline:2px solid #fbbf24;outline-offset:2px}
+.tw-detail{background:linear-gradient(160deg,#ffffff1f,#ffffff0d);border-color:#f0abfc66;backdrop-filter:blur(10px);box-shadow:0 18px 44px #0007,inset 0 1px 0 #ffffff2e}
+.tw-hist div{border-bottom-color:#ffffff14}
+.tw-empty{position:relative;z-index:3}
+@media(max-width:640px){.tw-scope{padding-bottom:calc(16px + env(safe-area-inset-bottom,0px))}}
+@media(prefers-reduced-motion:reduce){.tw-scope::before,.tw-head h2,.tw-bulb{animation:none}}

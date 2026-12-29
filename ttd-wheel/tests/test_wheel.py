@@ -161,11 +161,21 @@ class WheelTest(unittest.TestCase):
         self.assertIn("width:100vw", css)
         self.assertIn("width:20%", css)
         self.assertIn("translateY(-118%)", js)
-        self.assertEqual(json.loads((ROOT / "plugin.json").read_text())["version"], "0.7.8")
+        self.assertEqual(json.loads((ROOT / "plugin.json").read_text())["version"], "0.7.9")
         # 内容上移适配手机导航：不靠底部留白
         self.assertIn("min-height:0;padding:2px 0 10px", css)
         self.assertIn("width:min(94vw,calc(100dvh - 340px))", css)
         self.assertNotIn("126px", css)
+        # v0.7.9 背景铺满全屏：固定深色层铺到导航下方，内容尺寸不变、不隐藏导航
+        self.assertIn(".tw-scope{isolation:isolate;background:transparent", css)
+        self.assertIn(".tw-scope::before{content:\"\";position:fixed;inset:0;z-index:-1", css)
+        self.assertIn(".tw-scope::after{content:\"\";position:fixed;inset:0;z-index:-1", css)
+        self.assertIn(":host{background:#07031a}", css)
+        self.assertIn("env(safe-area-inset-bottom,0px)", css)
+        # 霓虹彩带保留：彩虹标题/灯泡/彩带烟花/风车朝外不丢
+        for keep in ("tw-blink", "tw-confetti", "tw-fire", "drop-shadow(0 0 12px #ec489966)"):
+            self.assertIn(keep, css)
+        self.assertIn("rotate('+a+'deg) translateY(-118%)", js)
 
 
     def test_no_token_config_residue(self):
