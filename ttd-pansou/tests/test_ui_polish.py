@@ -28,7 +28,7 @@ class PansouSidebarPolish(unittest.TestCase):
     def test_type_ops_and_at_least_one(self):
         self.assertIn('id="ps-all"', self.html)
         self.assertIn('id="ps-invert"', self.html)
-        self.assertEqual(self.html.count('aria-pressed="true"'), 5)
+        self.assertEqual(self.html.count('aria-pressed="true"'), 6)  # 5 类型 + 电影剧集筛选「全部」
         self.assertIn("querySelector('#ps-all')", self.js)
         self.assertIn("querySelector('#ps-invert')", self.js)
         self.assertIn("至少选一个类型再搜", self.js)
@@ -84,7 +84,7 @@ class PansouSidebarPolish(unittest.TestCase):
                                ("enable_magnet", "switch", True),
                                ("enable_ed2k", "switch", True),
                                ("token", "password", "")])
-        self.assertEqual(self.m["version"], "0.2.16")
+        self.assertEqual(self.m["version"], "0.2.17")
         for i in self.m["inputs"]:
             self.assertLessEqual(len(i["label"]), 10, i)
             self.assertLessEqual(len(i.get("help") or ""), 12, i)

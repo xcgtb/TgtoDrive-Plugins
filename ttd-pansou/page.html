@@ -12,6 +12,9 @@
     </div>
     <div class="ps-type-ops"><button id="ps-all" type="button">全选</button><button id="ps-invert" type="button">反选</button></div>
   </div>
+  <div class="ps-kind" id="ps-kind" role="group" aria-label="电影剧集筛选">
+    <button type="button" data-k="all" class="on" aria-pressed="true">全部</button><button type="button" data-k="movie" aria-pressed="false">电影</button><button type="button" data-k="tv" aria-pressed="false">剧集</button><button type="button" data-k="unknown" aria-pressed="false">未分类</button>
+  </div>
   <p id="ps-status" role="status">输入关键词开始搜索</p>
   <div id="ps-list"></div>
   <div id="ps-empty" class="ps-empty" hidden>没搜到，换个关键词或多选几个类型试试。</div>
