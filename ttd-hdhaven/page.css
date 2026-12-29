@@ -63,3 +63,4 @@ border:1px solid var(--sp-line);border-radius:14px;font-size:14px;white-space:pr
  .sp-status{max-width:none}
 }
 @media(min-width:1400px){.sp-card{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.sp-details{margin-top:6px}.sp-details summary{cursor:pointer;font-weight:600;padding:2px 0}

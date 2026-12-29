@@ -2270,6 +2270,19 @@ def _page_status(params, context):
     lines.append("今日签到：" + ("已签" if done else "未签（本地记录）"))
     lines.append("今日额度：" + _quota_usage_text(
         context, token=_token(params, context) or None))
+    pans = [label for name, label in (("enable_115", "115"),
+            ("enable_guangya", "光鸭"), ("enable_ed2k", "ED2K"),
+            ("enable_magnet", "磁力")) if params.get(name, True)]
+    if pans:
+        extra = ""
+        if params.get("enable_ed2k", True) or params.get("enable_magnet", True):
+            extra = "（离线到 %s）" % ("光鸭" if _ed2k_target(params) == "guangya" else "115")
+        lines.append("资源启用：" + " · ".join(pans) + extra)
+    else:
+        lines.append("资源启用：全部关闭，去设置开启")
+    lines.append("OpenAPI 令牌：" + (
+        "已保存（仅签到通知用）" if str(params.get("ttd_token") or "").strip()
+        else "未填（签到不发机器人通知，去「我的插件 → 栖影」填）"))
     act_ok = params.get("action") in (None, "scheduled")
     lines.append("定时自检 ①运行动作：" + ("定时签到 ✓" if act_ok
                  else "✗ 当前为「%s」，未能自动纠正，请手动改回定时签到保存"
