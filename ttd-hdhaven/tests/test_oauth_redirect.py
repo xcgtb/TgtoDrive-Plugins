@@ -67,8 +67,12 @@ class TestSidebarNoDuplicateSettings(unittest.TestCase):
         self.assertIn("基础配置", comps[0]["text"])
         grid_labels = [c["label"] for c in comps[1]["children"]]
         self.assertEqual(grid_labels, ["立即签到", "测试连接"])
-        self.assertEqual([c.get("name") for c in comps[2:5]],
-                         ["auto_checkin", "checkin_mode", "checkin_time"])
+        # 签到字段 grid 两列分组（ui 优雅化后不再平铺）
+        self.assertEqual(comps[2]["type"], "grid")
+        self.assertEqual(comps[2]["columns"], 2)
+        self.assertEqual([c.get("name") for c in comps[2]["children"]],
+                         ["auto_checkin", "checkin_mode", "checkin_time",
+                          "notify_checkin"])
         self.assertIn("sp-open-settings", html)
         self.assertIn("openSettings", page)
 

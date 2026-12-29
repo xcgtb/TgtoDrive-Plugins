@@ -1,11 +1,18 @@
 <div id="ps-root">
   <div class="ps-head"><img id="ps-logo" alt=""><div><h1>盘搜资源</h1><p>115 / 123 / 光鸭 / 磁力 / ED2K 聚合搜索</p></div></div>
-  <div class="ps-bar"><input id="ps-kw" placeholder="输入片名或关键词" enterkeyhint="search"><button id="ps-go">搜索</button></div>
-  <div class="ps-types" id="ps-types">
-    <button data-t="115" class="on">115</button><button data-t="123" class="on">123</button>
-    <button data-t="guangya" class="on">光鸭</button>
-    <button data-t="magnet" class="on">磁力</button><button data-t="ed2k" class="on">ED2K</button>
+  <div class="ps-bar">
+    <div class="ps-input-wrap"><input id="ps-kw" placeholder="输入片名或关键词" enterkeyhint="search"><button id="ps-clear" type="button" aria-label="清除关键词" hidden>×</button></div>
+    <button id="ps-go" type="button">搜索</button>
   </div>
-  <p id="ps-status">输入关键词开始搜索</p>
+  <div class="ps-types-row">
+    <div class="ps-types" id="ps-types">
+      <button type="button" data-t="115" class="on" aria-pressed="true">115</button><button type="button" data-t="123" class="on" aria-pressed="true">123</button>
+      <button type="button" data-t="guangya" class="on" aria-pressed="true">光鸭</button>
+      <button type="button" data-t="magnet" class="on" aria-pressed="true">磁力</button><button type="button" data-t="ed2k" class="on" aria-pressed="true">ED2K</button>
+    </div>
+    <div class="ps-type-ops"><button id="ps-all" type="button">全选</button><button id="ps-invert" type="button">反选</button></div>
+  </div>
+  <p id="ps-status" role="status">输入关键词开始搜索</p>
   <div id="ps-list"></div>
+  <div id="ps-empty" class="ps-empty" hidden>没搜到，换个关键词或多选几个类型试试。</div>
 </div>

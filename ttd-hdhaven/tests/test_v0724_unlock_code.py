@@ -8,6 +8,6 @@ class T(unittest.TestCase):
         self.assertEqual(plugin._unlock_url_code("https://www.guangyapan.com/s/abc\n提取码: xy12","zz99")[1],"zz99")
     def test_version(self):
         d=json.loads((pathlib.Path(__file__).resolve().parent.parent/"plugin.json").read_text())
-        self.assertEqual(d["version"],"0.7.25")
+        self.assertEqual(d["version"],"0.7.26")
 if __name__=="__main__":
     unittest.main()

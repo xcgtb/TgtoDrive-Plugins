@@ -6,23 +6,23 @@
   "inputs": [
     {
       "default": true,
-      "help": "到签到时间自动签，心跳每 5 分钟自动跑。",
+      "help": "到点自动签，心跳每 5 分钟检查。",
       "label": "每日自动签到",
       "name": "auto_checkin",
       "type": "boolean"
     },
     {
       "default": "normal",
-      "help": "普通稳得积分，赌狗随机倍数可能扣分。",
+      "help": "赌狗随机倍数，可能扣分。",
       "label": "签到方式",
       "name": "checkin_mode",
       "options": [
         {
-          "label": "普通签到（稳得积分）",
+          "label": "普通（稳得积分）",
           "value": "normal"
         },
         {
-          "label": "赌狗签到（可能扣分）",
+          "label": "赌狗（可能扣分）",
           "value": "gamble"
         }
       ],
@@ -30,21 +30,21 @@
     },
     {
       "default": "00:05",
-      "help": "HH:MM，心跳每 5 分钟检查、到点签。",
-      "label": "签到时间（北京时间）",
+      "help": "北京时间，HH:MM。",
+      "label": "签到时间",
       "name": "checkin_time",
       "type": "text"
     },
     {
       "default": true,
-      "help": "签到后机器人推送，需填下方令牌。",
+      "help": "签到后推送，需填令牌。",
       "label": "签到机器人通知",
       "name": "notify_checkin",
       "type": "boolean"
     },
     {
       "help": "仅签到通知用，勿分享。",
-      "label": "TTD OpenAPI 令牌（仅签到通知用，可选）",
+      "label": "OpenAPI 令牌（可选）",
       "name": "ttd_token",
       "type": "password"
     },
@@ -62,22 +62,22 @@
     },
     {
       "default": true,
-      "help": "解锁后离线到目标网盘。",
+      "help": "解锁后离线。",
       "label": "启用 ED2K 资源",
       "name": "enable_ed2k",
       "type": "boolean"
     },
     {
       "default": true,
-      "help": "解锁后离线到目标网盘。",
+      "help": "解锁后离线。",
       "label": "启用磁力资源",
       "name": "enable_magnet",
       "type": "boolean"
     },
     {
       "default": "115",
-      "help": "探索/转发离线到的网盘。",
-      "label": "ED2K/磁力 离线到",
+      "help": "ED2K/磁力离线目标。",
+      "label": "离线到",
       "name": "ed2k_target",
       "options": [
         {
@@ -159,7 +159,7 @@
         "style": {
           "tone": "warning"
         },
-        "text": "签到设置在影视探索「基础配置」栖影设置卡，也可在这里改（签到区置顶）。",
+        "text": "签到设置在影视探索「基础配置」栖影设置卡，也可在这里改。",
         "type": "alert"
       },
       {
@@ -185,20 +185,26 @@
         "type": "grid"
       },
       {
-        "name": "auto_checkin",
-        "type": "field"
-      },
-      {
-        "name": "checkin_mode",
-        "type": "field"
-      },
-      {
-        "name": "checkin_time",
-        "type": "field"
-      },
-      {
-        "name": "notify_checkin",
-        "type": "field"
+        "children": [
+          {
+            "name": "auto_checkin",
+            "type": "field"
+          },
+          {
+            "name": "checkin_mode",
+            "type": "field"
+          },
+          {
+            "name": "checkin_time",
+            "type": "field"
+          },
+          {
+            "name": "notify_checkin",
+            "type": "field"
+          }
+        ],
+        "columns": 2,
+        "type": "grid"
       },
       {
         "name": "ttd_token",
@@ -216,44 +222,46 @@
         "type": "divider"
       },
       {
-        "name": "enable_115",
-        "type": "field"
-      },
-      {
-        "name": "enable_guangya",
-        "type": "field"
-      },
-      {
-        "name": "enable_ed2k",
-        "type": "field"
-      },
-      {
-        "name": "enable_magnet",
-        "type": "field"
-      },
-      {
-        "name": "ed2k_target",
-        "type": "field"
+        "children": [
+          {
+            "name": "enable_115",
+            "type": "field"
+          },
+          {
+            "name": "enable_guangya",
+            "type": "field"
+          },
+          {
+            "name": "enable_ed2k",
+            "type": "field"
+          },
+          {
+            "name": "enable_magnet",
+            "type": "field"
+          },
+          {
+            "name": "ed2k_target",
+            "type": "field"
+          }
+        ],
+        "columns": 2,
+        "type": "grid"
       },
       {
         "style": {
           "tone": "warning"
         },
-        "text": "转发限额预填单次10分/每日500分，勾选机器人/频道保存开启。",
+        "text": "转发限额预填单次 10 分/每日 500 分，勾选机器人/频道保存开启。",
         "type": "alert"
       },
       {
-        "name": "action",
-        "type": "field"
-      },
-      {
-        "text": "启用后心跳每 5 分钟自动跑定时签到；已有同周期手动计划自动沿用，不用重复建。机器人搜片：/hdhaven 片名（只查价不扣分，点选才解锁）。",
+        "text": "心跳每 5 分钟自动跑定时签到，机器人搜片发 /hdhaven 片名。",
         "type": "text"
       }
     ],
     "layout": "stack"
   },
-  "version": "0.7.25",
+  "version": "0.7.26",
   "sidebar": {
     "actions": [
       "get_settings"

@@ -15,4 +15,4 @@ def test_unlock_second_line_code():
     assert m._unlock_url_code("https://www.guangyapan.com/s/abc\n提取码: xy12","zz99")[1]=="zz99"
 def test_version():
     j=json.loads((pathlib.Path(__file__).parents[1]/"plugin.json").read_text())
-    assert j["version"]=="1.10.45" and m.__version__=="1.10.45"
+    assert j["version"]=="1.10.46" and m.__version__=="1.10.46"

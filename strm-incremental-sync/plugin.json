@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "strm-incremental-sync",
   "name": "STRM 增量同步触发",
-  "version": "1.2.9",
+  "version": "1.2.10",
   "description": "触发已保存的手动增量组同步 STRM。",
   "author": "β",
   "timeout": 600,
@@ -14,42 +14,76 @@
       "default": "115",
       "options": [
         {
-          "label": "115 网盘",
+          "label": "115",
           "value": "115"
         },
         {
-          "label": "123 云盘",
+          "label": "123",
           "value": "123"
         },
         {
-          "label": "光鸭云盘",
+          "label": "光鸭",
           "value": "guangya"
         }
       ]
     },
     {
       "name": "only",
-      "label": "只同步这个目录（可留空）",
+      "label": "只同步目录（可留空）",
       "type": "text",
       "default": "",
-      "help": "空=全部组，填关键词只同步匹配组。"
+      "help": "空=全部，填关键词只同步匹配组。"
     },
     {
       "name": "token",
       "label": "OpenAPI 令牌（必填）",
       "type": "password",
       "default": "",
-      "help": "必填。实用工具 → OpenAPI 创建后填这里。"
+      "help": "实用工具 → OpenAPI 创建。"
     },
     {
       "name": "wait_seconds",
-      "label": "等待同网盘任务结束上限（秒）",
+      "label": "等待上限（秒）",
       "type": "number",
       "default": 300,
-      "help": "整轮共用：同网盘有任务时最多等几秒，0=不等待，上限420。"
+      "help": "同网盘任务最多等几秒，0=不等待。"
     }
   ],
   "entry": "plugin.py",
+  "ui": {
+    "layout": "stack",
+    "components": [
+      {
+        "type": "alert",
+        "style": {
+          "tone": "warning"
+        },
+        "text": "填令牌保存，侧边栏点「立即同步」触发。"
+      },
+      {
+        "type": "grid",
+        "columns": 2,
+        "children": [
+          {
+            "type": "field",
+            "name": "provider"
+          },
+          {
+            "type": "field",
+            "name": "only"
+          },
+          {
+            "type": "field",
+            "name": "token"
+          },
+          {
+            "type": "field",
+            "name": "wait_seconds"
+          }
+        ]
+      }
+    ]
+  },
   "sidebar": {
     "label": "增量同步",
     "icon": "🔄",

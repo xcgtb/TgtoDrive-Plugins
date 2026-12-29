@@ -442,38 +442,162 @@ function timerCard(s) {
     '<li>总开关/栖影联动也可在影视探索「基础配置」追更设置卡改</li></ol>' +
     '<p class="cd-hint">5 分钟只是心跳，每部剧按自己的检查间隔到期才查。</p></div>';
 }
+// ---- 表单优雅交互：toggle / 密码显隐 / stepper / 校验 ----
+// 只改呈现与交互，不改字段名、id 与保存 payload。
+function toggleRow(id, checked, title, hint) {
+  return '<label class="cd-toggle-row"><span class="cd-toggle-text"><b>' +
+    esc(title) + '</b>' +
+    (hint ? '<small>' + esc(hint) + '</small>' : '') + '</span>' +
+    '<span class="cd-switch"><input type="checkbox" id="' + id + '"' +
+    (checked ? ' checked' : '') + '><i></i></span></label>';
+}
+function passwordField(id, title, placeholder, hint) {
+  return '<div class="cd-field"><label class="cd-field-label" for="' + id +
+    '">' + esc(title) + '</label>' +
+    '<div class="cd-pw-wrap"><input type="password" id="' + id +
+    '" placeholder="' + esc(placeholder) + '" autocomplete="off">' +
+    '<button type="button" class="cd-pw-eye" data-pw-toggle="' + id +
+    '" aria-label="显示或隐藏' + esc(title) +
+    '" aria-pressed="false">显示</button></div>' +
+    (hint ? '<small class="cd-hint">' + esc(hint) + '</small>' : '') +
+    '</div>';
+}
+function pointsField(id, title, value, hint) {
+  return '<div class="cd-field"><label class="cd-field-label" for="' + id +
+    '">' + esc(title) + '</label>' +
+    '<div class="cd-stepper">' +
+    '<button type="button" data-step="-1" data-step-for="' + id +
+    '" aria-label="减少">−</button>' +
+    '<input type="number" id="' + id + '" min="0" step="1" ' +
+    'inputmode="numeric" pattern="[0-9]*" data-nonneg value="' + value + '">' +
+    '<button type="button" data-step="1" data-step-for="' + id +
+    '" aria-label="增加">＋</button></div>' +
+    '<small class="cd-field-err" id="' + id +
+    '-err" hidden>请输入非负整数（0 或正整数）</small>' +
+    (hint ? '<small class="cd-hint">' + esc(hint) + '</small>' : '') +
+    '</div>';
+}
+// 积分上限等非负整数：空值沿用原语义（保存时取默认），非法内联报错不提交
+function validateNonNeg(input) {
+  if (!input) return true;
+  const v = String(input.value == null ? '' : input.value).trim();
+  const ok = v === '' || /^\d+$/.test(v);
+  const err = root.querySelector('#' + input.id + '-err');
+  if (err) err.hidden = ok;
+  input.classList.toggle('cd-invalid', !ok);
+  input.setAttribute('aria-invalid', ok ? 'false' : 'true');
+  return ok;
+}
+function wireFormEnhancements(scope) {
+  const box = scope || root;
+  box.querySelectorAll('[data-pw-toggle]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const input = root.querySelector('#' + btn.dataset.pwToggle);
+      if (!input) return;
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      btn.textContent = show ? '隐藏' : '显示';
+      btn.setAttribute('aria-pressed', show ? 'true' : 'false');
+      input.focus();
+    });
+  });
+  box.querySelectorAll('[data-step]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const input = root.querySelector('#' + btn.dataset.stepFor);
+      if (!input) return;
+      const cur = /^\d+$/.test(String(input.value).trim())
+        ? Number(input.value) : 0;
+      input.value = Math.max(0, cur + Number(btn.dataset.step));
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  });
+  box.querySelectorAll('[data-nonneg]').forEach((input) => {
+    input.addEventListener('input', () => validateNonNeg(input));
+  });
+  // 画质 segmented：点选同步隐藏 select，保存仍读 #ed-quality 的值
+  box.querySelectorAll('[data-quality]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const sel = $('#ed-quality');
+      if (!sel) return;
+      sel.value = btn.dataset.quality;
+      box.querySelectorAll('[data-quality]').forEach((b) => {
+        const on = b === btn;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  });
+}
 function renderSettings() {
   const s = (data && data.settings) || settingsData || {};
   $('#cd-summary').textContent = '插件设置';
   $('#cd-main').innerHTML =
-    '<form class="cd-form" id="cd-settings-form">' +
-    '<label>OpenAPI 令牌（追更必填）<input type="password" id="set-token" ' +
-    'placeholder="' + (s.token_saved ? '已保存，填新令牌可更换' : '必填：系统工具 → 实用工具 → OpenAPI 创建后填这里') +
-    '" autocomplete="off"></label>' +
-    '<div class="cd-checks"><label><input type="checkbox" id="set-enabled"' +
-    (s.enabled === false ? '' : ' checked') +
-    '> 追更总开关（关掉后心跳、立即追更、立即检查都不查不转）</label></div>' +
-    '<div class="cd-checks"><label><input type="checkbox" id="set-hd-enabled"' +
-    (s.hdhaven_enabled ? ' checked' : '') + '> 栖影联动</label></div>' +
-    '<div class="cd-checks"><label><input type="checkbox" id="set-ps-enabled"' +
-    (s.pansou_enabled === false ? '' : ' checked') + '> 盘搜联动（115/123，免费）</label></div>' +
-    '<div class="cd-checks"><label><input type="checkbox" id="set-jy-enabled"' +
-    (s.juying_enabled === true ? ' checked' : '') + '> 聚影联动（默认不勾选，有聚影号并已填 Key 再勾，115/光鸭免费）</label></div>' +
-    '<div class="field"><label><input type="checkbox" id="set-offline-enabled"' + (s.offline_enabled === true ? ' checked' : '') + '> 离线兜底（默认关，开后ED2K/磁力进排序，同集分享优先，提交到所选网盘）</label></div>' +
-    '<div class="cd-checks"><label><input type="checkbox" id="set-complete-stop"' +
-    (s.complete_auto_stop === false ? '' : ' checked') +
-    '> 完结自动停止（全集转完自动停，关掉继续追更洗版）</label></div>' +
-    '<label>栖影全局积分上限<input type="number" id="set-hd-points" min="0" step="1" value="' +
-    (s.hdhaven_global_max_points ?? 10) + '">' +
-    '<span class="cd-hint">默认 10，改 0 只转免费。实际上限=min(全局,订阅,规则)。</span></label>' +
-    '<label>栖影 Token（一般不用填）<input type="password" id="set-hd-token" ' +
-    'placeholder="' + (s.hdhaven_token_saved ? '已保存，留空不改' : '留空自动复用栖影插件授权') +
-    '" autocomplete="off"></label>' +
-    '<div class="cd-checks"><label><input type="checkbox" id="set-hd-clear"> 清除手填栖影 Token</label></div>' +
+    '<form class="cd-form cd-settings" id="cd-settings-form" novalidate>' +
+    '<section class="cd-group"><h3>总开关与联动</h3>' +
+    toggleRow('set-enabled', s.enabled !== false, '追更总开关',
+      '关掉后心跳、立即追更、立即检查都不查不转') +
+    toggleRow('set-hd-enabled', !!s.hdhaven_enabled, '栖影联动',
+      '开启后栖影来源参与检查') +
+    toggleRow('set-ps-enabled', s.pansou_enabled !== false, '盘搜联动',
+      '115 / 123，免费') +
+    toggleRow('set-jy-enabled', s.juying_enabled === true, '聚影联动',
+      '默认关；有聚影号并已填 Key 再开 · 115 / 光鸭免费') +
+    toggleRow('set-offline-enabled', s.offline_enabled === true, '离线兜底',
+      '默认关；开后 ED2K / 磁力进排序，同集分享优先，提交到所选网盘') +
+    toggleRow('set-complete-stop', s.complete_auto_stop !== false,
+      '完结自动停止', '全集转完自动停；关掉继续追更洗版') +
+    '</section>' +
+    '<section class="cd-group"><h3>积分与令牌</h3>' +
+    passwordField('set-token', 'OpenAPI 令牌',
+      s.token_saved ? '已保存，填新令牌可更换' : '必填，填入创建的令牌',
+      '追更必填：系统工具 → 实用工具 → OpenAPI 创建后填这里') +
+    pointsField('set-hd-points', '栖影全局积分上限',
+      s.hdhaven_global_max_points ?? 10,
+      '默认 10，改 0 只转免费。实际上限 = min(全局, 订阅, 规则)。') +
+    passwordField('set-hd-token', '栖影 Token',
+      s.hdhaven_token_saved ? '已保存，留空不改' : '留空自动复用栖影插件授权',
+      '一般不用填') +
+    '<label class="cd-clear-toggle"><input type="checkbox" id="set-hd-clear">' +
+    '<span>清除手填栖影 Token</span></label>' +
+    '</section>' +
     timerCard(s) +
-    '<div><button type="submit" class="cd-btn primary">保存设置</button></div></form>';
-  $('#cd-settings-form').addEventListener('submit', async (e) => {
+    '<div class="cd-save-bar" id="cd-save-bar" hidden>' +
+    '<span id="cd-save-bar-text">有未保存改动</span>' +
+    '<button type="submit" class="cd-btn primary small" ' +
+    'id="cd-save-btn">保存</button></div></form>';
+  const form = $('#cd-settings-form');
+  wireFormEnhancements(form);
+  // 脏检测：与打开/上次保存时的快照比对，改动才出现 sticky 保存条
+  const snapshot = () => JSON.stringify({
+    token: $('#set-token').value, enabled: $('#set-enabled').checked,
+    hd: $('#set-hd-enabled').checked, ps: $('#set-ps-enabled').checked,
+    jy: $('#set-jy-enabled').checked,
+    offline: $('#set-offline-enabled').checked,
+    complete: $('#set-complete-stop').checked,
+    points: $('#set-hd-points').value, hdToken: $('#set-hd-token').value,
+    clear: $('#set-hd-clear').checked });
+  let savedSnapshot = snapshot();
+  let savedTimer = null;
+  const updateSaveBar = () => {
+    const bar = $('#cd-save-bar');
+    if (!bar) return;
+    if (snapshot() !== savedSnapshot) {
+      if (savedTimer) { clearTimeout(savedTimer); savedTimer = null; }
+      $('#cd-save-bar-text').textContent = '有未保存改动';
+      $('#cd-save-btn').hidden = false;
+      $('#cd-save-btn').disabled = false;
+      bar.hidden = false;
+    } else if (!savedTimer) bar.hidden = true;
+  };
+  form.addEventListener('input', updateSaveBar);
+  form.addEventListener('change', updateSaveBar);
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (!validateNonNeg($('#set-hd-points'))) {
+      $('#set-hd-points').focus();
+      return;
+    }
     if ($('#set-enabled').checked && !$('#set-token').value.trim() &&
         !((data && data.settings && data.settings.token_saved) ||
           (settingsData && settingsData.token_saved))) {
@@ -481,6 +605,8 @@ function renderSettings() {
       $('#set-token').focus();
       return;
     }
+    const saveBtn = $('#cd-save-btn');
+    saveBtn.disabled = true;
     try {
       const r = await call('save_settings', {
         token: $('#set-token').value,
@@ -505,8 +631,21 @@ function renderSettings() {
         $('#set-hd-token').placeholder = '已保存，留空不改';
       }
       $('#set-hd-clear').checked = false;
+      // 保存成功：快照更新，保存条短提示后恢复隐藏
+      savedSnapshot = snapshot();
+      $('#cd-save-bar-text').textContent = '已保存 ✓';
+      saveBtn.hidden = true;
+      $('#cd-save-bar').hidden = false;
+      if (savedTimer) clearTimeout(savedTimer);
+      savedTimer = setTimeout(() => {
+        savedTimer = null;
+        updateSaveBar();
+      }, 1800);
       TTD.notify(r.message, 'success');
-    } catch (err) { TTD.notify(err.message || '保存失败', 'error'); }
+    } catch (err) {
+      saveBtn.disabled = false;
+      TTD.notify(err.message || '保存失败', 'error');
+    }
   });
 }
 
@@ -535,23 +674,26 @@ function seasonField(x, meta) {
   const cur = (x && x.season) || 0;
   const seasons = (meta && meta.seasons) || [];
   if (!seasons.length) {
-    return '<label>追更范围（季，0 = 全部季）' +
-      '<input type="number" id="ed-season" min="0" step="1" value="' +
-      cur + '"></label>' +
-      '<p class="cd-hint">TMDB 季数没读到，可手填季号。</p>';
+    return '<div class="cd-field"><label class="cd-field-label" ' +
+      'for="ed-season">追更范围（季）</label>' +
+      '<input type="number" id="ed-season" min="0" step="1" ' +
+      'inputmode="numeric" pattern="[0-9]*" value="' + cur + '">' +
+      '<small class="cd-hint">0 = 全部季。TMDB 季数没读到，可手填季号。</small></div>';
   }
   const opts = [{ season: 0, episode_count: null }].concat(seasons);
   if (cur && !seasons.some((v) => v.season === cur)) {
     opts.push({ season: cur, episode_count: null });
   }
-  return '<label>追更范围（TMDB 共 ' + seasons.length + ' 季）' +
-    '<select id="ed-season">' + opts.map((v) =>
+  return '<div class="cd-field"><label class="cd-field-label" ' +
+    'for="ed-season">追更范围 <small>TMDB 共 ' + seasons.length +
+    ' 季</small></label>' +
+    '<select class="cd-select" id="ed-season">' + opts.map((v) =>
       '<option value="' + v.season + '"' +
       (v.season === cur ? ' selected' : '') + '>' +
       (v.season === 0 ? '全部季'
         : 'S' + String(v.season).padStart(2, '0') +
           (v.episode_count ? '（' + v.episode_count + ' 集）' : '')) +
-      '</option>').join('') + '</select></label>';
+      '</option>').join('') + '</select></div>';
 }
 
 function editForm(x, item, meta) {
@@ -563,34 +705,59 @@ function editForm(x, item, meta) {
   if (!opts.includes(interval)) opts.push(interval);
   const quality = x && x.resolutions && x.resolutions[0] === '1080p' ? '1080p'
     : x && x.resolutions && x.resolutions[0] === '2160p' ? '2160p' : 'keep';
-  return '<form class="cd-form" id="cd-edit-form">' +
-    '<div><b>' + esc((x || item).title) + '</b></div>' +
-    '<div class="cd-checks"><label><input type="checkbox" id="ed-enabled"' +
-    (!x || x.enabled ? ' checked' : '') + '> 启用追更（取消勾选 = 暂停）</label></div>' +
+  const qualityOpts = [['keep', '保留原设置'], ['2160p', '4K 优先'],
+    ['1080p', '1080P 优先']];
+  return '<form class="cd-form" id="cd-edit-form" novalidate>' +
+    '<div class="cd-edit-title"><b>' + esc((x || item).title) + '</b></div>' +
+    toggleRow('ed-enabled', !x || !!x.enabled, '启用追更',
+      '关掉 = 暂停该订阅') +
     (((x || item).media_type !== 'movie')
       ? seasonField(x, meta) : '') +
-    '<div><div class="cd-hint">转存到（可多选，分别转存去重）</div><div class="cd-checks">' +
+    '<div class="cd-field"><span class="cd-field-label">转存到 ' +
+    '<small>可多选，分别转存去重</small></span>' +
+    '<div class="cd-disk-chips">' +
     Object.entries(DISKS).map(([k, v]) =>
-      '<label><input type="checkbox" data-disk="' + k + '"' +
-      (disks.includes(k) ? ' checked' : '') + '> ' + v +
-      (providers && providers[k] && !providers[k].configured ? '（目录未配置）' : '') +
-      '</label>').join('') + '</div></div>' +
-    '<label>画质偏好<select id="ed-quality">' +
-    '<option value="keep"' + (quality === 'keep' ? ' selected' : '') + '>保留原设置（按 115 整理洗版）</option>' +
-    '<option value="2160p"' + (quality === '2160p' ? ' selected' : '') + '>4K 优先</option>' +
-    '<option value="1080p"' + (quality === '1080p' ? ' selected' : '') + '>1080P 优先</option></select></label>' +
-    (meta.wash_summary
-      ? '<p class="cd-hint">当前 115 整理洗版：' + esc(meta.wash_summary) +
-        '。选 4K/1080P 优先时同集先按所选分辨率排。</p>' : '') +
-    '<label>检查间隔<select id="ed-interval">' + opts.map((v) =>
-      '<option value="' + v + '"' + (v === interval ? ' selected' : '') + '>' +
-      fmtInterval(v) + '</option>').join('') + '</select></label>' +
-    '<label>分享者<input type="text" id="ed-sharer" placeholder="留空不限制，默认追最新" value="' +
-    esc(x ? x.sharer || '' : '') + '"></label>' +
-    '<label>必含关键词<input type="text" id="ed-keywords" placeholder="例如：中字,REMUX，逗号分隔" value="' +
-    esc(x ? (x.must_contain || []).join(',') : '') + '"></label>' +
-    '<label>每次自动解锁积分上限（每个网盘单独算）<input type="number" id="ed-points" min="0" step="1" value="' +
-    points + '"></label>' +
+      '<label class="cd-disk-chip"><input type="checkbox" data-disk="' + k +
+      '"' + (disks.includes(k) ? ' checked' : '') +
+      '><span class="cd-disk-name">' + esc(v) +
+      (providers && providers[k] && !providers[k].configured
+        ? '<small>目录未配置</small>' : '') +
+      '</span></label>').join('') + '</div></div>' +
+    '<div class="cd-field"><span class="cd-field-label">画质偏好</span>' +
+    '<div class="cd-segmented" role="group" aria-label="画质偏好">' +
+    qualityOpts.map(([v, t]) =>
+      '<button type="button" data-quality="' + v + '" class="' +
+      (quality === v ? 'on' : '') + '" aria-pressed="' +
+      (quality === v) + '">' + t + '</button>').join('') + '</div>' +
+    // 隐藏 select 保留 #ed-quality 值语义，collectEdit 读值不变
+    '<select id="ed-quality" class="cd-visually-hidden" tabindex="-1" ' +
+    'aria-hidden="true">' +
+    '<option value="keep"' + (quality === 'keep' ? ' selected' : '') +
+    '>保留原设置（按 115 整理洗版）</option>' +
+    '<option value="2160p"' + (quality === '2160p' ? ' selected' : '') +
+    '>4K 优先</option>' +
+    '<option value="1080p"' + (quality === '1080p' ? ' selected' : '') +
+    '>1080P 优先</option></select>' +
+    '<small class="cd-hint">' + (meta.wash_summary
+      ? '当前 115 整理洗版：' + esc(meta.wash_summary) +
+        '。选 4K/1080P 优先时同集先按所选分辨率排。'
+      : '保留原设置 = 按 115 整理洗版。') + '</small></div>' +
+    '<div class="cd-field"><label class="cd-field-label" ' +
+    'for="ed-interval">检查间隔</label>' +
+    '<select class="cd-select" id="ed-interval">' + opts.map((v) =>
+      '<option value="' + v + '"' + (v === interval ? ' selected' : '') +
+      '>' + fmtInterval(v) + '</option>').join('') + '</select></div>' +
+    '<div class="cd-field"><label class="cd-field-label" ' +
+    'for="ed-sharer">分享者</label>' +
+    '<input type="text" id="ed-sharer" placeholder="留空不限制，默认追最新" ' +
+    'value="' + esc(x ? x.sharer || '' : '') + '"></div>' +
+    '<div class="cd-field"><label class="cd-field-label" ' +
+    'for="ed-keywords">必含关键词</label>' +
+    '<input type="text" id="ed-keywords" ' +
+    'placeholder="例如：中字,REMUX，逗号分隔" value="' +
+    esc(x ? (x.must_contain || []).join(',') : '') + '"></div>' +
+    pointsField('ed-points', '积分上限', points,
+      '每次自动解锁上限，每个网盘单独算。') +
     '<p class="cd-hint">保存后下次检查生效；没改的项保留各网盘原设置。</p></form>';
 }
 
@@ -633,8 +800,10 @@ async function openEdit(id) {
   modal('编辑订阅', editForm(x, null, meta),
     '<button type="button" class="cd-btn" id="ed-cancel">取消</button>' +
     '<button type="button" class="cd-btn primary" id="ed-save">保存修改</button>');
+  wireFormEnhancements($('#cd-modal-body'));
   $('#ed-cancel').addEventListener('click', closeModal);
   $('#ed-save').addEventListener('click', async () => {
+    if (!validateNonNeg($('#ed-points'))) { $('#ed-points').focus(); return; }
     const payload = collectEdit(x);
     activeOps++;
     try {
@@ -793,8 +962,10 @@ async function openAddForm(item) {
   modal('确认订阅', editForm(null, item, meta),
     '<button type="button" class="cd-btn" id="add-cancel">取消</button>' +
     '<button type="button" class="cd-btn primary" id="add-save">开启自动追更</button>');
+  wireFormEnhancements($('#cd-modal-body'));
   $('#add-cancel').addEventListener('click', closeModal);
   $('#add-save').addEventListener('click', async () => {
+    if (!validateNonNeg($('#ed-points'))) { $('#ed-points').focus(); return; }
     activeOps++;
     let released = false;
     try {

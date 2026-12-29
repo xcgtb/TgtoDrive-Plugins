@@ -30,9 +30,6 @@ width:100%;padding:10px 12px;border-radius:12px;border:1px solid var(--sp-line);
 background:var(--sp-surface-2);color:var(--ttd-text);font-size:15px;min-height:42px}
 .sp-switch{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .sp-switch label{margin:0}
-.sp-switch input{width:22px;height:22px;accent-color:var(--sp-primary);flex:none}
-.sp-clear{display:flex;align-items:center;gap:8px;color:var(--ttd-sub);font-size:13px;margin-top:7px}
-.sp-clear input{width:18px;height:18px;accent-color:#ef4444}
 .sp-btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}
 .sp-btn{border:1px solid var(--sp-line);background:var(--sp-surface);color:var(--ttd-text);
 border-radius:12px;padding:10px 18px;font-size:14.5px;font-weight:600;cursor:pointer;
@@ -62,3 +59,61 @@ border:1px solid var(--sp-line);border-radius:14px;font-size:14px;white-space:pr
  .sp-status,.sp-timer{max-width:none}
 }
 @media(min-width:1400px){.sp-card{grid-template-columns:repeat(3,minmax(0,1fr))}}
+
+/* 表单优雅交互：iOS toggle / segmented / 密码显示 / sticky 保存条 */
+.sp-field input:focus-visible,.sp-field select:focus-visible,.sp-btn:focus-visible,
+.sp-seg-btn:focus-visible,.sp-eye:focus-visible{
+outline:2px solid var(--sp-primary);outline-offset:1px}
+.sp-field label.sp-toggle{display:block;margin:0}
+.sp-toggle{position:relative;flex:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.sp-toggle input{position:absolute;opacity:0;width:1px;height:1px;margin:0}
+.sp-track{display:block;width:51px;height:31px;border-radius:999px;
+background:color-mix(in srgb,var(--ttd-text,#e2e8f0) 18%,transparent);
+transition:background .2s ease}
+.sp-thumb{display:block;width:27px;height:27px;margin:2px;border-radius:50%;background:#fff;
+box-shadow:0 1px 3px rgba(0,0,0,.3);transition:transform .2s ease}
+.sp-toggle input:checked + .sp-track{background:#34c759}
+.sp-toggle input:checked + .sp-track .sp-thumb{transform:translateX(20px)}
+.sp-toggle input:focus-visible + .sp-track{outline:2px solid var(--sp-primary);outline-offset:2px}
+.sp-seg{display:flex;gap:3px;padding:3px;border-radius:12px;background:var(--sp-surface-2);
+border:1px solid var(--sp-line)}
+.sp-seg-btn{flex:1;border:0;background:transparent;color:var(--ttd-sub);border-radius:9px;
+padding:8px 6px;font-size:14.5px;font-weight:600;cursor:pointer;min-height:38px;
+transition:background .15s ease,color .15s ease;-webkit-tap-highlight-color:transparent}
+.sp-seg-btn.active{background:var(--sp-primary);color:#fff}
+.sp-pw{position:relative}
+.sp-pw input{padding-right:64px}
+.sp-eye{position:absolute;right:6px;top:50%;transform:translateY(-50%);border:0;
+background:transparent;color:var(--sp-primary);font-size:13px;font-weight:600;
+padding:6px 8px;cursor:pointer;border-radius:8px;-webkit-tap-highlight-color:transparent}
+.sp-clear-row{margin-top:8px}
+.sp-field label.sp-clear{display:inline-flex;margin:0}
+.sp-clear{display:inline-flex;align-items:center;gap:7px;color:var(--ttd-sub);
+font-size:12.5px;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.sp-clear input{position:absolute;opacity:0;width:1px;height:1px;margin:0}
+.sp-clear-track{display:block;width:34px;height:20px;border-radius:999px;flex:none;
+background:color-mix(in srgb,var(--ttd-text,#e2e8f0) 18%,transparent);
+transition:background .2s ease}
+.sp-clear-thumb{display:block;width:16px;height:16px;margin:2px;border-radius:50%;background:#fff;
+box-shadow:0 1px 3px rgba(0,0,0,.3);transition:transform .2s ease}
+.sp-clear input:checked + .sp-clear-track{background:#ef4444}
+.sp-clear input:checked + .sp-clear-track .sp-clear-thumb{transform:translateX(14px)}
+.sp-clear input:focus-visible + .sp-clear-track{outline:2px solid var(--sp-primary);outline-offset:2px}
+.sp-error{color:#f87171;font-size:13px;margin-top:5px}
+.sp-field.invalid input[type=text],.sp-field.invalid input[type=password],
+.sp-field.invalid input[type=number],.sp-field.invalid select{border-color:#ef4444}
+.sp-field.invalid .sp-seg{border-color:#ef4444}
+.sp-btns{position:sticky;bottom:12px;z-index:20;align-items:center;
+padding:10px 12px;border:1px solid var(--sp-line);border-radius:16px;
+background:color-mix(in srgb,var(--ttd-bg,#0b1220) 86%,transparent);
+backdrop-filter:blur(14px) saturate(1.4);-webkit-backdrop-filter:blur(14px) saturate(1.4);
+box-shadow:0 8px 24px rgba(0,0,0,.25)}
+.sp-save-hint{order:1;flex:1;font-size:13px;color:var(--ttd-sub);min-width:0}
+.sp-save-hint:empty{display:none}
+.sp-save-hint.err{color:#f87171}
+.sp-btns .sp-btn{order:2;flex:none}
+.sp-btns #sp-save{order:3}
+.sp-btn:disabled{cursor:default}
+@media(max-width:560px){.sp-save-hint{flex-basis:100%}}
+@media(prefers-reduced-motion:reduce){
+.sp-track,.sp-thumb,.sp-clear-track,.sp-clear-thumb,.sp-seg-btn{transition:none}}

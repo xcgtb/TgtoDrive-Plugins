@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "ttd-juying",
   "name": "聚影 Juying",
-  "version": "1.1.10",
+  "version": "1.1.11",
   "description": "作者：G od（原版）、执风（侧边栏改版）。聚影资源检索转存与每日自动签到，填自己的 API Key。",
   "author": "G od、执风",
   "entry": "plugin.py",
@@ -34,7 +34,7 @@
   },
   "settings_section": {
     "title": "聚影签到与资源",
-    "description": "每日自动签到（北京时间）与资源开关；API Key 在「我的插件 → 聚影」填。",
+    "description": "签到与资源开关；API Key 在插件页填。",
     "fields": [
       "auto_checkin",
       "checkin_time",
@@ -87,10 +87,10 @@
   "inputs": [
     {
       "name": "api_key",
-      "label": "聚影个人 API Key（X-API-Key）",
+      "label": "聚影 API Key（X-API-Key）",
       "type": "password",
       "required": true,
-      "help": "聚影个人首页验证邮箱后查看，只存本机，勿分享。"
+      "help": "个人首页验证邮箱后查看，只存本机。"
     },
     {
       "name": "action",
@@ -99,7 +99,7 @@
       "default": "scheduled",
       "options": [
         {
-          "label": "测试连接（查签到状态）",
+          "label": "测试连接",
           "value": "test"
         },
         {
@@ -107,7 +107,7 @@
           "value": "checkin"
         },
         {
-          "label": "定时签到（给定时执行用）",
+          "label": "定时签到",
           "value": "scheduled"
         },
         {
@@ -115,40 +115,40 @@
           "value": "notify_test"
         }
       ],
-      "help": "不用改，保存时自动纠正为「定时签到」。"
+      "help": "保存时自动设为定时签到。"
     },
     {
       "name": "enable_115",
-      "label": "启用 115 资源",
+      "label": "115 资源",
       "type": "boolean",
       "default": true
     },
     {
       "name": "enable_guangya",
-      "label": "启用光鸭资源",
+      "label": "光鸭资源",
       "type": "boolean",
       "default": true
     },
     {
       "name": "enable_magnet",
-      "label": "启用磁力资源（离线转存）",
+      "label": "磁力资源",
       "type": "boolean",
       "default": true,
-      "help": "磁力离线到下方目标网盘（频道指定时可到 123）。"
+      "help": "离线到下方目标网盘。"
     },
     {
       "name": "enable_ed2k",
-      "label": "启用 ED2K 资源（离线转存）",
+      "label": "ED2K 资源",
       "type": "boolean",
       "default": true,
-      "help": "ED2K 离线到下方目标网盘（115/光鸭）。"
+      "help": "离线到下方目标网盘。"
     },
     {
       "name": "ed2k_target",
-      "label": "ED2K/磁力 离线到",
+      "label": "离线目标网盘",
       "type": "select",
       "default": "115",
-      "help": "探索/机器人搜片离线到的网盘；频道监控按频道目标网盘。",
+      "help": "磁力/ED2K 离线到这里。",
       "options": [
         {
           "label": "115",
@@ -165,27 +165,27 @@
       "label": "每日自动签到",
       "type": "boolean",
       "default": true,
-      "help": "启用插件后心跳每 5 分钟自动触发，到点签、当天已签跳过，不用建定时计划。"
+      "help": "到点自动签，当天已签跳过。"
     },
     {
       "name": "checkin_time",
-      "label": "签到时间（北京时间）",
+      "label": "签到时间",
       "type": "text",
       "default": "00:05",
-      "help": "HH:MM（北京时间），自动心跳 */5 * * * *。"
+      "help": "北京时间，HH:MM。"
     },
     {
       "name": "notify_checkin",
-      "label": "签到机器人通知",
+      "label": "签到通知",
       "type": "boolean",
       "default": true,
-      "help": "签到后机器人推送，需填下方令牌。"
+      "help": "签到后机器人推送，需下方令牌。"
     },
     {
       "name": "ttd_token",
-      "label": "TTD OpenAPI 令牌（签到通知用，一般不用填）",
+      "label": "TTD OpenAPI 令牌（可选）",
       "type": "password",
-      "help": "仅签到通知用，勿分享。"
+      "help": "仅签到通知用。"
     }
   ],
   "ui": {
@@ -196,14 +196,11 @@
         "style": {
           "tone": "warning"
         },
-        "text": "填自己的聚影 API Key 保存即可，检索只读不扣分。签到/资源开关也可在影视探索「基础配置」聚影设置卡改（同一份设置，API Key 不进卡）。提示冷静期就停下等，插件会自动短路防叠加处罚。"
+        "text": "填 API Key 保存即可，检索只读不扣分。"
       },
       {
         "type": "field",
         "name": "api_key"
-      },
-      {
-        "type": "divider"
       },
       {
         "type": "grid",
@@ -228,43 +225,55 @@
         ]
       },
       {
-        "type": "field",
-        "name": "enable_115"
-      },
-      {
-        "type": "field",
-        "name": "enable_guangya"
-      },
-      {
-        "type": "field",
-        "name": "enable_magnet"
-      },
-      {
-        "type": "field",
-        "name": "enable_ed2k"
-      },
-      {
-        "type": "field",
-        "name": "ed2k_target"
+        "type": "grid",
+        "columns": 2,
+        "children": [
+          {
+            "type": "field",
+            "name": "enable_115"
+          },
+          {
+            "type": "field",
+            "name": "enable_guangya"
+          },
+          {
+            "type": "field",
+            "name": "enable_magnet"
+          },
+          {
+            "type": "field",
+            "name": "enable_ed2k"
+          },
+          {
+            "type": "field",
+            "name": "ed2k_target"
+          }
+        ]
       },
       {
         "type": "divider"
       },
       {
-        "type": "field",
-        "name": "auto_checkin"
-      },
-      {
-        "type": "field",
-        "name": "checkin_time"
-      },
-      {
-        "type": "field",
-        "name": "notify_checkin"
-      },
-      {
-        "type": "field",
-        "name": "ttd_token"
+        "type": "grid",
+        "columns": 2,
+        "children": [
+          {
+            "type": "field",
+            "name": "auto_checkin"
+          },
+          {
+            "type": "field",
+            "name": "checkin_time"
+          },
+          {
+            "type": "field",
+            "name": "notify_checkin"
+          },
+          {
+            "type": "field",
+            "name": "ttd_token"
+          }
+        ]
       },
       {
         "type": "button",
@@ -275,15 +284,8 @@
         }
       },
       {
-        "type": "divider"
-      },
-      {
-        "type": "field",
-        "name": "action"
-      },
-      {
         "type": "text",
-        "text": "定时签到：启用插件后自动心跳每 5 分钟（*/5 * * * *）跑，不用建定时计划（已有同周期手动计划自动沿用不重复）。机器人搜片：/juying 片名（只读检索，点选才转存；先在「我的插件」聚影站点开关开启机器人、限额预填单次 0/每日 0 并保存）；转发聚影影片链接也可识别转存。侧边栏「影视发现 → 聚影资源」可看签到状态。"
+        "text": "自动心跳每 5 分钟签到，不用建定时计划；机器人搜片 /juying 片名。"
       }
     ]
   },

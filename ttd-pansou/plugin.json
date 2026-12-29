@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "ttd-pansou",
   "name": "盘搜 PanSou",
-  "version": "0.2.15",
+  "version": "0.2.16",
   "author": "β",
   "entry": "plugin.py",
   "timeout": 30,
@@ -11,20 +11,21 @@
     {
       "name": "api_base",
       "type": "text",
-      "label": "盘搜服务地址（留空自动读本体）",
+      "label": "盘搜服务地址",
+      "help": "留空自动读本体。",
       "required": false,
       "default": ""
     },
     {
       "name": "enable_115",
       "type": "switch",
-      "label": "115资源",
+      "label": "115 资源",
       "default": true
     },
     {
       "name": "enable_123",
       "type": "switch",
-      "label": "123资源",
+      "label": "123 资源",
       "default": true
     },
     {
@@ -42,13 +43,14 @@
     {
       "name": "enable_ed2k",
       "type": "switch",
-      "label": "ED2K资源",
+      "label": "ED2K 资源",
       "default": true
     },
     {
       "name": "token",
       "type": "password",
-      "label": "OpenAPI 令牌（侧边栏转存用）",
+      "label": "OpenAPI 令牌",
+      "help": "侧边栏转存用。",
       "required": false,
       "default": ""
     }

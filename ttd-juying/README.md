@@ -1,4 +1,5 @@
-# 聚影（jying.top）TgtoDrive 站点适配插件 v1.1.10
+# 聚影（jying.top）TgtoDrive 站点适配插件 v1.1.11
+- v1.1.11：表单优雅交互：iOS开关、离线目标分段选择、改动才亮保存条、密码显隐、签到时间校验，去运行动作下拉。
 
 - v1.1.10：对齐新协议面：机器人命令条目改待解析形态（`link_type=resolve`+`slug`+`provider`+`points_known`/`unlock_points=0`/`is_unlocked`，磁力/ED2K 的 provider 填离线目标，夸克/百度不进命令），顶层同步 `resolve_resource` 解 slug 回查直链/离线、manifest 声明 `resolve:true`；新增自动心跳 `*/5 * * * *`（启用即跑、不用建定时计划）与影视探索「基础配置」聚影设置卡（与插件设置同一份，API Key 不进卡）；ED2K/磁力分开开关+离线目标（115/光鸭）设置。message_patterns 不变（`jying.top/movie/*`、`www.jying.top/movie/*`），更新无需重新勾选机器人/频道授权；机器人限额预填单次 0/每日 0。保留光鸭裸链接+password、类型字段与限流冷静期。
 - v1.1.8：类型字段与栖影/盘搜同口径：resource_type/pan_type 标真实类型（115/光鸭/magnet/ed2k）、target_provider 标目标网盘，离线分磁力/ED2K。
@@ -64,7 +65,7 @@
 
 ## 第一步：导入插件
 
-1. 下载分享包 `ttd-juying-v1.1.10.zip`，不要解压。
+1. 下载分享包 `ttd-juying-v1.1.11.zip`，不要解压。
 2. TgtoDrive「实用工具 → 我的插件」导入这个 zip，勾选信任代码。
 3. 导入后出现「聚影 Juying」工具卡片；影视探索来源里出现「聚影」开关（默认开启，填好 Key 后可用）。
 

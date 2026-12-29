@@ -372,3 +372,117 @@ html{scroll-padding-bottom:132px}
 .cd-table th,.cd-table td{padding:6px 8px}
 .cd-log{padding:10px 12px}
 }
+
+/* ---- 表单优雅交互：分组卡 / toggle / sticky 保存条 / chip / segmented ---- */
+#cd-settings-form{background:none;border:0;padding:0;max-width:680px;gap:16px}
+.cd-group{background:var(--cd-surface);border:1px solid var(--cd-line);
+  border-radius:18px;padding:14px 18px 16px;display:grid;gap:14px}
+.cd-group h3{margin:0;font-size:13px;font-weight:700;color:var(--ttd-sub);
+  letter-spacing:.06em}
+.cd-group .cd-toggle-row{padding:2px 0}
+.cd-group .cd-toggle-row + .cd-toggle-row{border-top:1px solid var(--cd-line);
+  padding-top:12px}
+.cd-field{display:grid;gap:6px}
+.cd-field-label{font-size:14px;font-weight:600;color:var(--ttd-text)}
+.cd-field-label small{color:var(--ttd-sub);font-weight:400;font-size:12.5px}
+.cd-field .cd-hint{font-size:12.5px;color:var(--ttd-sub)}
+.cd-field-err{font-size:12.5px;color:#f87171}
+.cd-field-err[hidden]{display:none}
+.cd-form input.cd-invalid{border-color:#f87171}
+/* iOS 式 toggle：保留 checkbox 语义，视觉为开关 */
+.cd-form label.cd-toggle-row{display:flex;align-items:center;justify-content:space-between;
+  gap:16px;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.cd-toggle-text{display:grid;gap:1px;min-width:0}
+.cd-toggle-text b{font-size:15px;font-weight:600;color:var(--ttd-text)}
+.cd-toggle-text small{font-size:12.5px;color:var(--ttd-sub);line-height:1.45}
+.cd-switch{position:relative;flex:none;width:52px;height:32px}
+.cd-switch input{position:absolute;inset:0;width:100%;height:100%;margin:0;
+  opacity:0;cursor:pointer;z-index:2}
+.cd-switch i{position:absolute;inset:0;border-radius:99px;
+  background:color-mix(in srgb,var(--ttd-text,#e2e8f0) 22%,transparent);
+  transition:background .18s}
+.cd-switch i::after{content:"";position:absolute;top:2px;left:2px;width:28px;
+  height:28px;border-radius:50%;background:#fff;
+  box-shadow:0 2px 6px rgba(0,0,0,.28);transition:transform .18s}
+.cd-switch input:checked + i{background:#34c759}
+.cd-switch input:checked + i::after{transform:translateX(20px)}
+.cd-switch input:focus-visible + i{outline:2px solid var(--cd-primary);
+  outline-offset:2px}
+/* 密码显隐 */
+.cd-pw-wrap{position:relative}
+.cd-form .cd-pw-wrap input{padding-right:66px}
+.cd-pw-eye{position:absolute;right:6px;top:50%;transform:translateY(-50%);
+  border:0;background:none;color:var(--cd-primary);font-size:13.5px;
+  font-weight:600;padding:6px 8px;border-radius:8px;cursor:pointer}
+.cd-pw-eye:hover{background:var(--cd-primary-soft)}
+/* 清除手填 Token：小文字按钮式开关 */
+.cd-form label.cd-clear-toggle{display:inline-flex;justify-self:start;cursor:pointer}
+.cd-clear-toggle input{position:absolute;opacity:0;width:1px;height:1px}
+.cd-clear-toggle span{font-size:13px;color:var(--ttd-sub);
+  border:1px solid var(--cd-line);border-radius:99px;padding:5px 12px;
+  transition:color .15s,border-color .15s,background .15s}
+.cd-clear-toggle:has(input:checked) span{color:#f87171;
+  border-color:color-mix(in srgb,#f87171 55%,transparent);
+  background:color-mix(in srgb,#f87171 12%,transparent)}
+.cd-clear-toggle:has(input:focus-visible) span{
+  outline:2px solid var(--cd-primary);outline-offset:2px}
+/* 数字 stepper */
+.cd-stepper{display:flex;align-items:stretch;gap:8px;max-width:220px}
+.cd-stepper input{flex:1;min-width:0;text-align:center;
+  font-variant-numeric:tabular-nums;-moz-appearance:textfield;appearance:textfield}
+.cd-stepper input::-webkit-outer-spin-button,
+.cd-stepper input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.cd-stepper button{flex:none;width:44px;border:1px solid var(--cd-line);
+  background:var(--cd-surface-2);color:var(--ttd-text);border-radius:12px;
+  font-size:18px;font-weight:600;cursor:pointer;
+  -webkit-tap-highlight-color:transparent}
+.cd-stepper button:hover{border-color:var(--cd-primary);color:var(--cd-primary)}
+.cd-stepper button:active{opacity:.7}
+/* sticky 保存条：改动才出现 */
+.cd-save-bar{position:sticky;bottom:16px;z-index:5;display:flex;
+  align-items:center;justify-content:space-between;gap:14px;
+  padding:10px 12px 10px 18px;border-radius:16px;font-size:14px;font-weight:600;
+  color:var(--ttd-text);background:color-mix(in srgb,var(--ttd-bg,#0b1220) 82%,transparent);
+  backdrop-filter:blur(10px);border:1px solid var(--cd-line);
+  box-shadow:0 12px 32px rgba(0,0,0,.35)}
+.cd-save-bar[hidden]{display:none}
+.cd-save-bar .cd-btn[hidden]{display:none}
+/* 编辑订阅：标题 / 网盘 chip / 画质 segmented / select */
+.cd-edit-title{font-size:16px}
+.cd-disk-chips{display:flex;gap:8px;flex-wrap:wrap}
+.cd-form label.cd-disk-chip{display:inline-flex;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.cd-disk-chip input{position:absolute;opacity:0;width:1px;height:1px}
+.cd-disk-name{display:inline-flex;align-items:center;gap:6px;font-size:14.5px;
+  font-weight:600;color:var(--ttd-sub);border:1px solid var(--cd-line);
+  background:var(--cd-surface);border-radius:99px;padding:8px 16px;
+  transition:color .15s,border-color .15s,background .15s}
+.cd-disk-name small{font-size:11.5px;font-weight:400}
+.cd-disk-chip:has(input:checked) .cd-disk-name{color:var(--cd-primary);
+  border-color:var(--cd-primary);background:var(--cd-primary-soft)}
+.cd-disk-chip:has(input:checked) .cd-disk-name::before{content:"✓";
+  font-weight:700}
+.cd-disk-chip:has(input:focus-visible) .cd-disk-name{
+  outline:2px solid var(--cd-primary);outline-offset:2px}
+.cd-segmented{display:flex;gap:4px;padding:4px;background:var(--cd-surface);
+  border:1px solid var(--cd-line);border-radius:14px}
+.cd-segmented button{flex:1;border:0;background:none;color:var(--ttd-sub);
+  font-size:14.5px;font-weight:600;padding:9px 6px;border-radius:10px;
+  cursor:pointer;white-space:nowrap;transition:background .15s,color .15s;
+  -webkit-tap-highlight-color:transparent}
+.cd-segmented button.on{background:var(--cd-primary-soft);
+  color:var(--cd-primary);box-shadow:inset 0 0 0 1px var(--cd-primary)}
+.cd-visually-hidden{position:absolute!important;width:1px;height:1px;
+  opacity:0;pointer-events:none}
+.cd-form select.cd-select{appearance:none;-webkit-appearance:none;
+  padding-right:40px;cursor:pointer;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 16px center}
+@media(max-width:640px){
+.cd-group{padding:12px 14px 14px;border-radius:16px}
+.cd-segmented button{font-size:13.5px;padding:9px 2px}
+.cd-disk-name{padding:8px 13px}
+}
+@media(prefers-reduced-motion:reduce){
+.cd-switch i,.cd-switch i::after,.cd-segmented button,
+.cd-disk-name,.cd-clear-toggle span{transition:none}
+}
