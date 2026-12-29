@@ -8,7 +8,7 @@ def qual(res,tag=0,size=0):
     return {"res":res,"tag":tag,"size":size,"rank":(res,tag,0,0,0,0,0,size)}
 def test_version():
     j=json.loads((pathlib.Path(__file__).parents[1]/"plugin.json").read_text())
-    assert j["version"]=="1.10.43" and m.__version__=="1.10.43"
+    assert j["version"]=="1.10.44" and m.__version__=="1.10.44"
 def test_movie_new_then_skip_then_wash():
     i=info(); assert i["end"]==1 and i["is_complete"] and i["segments"]
     eps,have,prog,comp,quality={},{},{},{},{}
@@ -50,7 +50,7 @@ def test_movie_complete_unknown_not_stop():
 
 def test_round_once_and_sync_manual():
     src=(pathlib.Path(__file__).parents[1]/"plugin.py").read_text()
-    assert "_round_done" in src and "同步直跑" in src
+    assert "_round_done" in src and "后台跑" in src
     assert "/api/toolbox/plugins/ttd-chase-desk/run" not in src
 
 def test_movie_stop_default_on_can_off():

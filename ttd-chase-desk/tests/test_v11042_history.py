@@ -4,8 +4,8 @@ spec = importlib.util.spec_from_file_location('chase', root / 'plugin.py')
 mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
 
 def test_version():
-    assert json.loads((root/'plugin.json').read_text())['version'] == '1.10.43'
-    assert (root/'README.md').read_text().startswith('# 追更订阅 v1.10.43')
+    assert json.loads((root/'plugin.json').read_text())['version'] == '1.10.44'
+    assert (root/'README.md').read_text().startswith('# 追更订阅 v1.10.44')
 
 def test_run_stats():
     msg = ('追更完成：\nRe0·《广州风云》→115 网盘：来源Re0，候选17条，'

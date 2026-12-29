@@ -678,16 +678,20 @@ function confirmCheck(id) {
   $('#chk-ok').addEventListener('click', async (ev) => {
     if (ev.currentTarget.disabled) return;
     ev.currentTarget.disabled = true; // 防连点重复检查
+    // 秒反馈：先关弹窗、卡片切检查中，不等后端跑完
+    closeModal();
+    x.status = 'running';
+    mutationSeq++;
+    replaceCard(x);
+    TTD.notify('检查中：《' + x.title + '》，结果看运行记录', 'success');
     activeOps++;
     try {
       const r = await call('check_sub', { id: id });
-      closeModal();
-      x.status = 'running';
-      mutationSeq++;
-      replaceCard(x);
-      TTD.notify(r.message, 'success');
-      // 稍后只静默刷订阅列表看结果（弹窗/输入中会自动跳过，等自动刷新）
-      setTimeout(() => refreshSubs(), 4000);
+      if (r.message && r.message.indexOf('已开始检查') !== 0)
+        TTD.notify(r.message, 'success');
+      // 后台跑完静默刷列表/记录看结果
+      setTimeout(() => refreshSubs(), 6000);
+      setTimeout(() => refreshSubs(), 15000);
     } catch (e) { TTD.notify(e.message || '检查失败', 'error'); }
     finally { activeOps--; }
   });

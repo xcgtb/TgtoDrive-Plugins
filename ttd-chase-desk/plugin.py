@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.43"
+__version__ = "1.10.44"
 import contextlib
 import fcntl
 import hashlib
@@ -5951,15 +5951,40 @@ def _submit_all(params, context):
             '后台运行中，结果看运行记录' % len(active))
 
 
-def _submit_manual(params, context, only_sub=None):
-    """单部立即检查同步直跑。"""
+_CHECK_LOCKS = {}
+_CHECK_LOCKS_GUARD = None
+
+
+def _submit_manual(params, context, only_sub=None, title=''):
+    """单部立即检查后台跑，页面秒回短提示防卡顿；完整明细
+    （候选/来源/积分/跳过）由 run 写运行记录。同一部重复
+    点击不重复跑。"""
+    global _CHECK_LOCKS_GUARD
+    import threading
+    if _CHECK_LOCKS_GUARD is None:
+        _CHECK_LOCKS_GUARD = threading.Lock()
+    with _CHECK_LOCKS_GUARD:
+        lock = _CHECK_LOCKS.setdefault(only_sub, threading.Lock())
+    name = '《%s》' % title if title else '这部'
+    if not lock.acquire(blocking=False):
+        return '%s正在检查中，结果看运行记录（不会重复跑）' % name
     job_params = dict(params or {})
     job_params['manual_force'] = True
     job_params['_manual_flag_consumed'] = True
     if only_sub is not None:
         job_params['_only_sub'] = only_sub
-    r = run(job_params, context)
-    return (r or {}).get('message') or '已完成'
+
+    def _bg():
+        try:
+            run(job_params, context)
+        except Exception as exc:
+            _record_history(context, '立即检查%s失败：%s' % (name, exc))
+        finally:
+            lock.release()
+
+    threading.Thread(target=_bg, daemon=True,
+                     name='chase-check-%s' % only_sub).start()
+    return '已开始检查%s，后台运行中，结果看运行记录' % name
 
 
 def handle_page_action(action, payload, context):
@@ -6050,7 +6075,8 @@ def handle_page_action(action, payload, context):
             return {'message': '这部已完结已停止，未查未转'
                                '（关掉完结自动停止或点继续追更'
                                '手动恢复才继续）'}
-        msg = _submit_manual(params, context, only_sub=sid)
+        msg = _submit_manual(params, context, only_sub=sid,
+                             title=cur.get('title') or '')
         return {'message': msg}
     if action == 'search_media':
         return _search_media(params, payload)
