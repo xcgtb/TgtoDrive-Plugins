@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.37"
+__version__ = "1.10.38"
 import contextlib
 import fcntl
 import hashlib
@@ -111,8 +111,10 @@ def _known_end(info):
     return 0 if _is_complete_unknown(info) else ((info or {}).get('end') or 0)
 
 
-def _ep_text(season, e, complete_unknown=False):
-    """集数文案：哨兵一律显示全集（集数未知），不漏 999。"""
+def _ep_text(season, e, complete_unknown=False, movie=False):
+    """集数文案：电影显示正片；哨兵显示全集（集数未知），不漏 999。"""
+    if movie:
+        return '正片'
     if complete_unknown or e == COMPLETE_UNKNOWN_EP:
         return ('S%02d全集（集数未知）' % season
                 if season is not None else '全集（集数未知）')
@@ -245,11 +247,13 @@ def _effective_quality(quality, sid, target, season):
                                     e.get('episode') or 0))
 
 
-def _have_text(have, sid, target, complete=None):
+def _have_text(have, sid, target, complete=None, sub=None):
     m = _have_map(have, sid, target)
     cm = _complete_map(complete, sid, target)
     if not m and not cm:
         return '暂无'
+    if _is_movie_sub(sub):
+        return '正片'
     parts = []
     for season in sorted(m, key=lambda s: (s is None, s or 0)):
         if season is None:
@@ -266,6 +270,19 @@ def _have_text(have, sid, target, complete=None):
         else:
             parts.append(_ep_text(season, COMPLETE_UNKNOWN_EP, True))
     return '、'.join(parts) or '暂无'
+
+
+def _latest_text(st, sub=None):
+    """运行记录最新集文案：电影正片，不写第1集/全集未知。"""
+    _ls, _le = (st or {}).get('latest') or (-1, 0)
+    if _is_movie_sub(sub):
+        return '正片' if (_le or (st or {}).get('latest_complete')) \
+            else '集数未知'
+    latest = _ep_text(_ls if _ls >= 0 else None, _le) if _le else '集数未知'
+    if (st or {}).get('latest_complete'):
+        latest = (latest + '、全集（集数未知）'
+                  if _le else '全集（集数未知）')
+    return latest
 
 
 def _pref_rank(obj, pref):
@@ -3308,7 +3325,7 @@ def chase_fix(params, context=None):
                 'count': 0, 'latest': (-1, 0), 'sources': set(),
                 'reasons': {}, 'min_pts': None, 'cap': _cap,
                 'have': _have_text(have, _sid, _rule['target_provider'],
-                                   complete)}
+                                   complete, sub=_sub)}
     def _reason(st, why):
         st['reasons'][why] = st['reasons'].get(why, 0) + 1
     for c in cands:
@@ -3340,7 +3357,8 @@ def chase_fix(params, context=None):
                 'count': 0, 'latest': (-1, 0), 'sources': set(),
                 'reasons': {}, 'min_pts': None,
                 'cap': _cap_for(subs[sid], rule),
-                'have': _have_text(have, sid, target, complete)})
+                'have': _have_text(have, sid, target, complete,
+                                   sub=subs[sid])})
             st['count'] += 1
             _season = _season_key(info['season'])
             if _is_complete_unknown(info):
@@ -3433,7 +3451,7 @@ def chase_fix(params, context=None):
                 if target not in ('115', '123', 'guangya'):
                     continue
                 st = {'count': 0, 'latest': (-1, 0), 'reasons': {},
-                      'have': _have_text(have, sid, target, complete)}
+                      'have': _have_text(have, sid, target, complete, sub=sub)}
                 pansou_detail[(sid, target)] = st
                 pref = {**_pref_dict(sub), **_pref_dict(rule)}
                 for row in rows:
@@ -3540,7 +3558,7 @@ def chase_fix(params, context=None):
                 if target not in ('115', '123', 'guangya'):
                     continue
                 st = {'count': 0, 'latest': (-1, 0), 'reasons': {},
-                      'have': _have_text(have, sid, target, complete)}
+                      'have': _have_text(have, sid, target, complete, sub=sub)}
                 juying_detail[(sid, target)] = st
                 pref = {**_pref_dict(sub), **_pref_dict(rule)}
                 for row in rows:
@@ -3833,13 +3851,8 @@ def chase_fix(params, context=None):
                 'count': 0, 'latest': (-1, 0), 'sources': set(),
                 'reasons': {}, 'min_pts': None,
                 'cap': _cap_for(sub, rule),
-                'have': _have_text(have, sid, target, complete)}
-            _ls, _le = st['latest']
-            latest = _ep_text(_ls if _ls >= 0 else None, _le) \
-                if _le else '集数未知'
-            if st.get('latest_complete'):
-                latest = (latest + '、全集（集数未知）'
-                          if _le else '全集（集数未知）')
+                'have': _have_text(have, sid, target, complete, sub=sub)}
+            latest = _latest_text(st, sub)
             src = '、'.join(sorted(st['sources'])) or 'Re0'
             pts_txt = ('新集候选最低%s分，上限%s分'
                        % (st['min_pts'], st['cap'])
@@ -3865,12 +3878,7 @@ def chase_fix(params, context=None):
     for (sid, target) in sorted(pansou_detail):
         sub = subs[sid]
         st = pansou_detail[(sid, target)]
-        _ls, _le = st['latest']
-        latest = _ep_text(_ls if _ls >= 0 else None, _le) \
-            if _le else '集数未知'
-        if st.get('latest_complete'):
-            latest = (latest + '、全集（集数未知）'
-                      if _le else '全集（集数未知）')
+        latest = _latest_text(st, sub)
         if (sid, target) in transfer_result and \
                 transfer_result[(sid, target)].startswith('盘搜'):
             result = transfer_result[(sid, target)]
@@ -3892,12 +3900,7 @@ def chase_fix(params, context=None):
     for (sid, target) in sorted(juying_detail):
         sub = subs[sid]
         st = juying_detail[(sid, target)]
-        _ls, _le = st['latest']
-        latest = _ep_text(_ls if _ls >= 0 else None, _le) \
-            if _le else '集数未知'
-        if st.get('latest_complete'):
-            latest = (latest + '、全集（集数未知）'
-                      if _le else '全集（集数未知）')
+        latest = _latest_text(st, sub)
         if (sid, target) in transfer_result and \
                 transfer_result[(sid, target)].startswith('聚影'):
             result = transfer_result[(sid, target)]
@@ -4058,6 +4061,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                         for k, v in _eps_by_season.items()},
                     'segments': _segs,
                     'complete_unknown': _comp_unknown,
+                    'movie': bool((info or {}).get('movie')
+                                  or _is_movie_sub(sub)),
                     'share_url': url, 'access_code': code,
                     'at': int(time.time())})
         ent['transfer_attempts'] = (
@@ -4165,7 +4170,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                        or bool(_ent.get('complete_unknown')))
         if _ep_unknown:
             _ep = COMPLETE_UNKNOWN_EP
-        _ep_txt = _ep_text(_season, _ep, _ep_unknown)
+        _ep_txt = _ep_text(_season, _ep, _ep_unknown,
+                           movie=_is_movie_sub(_sub))
         _desc = ('栖影·《%s》→%s：待转存%s（已解锁链接）'
                  % ((_sub or {}).get('title') or '订阅',
                     disk_label.get(_target, _target), _ep_txt))
@@ -4596,11 +4602,12 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                     return False
                 return _k != 'skip'
             new = [c for c in cands if _is_new(c)]
-            have_txt = _have_text(have, sid, target, complete)
+            have_txt = _have_text(have, sid, target, complete, sub=sub)
             if not new:
                 top = cands[0] if cands else None
                 top_txt = (_ep_text(top[0], top[1],
-                                    _is_complete_unknown(top[5]))
+                                    _is_complete_unknown(top[5]),
+                                    movie=bool(top[5].get('movie')))
                            if top else '第0集')
                 lines.append('栖影·《%s》→%s：来源栖影，候选%d条，'
                              '最新%s，已有%s，上限%s分；无新集，跳过'
@@ -4735,6 +4742,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                         sub=sub)[1])),
                 'segments': info.get('segments') or [],
                 'complete_unknown': _is_complete_unknown(info),
+                'movie': bool(info.get('movie')),
                 'points': (ent or {}).get('points') or 0,
                 'points_listed': price, 'share_url': '', 'access_code': '',
                 'transferred': False, 'unlock_state': 'attempting',
@@ -5192,6 +5200,13 @@ def _history(params, context):
         rows = []
     if not isinstance(rows, list):
         rows = []
+    movie_ids = {}
+    try:
+        for _s in _rows(_page_req(params, '/api/media/subscriptions')):
+            if _is_movie_sub(_s):
+                movie_ids[_s.get('id')] = True
+    except Exception:
+        movie_ids = {}
     ledger_rows = []
     try:
         ledger = json.loads(
@@ -5214,6 +5229,8 @@ def _history(params, context):
                         or ent.get('complete_unknown')),
                     'points': ent.get('points'),
                     'transferred': bool(ent.get('transferred')),
+                    'movie': bool(ent.get('movie') or movie_ids.get(
+                        ent.get('subscription_id'))),
                     'subscription_id': ent.get('subscription_id')})
         ledger_rows.sort(key=lambda x: x.get('at') or 0, reverse=True)
     body = []
@@ -5232,7 +5249,9 @@ def _history(params, context):
         except Exception:
             by_run = {}
         for h in hist:
-            details = [_cand_detail(c) for c in sorted(
+            details = [_cand_detail(c, movie=bool(
+                movie_ids.get(c.get('subscription_id'))
+                or movie_ids.get(h.get('subscription_id')))) for c in sorted(
                 by_run.get(h.get('id')) or [],
                 key=lambda c: (c.get('status') != 'transferred',
                                c.get('status') != 'failed'))]
@@ -5262,13 +5281,15 @@ def _source_label(source):
     return s or '未知来源'
 
 
-def _cand_detail(c):
+def _cand_detail(c, movie=False):
     """候选逐条明细（运行记录显示）：来源/集数/积分/状态，
     拼不到的如实未知，不编跳过原因。"""
     cand = c.get('candidate') or {}
     info = _cand_episode(c)
     season, start, end = info['season'], info['start'], info['end']
-    if end and end != 999:
+    if movie:
+        ep = '正片'
+    elif end and end != 999:
         ep = ('S%02d' % season if season else '') + (
             'E%02d-E%02d' % (start, end) if start and start != end
             else '第%d集' % end)

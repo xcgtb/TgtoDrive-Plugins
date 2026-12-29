@@ -248,23 +248,23 @@ function renderHistory(h) {
     }).join('') + '</div>';
   }
   if (ledger.length) {
-    const titles = {};
-    ((data && data.subs) || []).forEach((x) => { titles[x.id] = x.title; });
+    const titles = {}, types = {};
+    ((data && data.subs) || []).forEach((x) => { titles[x.id] = x.title; types[x.id] = x.media_type; });
     html += '<div class="cd-sec">栖影解锁账本</div><div class="cd-logs">' +
-      ledger.map((e) => '<div class="cd-log" data-expand><div class="cd-log-head"><b>' +
+      ledger.map((e) => { const isMovie = e.movie || types[e.subscription_id] === 'movie';
+        const epTxt = isMovie ? '正片' : e.complete_unknown ? '全集（集数未知）' : e.episode > 0
+          ? (e.season ? 'S' + String(e.season).padStart(2, '0') + 'E' + e.episode : '第 ' + e.episode + ' 集') : '集数未知';
+        return '<div class="cd-log" data-expand><div class="cd-log-head"><b>' +
         esc(titles[e.subscription_id] || '订阅') + '</b>' +
         '<span class="cd-badge' + (e.transferred ? ' on' : ' warn') + '"><i></i>' +
         (e.transferred ? '已转存' : '待转存') + '</span><time>' +
         esc(fmtTime(e.at)) + '</time>' + chev + '</div><p>' +
-        esc(DISKS[e.target] || e.target || '') + ' ' + (e.complete_unknown
-          ? '全集（集数未知）' : e.episode > 0
-          ? (e.season ? 'S' + String(e.season).padStart(2, '0') + 'E' + e.episode : '第 ' + e.episode + ' 集')
-          : '集数未知') +
-        ' 集 · ' + (e.points || 0) + ' 分</p>' +
+        esc(DISKS[e.target] || e.target || '') + ' ' + epTxt +
+        (isMovie ? ' · ' : ' 集 · ') + (e.points || 0) + ' 分</p>' +
         detail([['时间', fmtTime(e.at)], ['网盘', DISKS[e.target] || e.target || ''],
-          ['集数', e.complete_unknown ? '全集（集数未知）' : e.episode > 0 ? (e.season ? 'S' + String(e.season).padStart(2, '0') + 'E' + e.episode : '第 ' + e.episode + ' 集') : '未知'],
+          [isMovie ? '内容' : '集数', isMovie ? '正片' : e.complete_unknown ? '全集（集数未知）' : e.episode > 0 ? (e.season ? 'S' + String(e.season).padStart(2, '0') + 'E' + e.episode : '第 ' + e.episode + ' 集') : '未知'],
           ['积分', (e.points || 0) + ' 分'],
-          ['状态', e.transferred ? '已转存' : '待转存']]) + '</div>').join('') + '</div>';
+          ['状态', e.transferred ? '已转存' : '待转存']]) + '</div>'; }).join('') + '</div>';
   }
   if (body.length) {
     html += '<div class="cd-sec">本体订阅检查记录</div><div class="cd-logs">' +
