@@ -103,7 +103,8 @@ class CommandTest(unittest.TestCase):
         out = plugin.resolve_resource(
             {"url": "https://115.com/s/abc", "password": "1234"},
             "transfer", self.ctx())
-        self.assertEqual(out, {"share_url": "https://115.com/s/abc",
+        self.assertEqual(out, {"share_url": "https://115.com/s/abc?password=1234",
+                               "provider": "115",
                                "points_spent": 0, "password": "1234"})
         magnet = "magnet:?xt=urn:btih:0123456789abcdef"
         out = plugin.resolve_resource(

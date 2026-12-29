@@ -312,7 +312,7 @@ class TestH2Resolve(Base):
         self.detail = row(unlock_points=5)
         out = self.resolve(self.item(points_known=False, unlock_points=0),
                            max_points=10)
-        self.assertEqual(out["share_url"], "https://115.com/s/abc")
+        self.assertEqual(out["share_url"], "https://115.com/s/abc?password=1234")
         self.assertEqual(len(self.unlock_calls), 1)
         self.assertEqual(self.unlock_calls[0][2], {"max_points": 5})
 
