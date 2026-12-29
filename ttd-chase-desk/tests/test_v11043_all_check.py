@@ -4,8 +4,8 @@ spec = importlib.util.spec_from_file_location('chase', root / 'plugin.py')
 mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
 
 def test_version():
-    assert json.loads((root/'plugin.json').read_text())['version'] == '1.10.65'
-    assert (root/'README.md').read_text().startswith('# 追更订阅 v1.10.65')
+    assert json.loads((root/'plugin.json').read_text())['version'] == '1.10.66'
+    assert (root/'README.md').read_text().startswith('# 追更订阅 v1.10.66')
     assert '全部检查' in (root/'page.html').read_text()
     assert '检查到期' not in (root/'page.html').read_text()
 
@@ -25,7 +25,7 @@ def test_all_active_background_paused_skipped():
             {'id': 3, 'title': 'c', 'enabled': True}])
     mod.chase_fix = fake
     try:
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:  # 分离子进程可能晚写 job 文件
             ctx = {'data_dir': td, 'params': {'token': 't'}}
             t0 = time.time()
             out = mod.handle_page_action('run_now', {}, ctx)
@@ -45,7 +45,7 @@ def test_none_active_no_run():
     _setup([{'id': 2, 'title': 'b', 'enabled': False}])
     mod.chase_fix = lambda p, c: (_ for _ in ()).throw(AssertionError('不应跑'))
     try:
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:  # 分离子进程可能晚写 job 文件
             out = mod.handle_page_action(
                 'run_now', {}, {'data_dir': td, 'params': {'token': 't'}})
             assert '暂无追更中' in out['message']

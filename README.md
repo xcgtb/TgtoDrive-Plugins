@@ -5,7 +5,7 @@ TgtoDrive（TTD）插件合集，作者 β（电视直播原仓库 xcgtb/tgto-ap
 | 插件 | 版本 | 干什么的 | 下载 |
 |---|---|---|---|
 | [栖影 HDHaven](ttd-hdhaven/) | v0.7.27 | 栖影资源站适配：影视探索搜 115/光鸭/ED2K/磁力并转存或离线，含每日签到、基础配置设置卡与机器人 `/hdhaven` 搜片。 | [ttd-hdhaven-v0.7.27.zip](releases/ttd-hdhaven-v0.7.27.zip) |
-| [追更订阅](ttd-chase-desk/) | v1.10.65 | 追剧自动搜新集转存，补缺口不漏集、追新第一、同集杜比4K>4K HDR>4K>1080p，115/光鸭/123 可多选，可联动栖影/盘搜/聚影，自动心跳。 | [ttd-chase-desk-v1.10.65.zip](releases/ttd-chase-desk-v1.10.65.zip) |
+| [追更订阅](ttd-chase-desk/) | v1.10.66 | 追剧自动搜新集转存，补缺口不漏集、追新第一、同集杜比4K>4K HDR>4K>1080p，115/光鸭/123 可多选，可联动栖影/盘搜/聚影，自动心跳。 | [ttd-chase-desk-v1.10.66.zip](releases/ttd-chase-desk-v1.10.66.zip) |
 | [聚影 Juying](ttd-juying/) | v1.1.12 | 聚影资源站适配（作者 G od、执风）：影视探索搜聚影资源（来源按插件开关）并转存，机器人 /juying 搜片点选，含自动心跳签到；Key/令牌只在实用工具填，侧栏只看已保存/未填。 | [ttd-juying-v1.1.12.zip](releases/ttd-juying-v1.1.12.zip) |
 | [随机选片转盘](ttd-wheel/) | v0.7.8 | 最近入库抽 8 部上海报转盘，停哪部看哪部，只读不转存、无需令牌。 | [ttd-wheel-v0.7.8.zip](releases/ttd-wheel-v0.7.8.zip) |
 | [盘搜 PanSou](ttd-pansou/) | v0.2.20 | 盘搜资源接入影视探索+侧边栏搜索（作者 β）：来源只由右上角设置开关决定（关掉隐藏、打开弹出），检索115/123/光鸭/磁力/ED2K并转存，服务地址自动读本体配置，令牌只在实用工具配、侧栏标注已保存/未填。 | [ttd-pansou-v0.2.20.zip](releases/ttd-pansou-v0.2.20.zip) |

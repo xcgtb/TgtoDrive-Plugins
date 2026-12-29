@@ -7,7 +7,9 @@ css = (root / 'page.css').read_text()
 
 
 def test_settings_grouped_toggles_ids_kept():
-    assert '总开关与联动' in js and '积分与令牌' in js
+    assert '总开关与联动' in js
+    assert '积分与令牌' not in js  # 令牌只在实用工具，侧栏隐藏
+    assert '令牌配置只在实用工具，侧栏隐藏令牌区' in js
     assert 'cd-group' in js and '.cd-group' in css
     # iOS 式 toggle 保留 input checkbox 语义与原 id
     assert "toggleRow('set-enabled'" in js
@@ -21,26 +23,27 @@ def test_settings_grouped_toggles_ids_kept():
 def test_save_bar_dirty_only():
     assert 'cd-save-bar' in js and '有未保存改动' in js
     assert 'id="cd-save-bar" hidden' in js  # 未改动隐藏
-    assert 'savedSnapshot' in js and 'snapshot() !== savedSnapshot' in js
-    assert "form.addEventListener('input', updateSaveBar)" in js
-    assert "form.addEventListener('change', updateSaveBar)" in js
-    assert '已保存 ✓' in js  # 保存成功短提示后恢复隐藏
-    assert 'position:sticky' in css and '.cd-save-bar[hidden]' in css
+    assert 'savedSnap' in js and 'saveBar.hidden=(snap()===savedSnap)' in js
+    assert "form.addEventListener('change',refreshSaveBar)" in js
+    assert 'cd-save-revert' in js  # 可撤销改动
+    assert "TTD.notify('已保存'" in js  # 保存成功短提示后恢复隐藏
+    assert '.cd-save-bar{position:fixed' in css and '.cd-save-bar[hidden]' in css
 
 
 def test_password_eye_and_clear_toggle():
     assert 'data-pw-toggle' in js and 'cd-pw-eye' in js
     assert "input.type = show ? 'text' : 'password'" in js
-    assert "passwordField('set-token'" in js
-    assert "passwordField('set-hd-token'" in js
-    assert 'cd-clear-toggle' in js and 'id="set-hd-clear"' in js
+    assert 'function passwordField(' in js  # 组件保留，侧栏不再渲染令牌框
+    assert '<input type="hidden" id="set-token"' in js
+    assert '<input type="hidden" id="set-hd-token"' in js
+    assert 'id="set-hd-clear" hidden' in js
     assert '.cd-clear-toggle:has(input:checked)' in css
 
 
 def test_points_stepper_validation():
     assert 'cd-stepper' in js and 'data-step=' in js
     assert 'inputmode="numeric"' in js and 'data-nonneg' in js
-    assert "pointsField('set-hd-points'" in js
+    assert '<input type="hidden" id="set-hd-points"' in js  # 全局上限侧栏隐藏
     assert "pointsField('ed-points'" in js
     assert '请输入非负整数' in js and 'cd-field-err' in js
     # 非法不提交：设置/编辑/新增三处保存前校验

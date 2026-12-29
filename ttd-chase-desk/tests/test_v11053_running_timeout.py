@@ -5,8 +5,8 @@ m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 
 def test_version():
     j = json.loads((root / 'plugin.json').read_text())
-    assert j['version'] == '1.10.65' and m.__version__ == '1.10.65'
-    assert (root / 'README.md').read_text().startswith('# 追更订阅 v1.10.65')
+    assert j['version'] == '1.10.66' and m.__version__ == '1.10.66'
+    assert (root / 'README.md').read_text().startswith('# 追更订阅 v1.10.66')
 
 def test_expire_over_5min_only():
     now = int(time.time())
@@ -47,6 +47,6 @@ def test_checking_text_dynamic_sources():
 
 def test_source_and_lock_timeout_guards():
     src = (root / 'plugin.py').read_text()
-    assert 'timeout=30' in src and '_deadline = _t2.time() + 90' in src
+    assert '_deadline = search_started + 30' in src  # 来源整轮30秒超时
     assert '_ALL_CHECK_STARTED' in src and '_CHECK_STARTED' in src
     assert '旧线程超5分钟视为中断，换锁放行' in src
