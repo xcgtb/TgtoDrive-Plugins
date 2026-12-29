@@ -1,166 +1,173 @@
 {
-  "author": "β",
-  "description": "剧集按季集齐后生成分享 STRM。",
-  "entry": "plugin.py",
-  "id": "ttd-share-gate",
-  "inputs": [
+ "author": "β",
+ "description": "剧集按季集齐后生成分享 STRM。",
+ "entry": "plugin.py",
+ "id": "ttd-share-gate",
+ "inputs": [
+  {
+   "default": "scheduled",
+   "label": "运行动作",
+   "name": "action",
+   "options": [
     {
-      "default": "scheduled",
-      "label": "运行动作",
-      "name": "action",
-      "options": [
-        {
-          "label": "手动守门检查（立即）",
-          "value": "check"
-        },
-        {
-          "label": "定时守门检查（按间隔）",
-          "value": "scheduled"
-        },
-        {
-          "label": "查看守门记录",
-          "value": "status"
-        }
-      ],
-      "type": "select",
-      "help": "保存保持「定时守门检查」，心跳每 5 分钟按间隔跑；立即检查点侧栏按钮。"
+     "label": "手动守门检查（立即）",
+     "value": "check"
     },
     {
-      "help": "实用工具 → OpenAPI 创建。",
-      "label": "OpenAPI令牌（必填）",
-      "name": "token",
-      "type": "password"
+     "label": "定时守门检查（按间隔）",
+     "value": "scheduled"
     },
     {
-      "help": "填真目录 ID 或路径，如 影视媒体库/剧集。",
-      "label": "监控目录（真目录，只填这一个）",
-      "name": "staging_folder_id",
-      "type": "text"
-    },
-    {
-      "help": "勿填，插件自动读本体中转空目录。",
-      "label": "本体中转目录（自动读取，勿填）",
-      "name": "target_folder_id",
-      "type": "text"
-    },
-    {
-      "default": 30,
-      "help": "心跳/定时检查最小间隔，手动立即检查不受限。",
-      "label": "检查间隔（分钟）",
-      "name": "interval_minutes",
-      "type": "number"
-    },
-    {
-      "default": true,
-      "label": "启用守门",
-      "name": "enabled",
-      "type": "boolean"
-    },
-    {
-      "default": true,
-      "help": "开：按季集齐才放行；关：有视频直放。",
-      "label": "检查完整性",
-      "name": "check_completeness",
-      "type": "boolean"
-    },
-    {
-      "default": true,
-      "help": "含本地普通STRM/字幕/附属；关则不清理。",
-      "label": "启用清理",
-      "name": "cleanup_enabled",
-      "type": "boolean"
-    },
-    {
-      "default": true,
-      "help": "开：自有分享覆盖集数换自有strm+字幕附属；关：保留原引用。",
-      "label": "自有分享优先",
-      "name": "self_share_priority",
-      "type": "boolean"
-    },
-    {
-      "default": 10,
-      "help": "无视频且无变化满此分钟才删。",
-      "label": "无视频无变化清理（分钟）",
-      "name": "cleanup_delay_minutes",
-      "type": "number"
-    },
-    {
-      "help": "留空按本体映射自动找。",
-      "label": "本地普通strm库路径（可空）",
-      "name": "local_strm_root",
-      "type": "text"
-    },
-    {
-      "default": false,
-      "label": "演练模式（只判断不移动不删除）",
-      "name": "dry_run",
-      "type": "boolean"
-    },
-    {
-      "default": false,
-      "help": "监控目录本身就是单个片目时才开；不开则根目录永不整体移动，散装视频按文件识别。",
-      "label": "监控目录是单个片目（整体移动）",
-      "name": "single_item_mode",
-      "type": "boolean"
-    },
-    {
-      "default": "",
-      "help": "留空读本体已配地址。",
-      "label": "Emby地址",
-      "name": "emby_url",
-      "type": "text"
-    },
-    {
-      "help": "留空读本体已配密钥，勿分享。",
-      "label": "Emby API密钥（可空）",
-      "name": "emby_api_key",
-      "type": "password"
-    },
-    {
-      "help": "留空读本体路径映射。",
-      "label": "Emby侧strm根路径",
-      "name": "emby_path_prefix",
-      "type": "text"
-    },
-    {
-      "help": "留空自动认。",
-      "label": "本机strm根路径（可空）",
-      "name": "emby_host_prefix",
-      "type": "text"
+     "label": "查看守门记录",
+     "value": "status"
     }
-  ],
-  "name": "完整性守门分享",
-  "schema_version": 1,
-  "timeout": 600,
-  "ui": {
-    "components": [
-      {
-        "style": {
-          "tone": "warning"
-        },
-        "text": "监控填真目录，中转用本体空目录，先演练再真实运行。",
-        "type": "alert"
-      }
-    ],
-    "layout": "stack"
+   ],
+   "type": "select",
+   "help": "保存保持「定时守门检查」，心跳每 5 分钟按间隔跑；立即检查点侧栏按钮。"
   },
-  "version": "0.3.19",
-  "sidebar": {
-    "label": "守门分享",
-    "icon": "🛡️",
-    "group": "影视发现",
-    "order": 13,
-    "page_js": "page.js",
-    "page_html": "page.html",
-    "page_css": "page.css",
-    "actions": [
-      "get_settings",
-      "save_settings",
-      "run_now",
-      "records"
-    ]
+  {
+   "help": "实用工具 → OpenAPI 创建。",
+   "label": "OpenAPI令牌（必填）",
+   "name": "token",
+   "type": "password"
   },
-  "heartbeat": {
-    "cron": "*/5 * * * *"
+  {
+   "help": "填真目录 ID 或路径，如 影视媒体库/剧集。",
+   "label": "监控目录（真目录，只填这一个）",
+   "name": "staging_folder_id",
+   "type": "text"
+  },
+  {
+   "help": "勿填，插件自动读本体中转空目录。",
+   "label": "本体中转目录（自动读取，勿填）",
+   "name": "target_folder_id",
+   "type": "text"
+  },
+  {
+   "default": 30,
+   "help": "心跳/定时检查最小间隔，手动立即检查不受限。",
+   "label": "检查间隔（分钟）",
+   "name": "interval_minutes",
+   "type": "number"
+  },
+  {
+   "default": true,
+   "label": "启用守门",
+   "name": "enabled",
+   "type": "boolean"
+  },
+  {
+   "default": true,
+   "help": "开：按季集齐才放行；关：有视频直放。",
+   "label": "检查完整性",
+   "name": "check_completeness",
+   "type": "boolean"
+  },
+  {
+   "default": true,
+   "help": "含本地普通STRM/字幕/附属；关则不清理。",
+   "label": "启用清理",
+   "name": "cleanup_enabled",
+   "type": "boolean"
+  },
+  {
+   "default": true,
+   "help": "开：自有分享覆盖集数换自有strm+字幕附属；关：保留原引用。",
+   "label": "自有分享优先",
+   "name": "self_share_priority",
+   "type": "boolean"
+  },
+  {
+   "default": 30,
+   "help": "自有优先旧strm备份保留天数，超期自动删；0不清理。",
+   "label": "旧strm备份保留（天）",
+   "name": "backup_retention_days",
+   "type": "number"
+  },
+  {
+   "default": 10,
+   "help": "无视频且无变化满此分钟才删。",
+   "label": "无视频无变化清理（分钟）",
+   "name": "cleanup_delay_minutes",
+   "type": "number"
+  },
+  {
+   "help": "留空按本体映射自动找。",
+   "label": "本地普通strm库路径（可空）",
+   "name": "local_strm_root",
+   "type": "text"
+  },
+  {
+   "default": false,
+   "label": "演练模式（只判断不移动不删除）",
+   "name": "dry_run",
+   "type": "boolean"
+  },
+  {
+   "default": false,
+   "help": "监控目录本身就是单个片目时才开；不开则根目录永不整体移动，散装视频按文件识别。",
+   "label": "监控目录是单个片目（整体移动）",
+   "name": "single_item_mode",
+   "type": "boolean"
+  },
+  {
+   "default": "",
+   "help": "留空读本体已配地址。",
+   "label": "Emby地址",
+   "name": "emby_url",
+   "type": "text"
+  },
+  {
+   "help": "留空读本体已配密钥，勿分享。",
+   "label": "Emby API密钥（可空）",
+   "name": "emby_api_key",
+   "type": "password"
+  },
+  {
+   "help": "留空读本体路径映射。",
+   "label": "Emby侧strm根路径",
+   "name": "emby_path_prefix",
+   "type": "text"
+  },
+  {
+   "help": "留空自动认。",
+   "label": "本机strm根路径（可空）",
+   "name": "emby_host_prefix",
+   "type": "text"
   }
+ ],
+ "name": "完整性守门分享",
+ "schema_version": 1,
+ "timeout": 600,
+ "ui": {
+  "components": [
+   {
+    "style": {
+     "tone": "warning"
+    },
+    "text": "监控填真目录，中转用本体空目录，先演练再真实运行。",
+    "type": "alert"
+   }
+  ],
+  "layout": "stack"
+ },
+ "version": "0.3.20",
+ "sidebar": {
+  "label": "守门分享",
+  "icon": "🛡️",
+  "group": "影视发现",
+  "order": 13,
+  "page_js": "page.js",
+  "page_html": "page.html",
+  "page_css": "page.css",
+  "actions": [
+   "get_settings",
+   "save_settings",
+   "run_now",
+   "records"
+  ]
+ },
+ "heartbeat": {
+  "cron": "*/5 * * * *"
+ }
 }

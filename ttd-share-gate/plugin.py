@@ -1,5 +1,5 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.19"
+__version__ = "0.3.20"
 LOGIC_VERSION = "0.3.17-recheck5"  # 判定逻辑版本：变化时旧判定缓存失效重判
 import copy, fcntl, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
@@ -1994,6 +1994,32 @@ def _local_aux_by_ep(local_dir):
                     by_ep.setdefault(k, []).append((aux, suffix))
     return by_ep
 
+
+def cleanup_old_backups(ctx, days, dry=False):
+    """删超期自有优先旧strm备份（backup-self-share/<时间-片名>），days<=0不清理。"""
+    try:
+        days = int(days)
+    except Exception:
+        days = 30
+    if days <= 0:
+        return 0
+    root = ctx.data_dir / "backup-self-share"
+    if not root.is_dir():
+        return 0
+    cutoff = time.time() - days * 86400
+    removed = 0
+    for child in list(root.iterdir()):
+        try:
+            if child.is_symlink() or not child.is_dir():
+                continue
+            if child.stat().st_mtime < cutoff:
+                if not dry:
+                    shutil.rmtree(child)
+                removed += 1
+        except Exception:
+            continue
+    return removed
+
 def apply_self_share_priority(ctx, name, info, before, state, local, dry,
                               changed=None):
     """自有优先：本体生成自有分享后，自有覆盖集数的旧引用（别人的分享）
@@ -3069,7 +3095,7 @@ def _page_extra(action, payload, context):
 
 
 # ---------- 侧边栏设置页（与插件表单同一份 settings.json） ----------
-_PAGE_FIELDS = [('action', 'select', 'scheduled', ['check', 'scheduled', 'status']), ('token', 'secret', '', None), ('staging_folder_id', 'text', '', None), ('target_folder_id', 'text', '', None), ('interval_minutes', 'number', 30, (1, 10080)), ('enabled', 'boolean', True, None), ('check_completeness', 'boolean', True, None), ('cleanup_enabled', 'boolean', True, None), ('self_share_priority', 'boolean', True, None), ('cleanup_delay_minutes', 'number', 10, (0, 10080)), ('local_strm_root', 'text', '', None), ('dry_run', 'boolean', False, None), ('single_item_mode', 'boolean', False, None), ('emby_url', 'text', '', None), ('emby_api_key', 'secret', '', None), ('emby_path_prefix', 'text', '', None), ('emby_host_prefix', 'text', '', None)]
+_PAGE_FIELDS = [('action', 'select', 'scheduled', ['check', 'scheduled', 'status']), ('token', 'secret', '', None), ('staging_folder_id', 'text', '', None), ('target_folder_id', 'text', '', None), ('interval_minutes', 'number', 30, (1, 10080)), ('enabled', 'boolean', True, None), ('check_completeness', 'boolean', True, None), ('cleanup_enabled', 'boolean', True, None), ('self_share_priority', 'boolean', True, None), ('backup_retention_days', 'number', 30, (0, 3650)), ('cleanup_delay_minutes', 'number', 10, (0, 10080)), ('local_strm_root', 'text', '', None), ('dry_run', 'boolean', False, None), ('single_item_mode', 'boolean', False, None), ('emby_url', 'text', '', None), ('emby_api_key', 'secret', '', None), ('emby_path_prefix', 'text', '', None), ('emby_host_prefix', 'text', '', None)]
 
 
 def _page_settings_path(context):
