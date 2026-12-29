@@ -439,7 +439,7 @@ html{scroll-padding-bottom:132px}
 .cd-stepper button:hover{border-color:var(--cd-primary);color:var(--cd-primary)}
 .cd-stepper button:active{opacity:.7}
 /* sticky 保存条：改动才出现 */
-.cd-save-bar{position:sticky;bottom:16px;z-index:5;display:flex;
+.cd-save-bar{position:sticky;bottom:calc(96px + env(safe-area-inset-bottom,0px));z-index:5;display:flex;
   align-items:center;justify-content:space-between;gap:14px;
   padding:10px 12px 10px 18px;border-radius:16px;font-size:14px;font-weight:600;
   color:var(--ttd-text);background:color-mix(in srgb,var(--ttd-bg,#0b1220) 82%,transparent);
@@ -523,3 +523,6 @@ html{scroll-padding-bottom:132px}
 .cd-hist-group:first-of-type{margin-top:4px}
 
 details.cd-cands{margin-top:8px}details.cd-cands>summary{cursor:pointer;font-size:13px;font-weight:600;padding:6px 2px;list-style:none}details.cd-cands>summary::-webkit-details-marker{display:none}details.cd-cands>summary::before{content:'▸ '}details.cd-cands[open]>summary::before{content:'▾ '}
+
+.cd-token-group{border-color:var(--cd-primary)}
+.cd-save-bar .cd-btn{padding:12px 28px;font-size:16px}

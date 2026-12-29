@@ -7,8 +7,8 @@ src = (root / "plugin.py").read_text()
 
 def test_version():
     j = json.loads((root / "plugin.json").read_text())
-    assert j["version"] == "1.10.57" and m.__version__ == "1.10.57"
-    assert (root / "README.md").read_text().startswith("# 追更订阅 v1.10.57")
+    assert j["version"] == "1.10.60" and m.__version__ == "1.10.60"
+    assert (root / "README.md").read_text().startswith("# 追更订阅 v1.10.60")
 
 def test_rounds_not_merged_candidates_not_summed():
     # 1分钟连查3轮，每轮候选60，显示不能累加成180
@@ -39,9 +39,43 @@ def test_manual_check_bypasses_candidate_cache():
     assert "900 if manual" not in src
     assert src.count("if not manual and hit.get('rows') is not None") == 2
     assert "手动检查不复用栖影缓存" in src
+def test_pw_toggle_only_with_input():
+    assert 'aria-pressed="false" hidden>显示</button>' in js
+    assert "btn.hidden = !pwInput.value" in js
+def test_token_and_save_prominent():
+    css = (root / "page.css").read_text()
+    assert js.index("令牌与积分") < js.index("总开关与联动")
+    assert 'id="cd-save-bar">' in js and "保存设置" in js
+    assert "bottom:calc(96px" in css
+def test_pansou_copy_and_hd_token_hidden():
+    assert "115 / 123 / 光鸭，免费" in js
+    assert "passwordField('set-hd-token'" not in js
+    assert '<input type="hidden" id="set-hd-token"' in js
+    # 后端盘搜确实接光鸭
+    assert "盘搜只查 115/123/光鸭" in src
 
 if __name__ == "__main__":
     test_version(); test_rounds_not_merged_candidates_not_summed()
     test_timeout_not_pretend_checked_all()
     test_manual_check_bypasses_candidate_cache()
+    test_pw_toggle_only_with_input()
+    test_token_and_save_prominent()
+    test_pansou_copy_and_hd_token_hidden()
     print("candidate count ok")
+
+def test_pw_toggle_only_with_input():
+    assert 'aria-pressed="false" hidden>显示</button>' in js
+    assert "btn.hidden = !pwInput.value" in js
+
+def test_token_and_save_prominent():
+    css = (root / "page.css").read_text()
+    assert js.index("令牌与积分") < js.index("总开关与联动")
+    assert 'id="cd-save-bar">' in js and "保存设置" in js
+    assert "bottom:calc(96px" in css
+
+def test_pansou_copy_and_hd_token_hidden():
+    assert "115 / 123 / 光鸭，免费" in js
+    assert "passwordField('set-hd-token'" not in js
+    assert '<input type="hidden" id="set-hd-token"' in js
+    # 后端盘搜确实接光鸭
+    assert "盘搜只查 115/123/光鸭" in src

@@ -640,9 +640,10 @@ function passwordField(id, title, placeholder, hint) {
     '">' + esc(title) + '</label>' +
     '<div class="cd-pw-wrap"><input type="password" id="' + id +
     '" placeholder="' + esc(placeholder) + '" autocomplete="off">' +
+    // 已保存令牌不回显，空输入时显示/隐藏按钮无意义：填了新令牌才出现
     '<button type="button" class="cd-pw-eye" data-pw-toggle="' + id +
     '" aria-label="显示或隐藏' + esc(title) +
-    '" aria-pressed="false">显示</button></div>' +
+    '" aria-pressed="false" hidden>显示</button></div>' +
     (hint ? '<small class="cd-hint">' + esc(hint) + '</small>' : '') +
     '</div>';
 }
@@ -675,6 +676,15 @@ function validateNonNeg(input) {
 function wireFormEnhancements(scope) {
   const box = scope || root;
   box.querySelectorAll('[data-pw-toggle]').forEach((btn) => {
+    const pwInput = root.querySelector('#' + btn.dataset.pwToggle);
+    if (pwInput) pwInput.addEventListener('input', () => {
+      btn.hidden = !pwInput.value;
+      if (!pwInput.value) {
+        pwInput.type = 'password';
+        btn.textContent = '显示';
+        btn.setAttribute('aria-pressed', 'false');
+      }
+    });
     btn.addEventListener('click', () => {
       const input = root.querySelector('#' + btn.dataset.pwToggle);
       if (!input) return;
@@ -718,13 +728,26 @@ function renderSettings() {
   $('#cd-summary').textContent = '插件设置';
   $('#cd-main').innerHTML =
     '<form class="cd-form cd-settings" id="cd-settings-form" novalidate>' +
+    '<section class="cd-group cd-token-group"><h3>令牌与积分' +
+    (s.token_saved ? ' · 令牌已保存' : ' · 令牌未填') + '</h3>' +
+    passwordField('set-token', 'OpenAPI 令牌',
+      s.token_saved ? '已保存，填新令牌可更换' : '必填，填入创建的令牌',
+      '追更必填：系统工具 → 实用工具 → OpenAPI 创建后填这里') +
+    pointsField('set-hd-points', '栖影全局积分上限',
+      s.hdhaven_global_max_points ?? 10,
+      '默认 10，改 0 只转免费。实际上限 = min(全局, 订阅, 规则)。') +
+    // 栖影 Token 一般不用填（自动复用栖影插件授权），设置页隐藏；
+    // 保留隐藏字段，后端兼容已保存的手填 Token，不清除不改动
+    '<input type="hidden" id="set-hd-token" value="">' +
+    '<input type="checkbox" id="set-hd-clear" hidden>' +
+    '</section>' +
     '<section class="cd-group"><h3>总开关与联动</h3>' +
     toggleRow('set-enabled', s.enabled !== false, '追更总开关',
       '关掉后心跳、立即追更、立即检查都不查不转') +
     toggleRow('set-hd-enabled', !!s.hdhaven_enabled, '栖影联动',
       '开启后栖影来源参与检查') +
     toggleRow('set-ps-enabled', s.pansou_enabled !== false, '盘搜联动',
-      '115 / 123，免费') +
+      '115 / 123 / 光鸭，免费') +
     toggleRow('set-jy-enabled', s.juying_enabled === true, '聚影联动',
       '默认关；有聚影号并已填 Key 再开 · 115 / 光鸭免费') +
     toggleRow('set-offline-enabled', s.offline_enabled === true, '离线兜底',
@@ -732,24 +755,11 @@ function renderSettings() {
     toggleRow('set-complete-stop', s.complete_auto_stop !== false,
       '完结自动停止', '全集转完自动停；关掉继续追更洗版') +
     '</section>' +
-    '<section class="cd-group"><h3>积分与令牌</h3>' +
-    passwordField('set-token', 'OpenAPI 令牌',
-      s.token_saved ? '已保存，填新令牌可更换' : '必填，填入创建的令牌',
-      '追更必填：系统工具 → 实用工具 → OpenAPI 创建后填这里') +
-    pointsField('set-hd-points', '栖影全局积分上限',
-      s.hdhaven_global_max_points ?? 10,
-      '默认 10，改 0 只转免费。实际上限 = min(全局, 订阅, 规则)。') +
-    passwordField('set-hd-token', '栖影 Token',
-      s.hdhaven_token_saved ? '已保存，留空不改' : '留空自动复用栖影插件授权',
-      '一般不用填') +
-    '<label class="cd-clear-toggle"><input type="checkbox" id="set-hd-clear">' +
-    '<span>清除手填栖影 Token</span></label>' +
-    '</section>' +
     timerCard(s) +
-    '<div class="cd-save-bar" id="cd-save-bar" hidden>' +
-    '<span id="cd-save-bar-text">有未保存改动</span>' +
-    '<button type="submit" class="cd-btn primary small" ' +
-    'id="cd-save-btn">保存</button></div></form>';
+    '<div class="cd-save-bar" id="cd-save-bar">' +
+    '<span id="cd-save-bar-text">改完点保存</span>' +
+    '<button type="submit" class="cd-btn primary" ' +
+    'id="cd-save-btn">保存设置</button></div></form>';
   const form = $('#cd-settings-form');
   wireFormEnhancements(form);
   // 脏检测：与打开/上次保存时的快照比对，改动才出现 sticky 保存条
@@ -772,7 +782,11 @@ function renderSettings() {
       $('#cd-save-btn').hidden = false;
       $('#cd-save-btn').disabled = false;
       bar.hidden = false;
-    } else if (!savedTimer) bar.hidden = true;
+    } else if (!savedTimer) {
+      $('#cd-save-bar-text').textContent = '改完点保存';
+      $('#cd-save-btn').hidden = false;
+      bar.hidden = false;
+    }
   };
   form.addEventListener('input', updateSaveBar);
   form.addEventListener('change', updateSaveBar);
