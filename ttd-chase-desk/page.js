@@ -369,7 +369,7 @@ function renderSettings() {
     (s.pansou_enabled === false ? '' : ' checked') + '> 盘搜联动（115/123，免费）</label></div>' +
     '<div class="cd-checks"><label><input type="checkbox" id="set-jy-enabled"' +
     (s.juying_enabled === true ? ' checked' : '') + '> 聚影联动（默认不勾选，有聚影号并已填 Key 再勾，115/光鸭免费）</label></div>' +
-    '<div class="field"><label><input type="checkbox" id="set-offline-enabled"' + (s.offline_enabled === true ? ' checked' : '') + '> 离线兜底（默认关，开后ED2K/磁力进排序，同集分享优先，提交到115）</label></div>' +
+    '<div class="field"><label><input type="checkbox" id="set-offline-enabled"' + (s.offline_enabled === true ? ' checked' : '') + '> 离线兜底（默认关，开后ED2K/磁力进排序，同集分享优先，提交到所选网盘）</label></div>' +
     '<div class="cd-checks"><label><input type="checkbox" id="set-complete-stop"' +
     (s.complete_auto_stop === false ? '' : ' checked') +
     '> 完结自动停止（全集转完自动停，关掉继续追更洗版）</label></div>' +

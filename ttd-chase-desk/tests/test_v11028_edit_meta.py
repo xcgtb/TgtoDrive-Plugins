@@ -1,4 +1,4 @@
-"""v1.10.28 回归：确认/编辑页季下拉读 TMDB、画质读 115 洗版、
+"""v1.10.29 回归：确认/编辑页季下拉读 TMDB、画质读 115 洗版、
 4K/1080P 优先真生效排序。"""
 import importlib.util, tempfile, unittest
 from pathlib import Path

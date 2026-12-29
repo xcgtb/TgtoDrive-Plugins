@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.32"
+__version__ = "1.10.33"
 import contextlib
 import fcntl
 import hashlib
@@ -689,6 +689,47 @@ def _offline_target_ok(url, target):
     if low.startswith('ed2k:'):
         return target in ('115', 'guangya')
     return False
+
+
+def _url_ledger_key(sid, target, url):
+    """盘搜/聚影账本键：订阅+目标网盘+链接分别记账，
+    同一磁力切网盘/换订阅不误判已转存。"""
+    return '%s|%s|%s' % (sid, target, url)
+
+
+def _normalize_url_ledger(ledger):
+    """旧账本只按链接记账：带订阅/网盘的按原 target 迁移到
+    复合键；归属不明的保留原键，查询时保守防重复。"""
+    out = {}
+    for key, ent in (ledger or {}).items():
+        if not isinstance(ent, dict):
+            out[key] = ent
+            continue
+        sid, target = ent.get('subscription_id'), ent.get('target')
+        if sid in (None, '') or not target:
+            out.setdefault(key, ent)
+            continue
+        prefix = '%s|%s|' % (sid, target)
+        new_key = key if str(key).startswith(prefix) \
+            else prefix + str(key)
+        old = out.get(new_key)
+        if not isinstance(old, dict) or ent.get('transferred'):
+            out[new_key] = ent
+    return out
+
+
+def _url_ledger_transferred(ledger, sid, target, url):
+    ent = (ledger or {}).get(_url_ledger_key(sid, target, url))
+    if isinstance(ent, dict) and ent.get('transferred'):
+        return True
+    # 旧记录兜底：网盘/订阅对得上（或不明）才算已转，
+    # 已转 115 的链接切到 123 不再被误跳。
+    ent = (ledger or {}).get(url)
+    if not isinstance(ent, dict) or not ent.get('transferred'):
+        return False
+    old_target, old_sid = ent.get('target'), ent.get('subscription_id')
+    return (not old_target or str(old_target) == str(target)) and \
+        (old_sid in (None, '') or str(old_sid) == str(sid))
 
 
 def _is_offline_row(row):
@@ -3112,6 +3153,7 @@ def chase_fix(params, context=None):
         pansou_ledger = {}
     if not isinstance(pansou_ledger, dict):
         pansou_ledger = {}
+    pansou_ledger = _normalize_url_ledger(pansou_ledger)
     for ent in pansou_ledger.values():
         if isinstance(ent, dict) and ent.get('transferred'):
             _pep = _ep_int(ent.get('episode')) or 0
@@ -3139,6 +3181,7 @@ def chase_fix(params, context=None):
         juying_ledger = {}
     if not isinstance(juying_ledger, dict):
         juying_ledger = {}
+    juying_ledger = _normalize_url_ledger(juying_ledger)
     for ent in juying_ledger.values():
         if isinstance(ent, dict) and ent.get('transferred'):
             _jep = _ep_int(ent.get('episode')) or 0
@@ -3346,7 +3389,7 @@ def chase_fix(params, context=None):
                         _reason(st, '该季已完结已停止'
                                 if auto_stop else '季号不符')
                         continue
-                    if (pansou_ledger.get(url) or {}).get('transferred'):
+                    if _url_ledger_transferred(pansou_ledger, sid, target, url):
                         _reason(st, '该链接已转存')
                         continue
                     sharer = (pref.get('sharer') or '').strip()
@@ -3447,7 +3490,7 @@ def chase_fix(params, context=None):
                         _reason(st, '该季已完结已停止'
                                 if auto_stop else '季号不符')
                         continue
-                    if (juying_ledger.get(url) or {}).get('transferred'):
+                    if _url_ledger_transferred(juying_ledger, sid, target, url):
                         _reason(st, '该链接已转存')
                         continue
                     sharer = (pref.get('sharer') or '').strip()
@@ -3584,6 +3627,11 @@ def chase_fix(params, context=None):
                     ep_txt += '（补缺口第%s集）' % '、'.join(
                         str(x) for x in _miss[:10])
             wash_txt = '洗版' if ent['wash'] else ''
+            if ent['kind'] in ('pansou', 'juying') and \
+                    _url_ledger_transferred(
+                        pansou_ledger if ent['kind'] == 'pansou'
+                        else juying_ledger, sid, target, ent['url']):
+                continue  # 本轮同订阅同网盘同链接已提交，不重复
             try:
                 if ent['kind'] in ('pansou', 'juying') and ent.get('offline'):
                     r = req('/api/media/resources/offline', 'POST',
@@ -3638,7 +3686,7 @@ def chase_fix(params, context=None):
                 _led_path = (pansou_ledger_path
                              if ent['kind'] == 'pansou'
                              else juying_ledger_path)
-                _led[ent['url']] = {
+                _led[_url_ledger_key(sid, target, ent['url'])] = {
                     'transferred': True, 'subscription_id': sid,
                     'target': target, 'season': ent['season'],
                     'episodes': sorted(_flatten_eps(

@@ -67,7 +67,7 @@ class Juying(Case):
             self.assertEqual('ab12', tr[0]['password'])
             self.assertIn('聚影·《嫁金钗》', msg)
             led = json.loads(Path(td, 'juying_ledger.json').read_text())
-            self.assertTrue(led['https://115.com/s/jy20']['transferred'])
+            self.assertTrue(led['17|115|https://115.com/s/jy20']['transferred'])  # v1.10.33 复合键
             # 第二轮账本防重复
             msg2, tr2, _ = self.run_chase(td, [jy(20, password='ab12')])
             self.assertEqual([], tr2, msg2)
@@ -152,7 +152,7 @@ class Juying(Case):
         meta = json.loads((ROOT / 'plugin.json').read_text())
         inp = [i for i in meta['inputs'] if i['name'] == 'juying_enabled']
         self.assertEqual(1, len(inp)); self.assertFalse(inp[0]['default'])
-        self.assertEqual('1.10.32', meta['version'])
+        self.assertEqual('1.10.33', meta['version'])
 
 if __name__ == '__main__':
     unittest.main()
