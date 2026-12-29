@@ -42,6 +42,9 @@ let subFilter = 'all', subQuery = '';
 let data = null;
 let settingsData = null; // 设置页单独读本地配置，不冒充订阅已加载
 let historyData = null;
+// 记录展开状态按稳定键保存：自动/强制刷新重建 DOM 时不折叠、不闪
+const histExpanded = new Set();
+const histCandExpanded = new Set();
 // 自动刷新/局部刷新状态：写操作进行中或刚完成时，自动刷新不覆盖本地结果
 let refreshing = false, activeOps = 0, mutationSeq = 0;
 let searchSeq = 0, searchTimer = null;
@@ -60,7 +63,7 @@ const fmtInterval = (m) => !m ? '默认间隔'
 function banner(s) {
   const el = $('#cd-banner');
   if (!s || s.token_saved) { el.hidden = true; return; }
-  el.innerHTML = '<b>未填 OpenAPI 令牌</b>，请到「设置」填写保存';
+  el.innerHTML = '<b>未填 OpenAPI 令牌</b>，请到实用工具「追更订阅」填写保存';
   el.hidden = false;
 }
 
@@ -370,7 +373,7 @@ function resultCell(result, reason) {
   return '<span class="cd-res' + cls + '">' + esc(result) + '</span>' +
     (reason ? '<small>' + esc(reason) + '</small>' : '');
 }
-function histDetail(it, titles, types) {
+function histDetail(it, titles, types, histKey) {
   const st = it.stats || {};
   const rows = [];
   const notes = [];
@@ -410,7 +413,10 @@ function histDetail(it, titles, types) {
           esc(list.reduce((n, d) => n + (d.points_num || 0), 0) + '分'),
           resultCell(done ? '已转存' : failed ? '转存失败' : '已跳过',
             '展开看候选')]);
-        candBlocks.push('<details class="cd-cands"><summary>' +
+        const candKey = (histKey || '') + '|' + src;
+        candBlocks.push('<details class="cd-cands" data-cand-key="' +
+          esc(candKey) + '"' + (histCandExpanded.has(candKey) ? ' open' : '') +
+          '><summary>' +
           esc(src + '候选 ' + list.length + ' 条（点开全看）') +
           '</summary>' + histTable(
             ['状态', '候选', '规格', '积分', '原因'],
@@ -528,20 +534,28 @@ function renderHistory(h) {
       }
       return it.title && it.title !== '到期检查' ? it.title : '追更记录';
     };
-    const logHtml = (head, badge, badgeCls, at, one, detailHtml) =>
-      '<div class="cd-log" data-expand><div class="cd-log-head"><b>' +
+    const logHtml = (head, badge, badgeCls, at, one, detailHtml, histKey) => {
+      const open = histExpanded.has(histKey);
+      return '<div class="cd-log' + (open ? ' open' : '') +
+      '" data-expand data-hist-key="' + esc(histKey) +
+      '"><div class="cd-log-head"><b>' +
       esc(head) + '</b>' +
       (badge && badge !== head
         ? '<span class="cd-badge' + badgeCls + '"><i></i>' + esc(badge) +
           '</span>' : '') +
       '<time>' + esc(fmtTime(at)) + '</time>' + chev + '</div>' +
       '<p class="cd-log-one">' + esc(one) + '</p>' +
-      '<div class="cd-log-detail" hidden>' + detailHtml + '</div></div>';
+      '<div class="cd-log-detail"' + (open ? '' : ' hidden') + '>' +
+      detailHtml + '</div></div>';
+    };
     const itemHtml = (it) => {
       const st = it.stats || {};
+      const histKey = [it.kind || '', it.id || it.at || '',
+        it._onlyTitle || headOf(it)].join('|');
       return logHtml(headOf(it), '',
         st.transferred ? ' on' : st.failed ? ' warn' : '',
-        it.at, histSummary(it), histDetail(it, titles, types));
+        it.at, histSummary(it), histDetail(it, titles, types, histKey),
+        histKey);
     };
     const byTitle = new Map();
     for (const it of expandHistByTitle(shown)) {
@@ -561,7 +575,8 @@ function renderHistory(h) {
             fmtTime(earliest.at) + ' – ' + fmtTime(latest.at) +
               ' · 均无新集',
             histTable(['时间', '概览'], g.items.map((it) => [
-              esc(fmtTime(it.at)), esc(histSummary(it))])));
+              esc(fmtTime(it.at)), esc(histSummary(it))])),
+            'group|' + title + '|' + (earliest.at || ''));
         }
         return itemHtml(g.items[0]);
       }).join('') + '</div>';
@@ -581,12 +596,18 @@ function renderHistory(h) {
   });
   root.querySelectorAll('.cd-cands').forEach((el) => {
     el.addEventListener('click', (e) => e.stopPropagation());
+    el.addEventListener('toggle', () => {
+      if (el.open) histCandExpanded.add(el.dataset.candKey);
+      else histCandExpanded.delete(el.dataset.candKey);
+    });
   });
   root.querySelectorAll('.cd-log[data-expand]').forEach((el) => {
     el.addEventListener('click', () => {
       const d = el.querySelector('.cd-log-detail');
       const open = el.classList.toggle('open');
       if (d) d.hidden = !open;
+      if (open) histExpanded.add(el.dataset.histKey);
+      else histExpanded.delete(el.dataset.histKey);
     });
   });
 }
@@ -613,7 +634,7 @@ function timerCard(s) {
   const hb = s.heartbeat_at ? Math.floor(Date.now() / 1000) - s.heartbeat_at : null;
   const check = [
     '①运行动作：' + (!s.action || s.action === 'fix' ? '追更检查 ✓' : '保存时自动纠正 ✓'),
-    '②令牌：' + (s.token_saved ? '已保存 ✓' : '未填 ✗ 先填上方令牌保存'),
+    '②令牌：' + (s.token_saved ? '已保存 ✓（实用工具里显示为空属正常）' : '未填 ✗ 先到实用工具填令牌保存'),
     '③心跳计划：' + (s.enabled === false
       ? '总开关已关闭，心跳只确认定时在跑、不查不转'
       : hb === null ? '还没跑过，启用后每 5 分钟自动跑'
@@ -621,7 +642,7 @@ function timerCard(s) {
       : Math.floor(hb / 60) + ' 分钟没跑 ✗ 检查插件是否启用、定时计划是否暂停')];
   return '<div class="cd-timer"><b>定时追更 · 自动心跳</b>' +
     check.map((x) => '<div class="cd-check-line">' + esc(x) + '</div>').join('') +
-    '<ol><li>填令牌保存，启用插件后心跳每 5 分钟自动追更，不用再建定时计划</li>' +
+    '<ol><li>在实用工具填令牌保存，启用插件后心跳每 5 分钟自动追更，不用再建定时计划</li>' +
     '<li>已有同周期（<code>*/5 * * * *</code>）手动计划会自动沿用，不会重复跑</li>' +
     '<li>总开关/栖影联动也可在影视探索「基础配置」追更设置卡改</li></ol>' +
     '<p class="cd-hint">5 分钟只是心跳，每部剧按自己的检查间隔到期才查。</p></div>';
@@ -728,19 +749,6 @@ function renderSettings() {
   $('#cd-summary').textContent = '插件设置';
   $('#cd-main').innerHTML =
     '<form class="cd-form cd-settings" id="cd-settings-form" novalidate>' +
-    '<section class="cd-group cd-token-group"><h3>令牌与积分' +
-    (s.token_saved ? ' · 令牌已保存' : ' · 令牌未填') + '</h3>' +
-    passwordField('set-token', 'OpenAPI 令牌',
-      s.token_saved ? '已保存，填新令牌可更换' : '必填，填入创建的令牌',
-      '追更必填：系统工具 → 实用工具 → OpenAPI 创建后填这里') +
-    pointsField('set-hd-points', '栖影全局积分上限',
-      s.hdhaven_global_max_points ?? 10,
-      '默认 10，改 0 只转免费。实际上限 = min(全局, 订阅, 规则)。') +
-    // 栖影 Token 一般不用填（自动复用栖影插件授权），设置页隐藏；
-    // 保留隐藏字段，后端兼容已保存的手填 Token，不清除不改动
-    '<input type="hidden" id="set-hd-token" value="">' +
-    '<input type="checkbox" id="set-hd-clear" hidden>' +
-    '</section>' +
     '<section class="cd-group"><h3>总开关与联动</h3>' +
     toggleRow('set-enabled', s.enabled !== false, '追更总开关',
       '关掉后心跳、立即追更、立即检查都不查不转') +
@@ -756,6 +764,12 @@ function renderSettings() {
       '完结自动停止', '全集转完自动停；关掉继续追更洗版') +
     '</section>' +
     timerCard(s) +
+    // 令牌配置只在实用工具，侧栏隐藏令牌区；隐藏字段保留保存 payload
+    '<input type="hidden" id="set-token" value="">' +
+    '<input type="hidden" id="set-hd-points" value="' +
+    (s.hdhaven_global_max_points ?? 10) + '">' +
+    '<input type="hidden" id="set-hd-token" value="">' +
+    '<input type="checkbox" id="set-hd-clear" hidden>' +
     '<div class="cd-save-bar" id="cd-save-bar">' +
     '<span id="cd-save-bar-text">改完点保存</span>' +
     '<button type="submit" class="cd-btn primary" ' +
@@ -799,8 +813,7 @@ function renderSettings() {
     if ($('#set-enabled').checked && !$('#set-token').value.trim() &&
         !((data && data.settings && data.settings.token_saved) ||
           (settingsData && settingsData.token_saved))) {
-      TTD.notify('OpenAPI 令牌必填，请先填写', 'error');
-      $('#set-token').focus();
+      TTD.notify('OpenAPI 令牌必填，请先到实用工具填写', 'error');
       return;
     }
     const saveBtn = $('#cd-save-btn');
@@ -1223,14 +1236,18 @@ async function refreshSubs(opts) {
 async function refreshHistory(opts) {
   opts = opts || {};
   if (refreshing || activeOps > 0) return false;
-  if (!opts.force && (tab !== 'history' || isEditing() || document.hidden ||
-      root.querySelector('.cd-log.open'))) return false;
+  if (!opts.force && (tab !== 'history' || isEditing() ||
+      document.hidden)) return false;
   refreshing = true;
   try {
     const next = await call('history');
     const changed = JSON.stringify(next) !== JSON.stringify(historyData);
     historyData = next;
-    if (tab === 'history' && (changed || opts.force)) renderHistory(next);
+    if (tab === 'history' && changed) {
+      const y = window.scrollY || 0;
+      renderHistory(next);
+      if (y) window.scrollTo(0, y);
+    }
     return true;
   } catch (e) {
     if (opts.manual) TTD.notify(e.message || '读取记录失败', 'error');

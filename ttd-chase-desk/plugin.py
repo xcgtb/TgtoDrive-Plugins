@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.60"
+__version__ = "1.10.62"
 import contextlib
 import fcntl
 import hashlib
@@ -2631,9 +2631,28 @@ def _write_heartbeat(context):
         pass
 
 
+
+def _merged_params(params, context):
+    """实用工具表单已隐藏配置项（inputs 只留 action）：本体按 inputs
+    校验参数时可能过滤掉令牌/开关，插件自己读 settings.json 兜底，
+    已保存配置不丢；本体传入的非空值优先。"""
+    import json
+    merged = {}
+    try:
+        doc = json.loads(_settings_path(context).read_text(
+            encoding='utf-8'))
+        if isinstance(doc, dict) and isinstance(doc.get('params'), dict):
+            merged = dict(doc['params'])
+    except Exception:
+        pass
+    for k, v in (params or {}).items():
+        if v not in (None, '') or k not in merged:
+            merged[k] = v
+    return merged
+
 def run(params, context):
-    params = params or {}
     context = context or {}
+    params = _merged_params(params, context)
     action = params.get('action')
     if action in ('install_detail', 'remove_detail'):
         changed, msg = ensure_detail(context, remove=action == 'remove_detail')
@@ -6349,7 +6368,7 @@ def _submit_manual(params, context, only_sub=None, title=''):
 
 
 def handle_page_action(action, payload, context):
-    params = (context or {}).get('params') or {}
+    params = _merged_params((context or {}).get('params'), context)
     payload = payload or {}
     if action == 'pending_add':
         return _pending_add(payload, context)

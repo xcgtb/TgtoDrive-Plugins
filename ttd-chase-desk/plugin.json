@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "ttd-chase-desk",
   "name": "追更订阅",
-  "version": "1.10.60",
+  "version": "1.10.62",
   "entry": "plugin.py",
   "timeout": 300,
   "description": "四路追新有新集自动转存到所选网盘。",
@@ -37,9 +37,10 @@
     },
     {
       "name": "token",
-      "label": "OpenAPI令牌（追更必填）",
+      "label": "OpenAPI令牌（已保存显示掩码）",
       "type": "password",
-      "help": "必填，OpenAPI 创建后填。"
+      "help": "追更必填。已保存时框里显示掩码星号、不回显真令牌；不改就别动它，留空保存不会清除，要换才填新令牌。",
+      "placeholder": "••••••••••••••••"
     },
     {
       "name": "hdhaven_enabled",
@@ -81,7 +82,8 @@
       "name": "hdhaven_token",
       "label": "栖影Token（一般不用填）",
       "type": "password",
-      "help": "留空复用栖影授权。"
+      "help": "留空复用栖影授权；已保存显示掩码星号。",
+      "placeholder": "••••••••••••••••"
     },
     {
       "name": "hdhaven_daily_budget",
@@ -104,7 +106,7 @@
     "components": [
       {
         "type": "alert",
-        "text": "填令牌保存，心跳每 5 分钟自动追更；订阅在侧边栏「追更订阅」管。",
+        "text": "令牌在这里填：已保存时框里显示掩码星号、不回显真令牌，不改别动它。订阅和开关也可在侧边栏「追更订阅」管。",
         "style": {
           "tone": "warning"
         }

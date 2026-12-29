@@ -438,8 +438,9 @@ html{scroll-padding-bottom:132px}
   -webkit-tap-highlight-color:transparent}
 .cd-stepper button:hover{border-color:var(--cd-primary);color:var(--cd-primary)}
 .cd-stepper button:active{opacity:.7}
-/* sticky 保存条：改动才出现 */
-.cd-save-bar{position:sticky;bottom:calc(96px + env(safe-area-inset-bottom,0px));z-index:5;display:flex;
+/* 保存条在文档流末尾，不悬浮遮挡内容；表单底部留白避开本体导航 */
+#cd-settings-form{padding-bottom:calc(110px + env(safe-area-inset-bottom,0px))}
+.cd-save-bar{display:flex;
   align-items:center;justify-content:space-between;gap:14px;
   padding:10px 12px 10px 18px;border-radius:16px;font-size:14px;font-weight:600;
   color:var(--ttd-text);background:color-mix(in srgb,var(--ttd-bg,#0b1220) 82%,transparent);
