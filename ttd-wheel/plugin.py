@@ -162,7 +162,7 @@ def _fetch_poster(url):
     """下载 TMDB 小图压成 data URL，失败回退小图 URL（前端加载失败仍留文字卡）。"""
     small = _small_poster_url(url)
     try:
-        req = urllib.request.Request(small, headers={"User-Agent": "ttd-wheel/0.7.6"})
+        req = urllib.request.Request(small, headers={"User-Agent": "ttd-wheel/0.7.7"})
         with urllib.request.urlopen(req, timeout=4) as resp:
             raw = resp.read(400_000)
         try:

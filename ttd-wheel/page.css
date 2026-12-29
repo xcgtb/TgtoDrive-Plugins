@@ -78,3 +78,18 @@ html,body{margin:0;padding:0;width:100%;max-width:none;background:transparent}
  .tw-hub{width:27%;font-size:22px}
  .tw-pointer{border-left-width:18px;border-right-width:18px;border-top-width:34px}
 }
+
+/* 内容上移适配手机导航 v0.7.7：不留白，收紧上移 */
+@media(max-width:640px){
+ .tw-scope{min-height:0;padding:2px 0 10px}
+ .tw-head h2{font-size:24px}
+ .tw-head p{font-size:11px;margin-top:0}
+ .tw-msg{min-height:18px;margin:0 4px;font-size:13px}
+ .tw-wrap{width:min(94vw,calc(100dvh - 340px));margin-top:0}
+ .tw-actions{margin-top:8px}
+ .tw-btn{padding:9px 8px}
+ .tw-detail{margin-top:10px;padding:10px 12px}
+ .tw-detail p{-webkit-line-clamp:3}
+ .tw-hist{margin-top:10px}
+ .tw-hist div{padding:2px 0}
+}
