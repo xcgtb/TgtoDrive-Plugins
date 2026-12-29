@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.66"
+__version__ = "1.10.67"
 import contextlib
 import fcntl
 import hashlib
@@ -2230,24 +2230,85 @@ def _save_json_locked(path, obj):
         atomic(Path(path), json.dumps(obj, ensure_ascii=False).encode(), 0o600)
 
 
+def _bad_code(code):
+    """数值型业务码非 0/200 即失败（无 message 也算）；非数值码不臆断。"""
+    if isinstance(code, bool):
+        return False
+    if isinstance(code, (int, float)):
+        return code not in (0, 200)
+    if isinstance(code, str) and code.strip().lstrip('-').isdigit():
+        return code.strip() not in ('0', '200')
+    return False
+
+
+def _err_text(err):
+    if isinstance(err, dict):
+        return str(err.get('message') or err.get('error')
+                   or err.get('code') or '')
+    return str(err or '')
+
+
 def _check_envelope(payload):
     """本体接口错误信封（HTTP 200 + success:false/code/message）必须抛错，
     不能被 .get('data') or [] 吞成空列表——否则令牌失效/无权限时
-    追更页会误报「还没有订阅」。成功信封原样返回。"""
+    追更页会误报「还没有订阅」。嵌套 data 里的 success/code/error
+    同样是错误回执，不能当成功。成功信封原样返回。"""
     if isinstance(payload, dict):
-        if payload.get('success') is False or payload.get('ok') is False:
-            raise RuntimeError(str(payload.get('message')
-                                   or payload.get('error')
-                                   or '本体接口返回失败，请检查令牌后刷新'))
-        code = payload.get('code')
-        if code not in (None, 0, 200, '0', '200') and (
-                payload.get('message') or payload.get('error')):
-            raise RuntimeError(str(payload.get('message')
-                                   or payload.get('error')))
-        err = payload.get('error')
-        if isinstance(err, str) and err and payload.get('data') is None:
-            raise RuntimeError(err)
+        for node in (payload, payload.get('data')):
+            if not isinstance(node, dict):
+                continue
+            if node.get('success') is False or node.get('ok') is False:
+                raise RuntimeError(str(node.get('message')
+                                       or _err_text(node.get('error'))
+                                       or '本体接口返回失败，请检查令牌后刷新'))
+            if _bad_code(node.get('code')):
+                raise RuntimeError(str(node.get('message')
+                                       or _err_text(node.get('error'))
+                                       or '本体接口返回失败（code=%s）'
+                                       % node.get('code')))
+            err = node.get('error')
+            if _err_text(err) and node.get('success') is not True and (
+                    node is payload and payload.get('data') is None
+                    or node is not payload):
+                raise RuntimeError(_err_text(err))
     return payload
+
+
+def _check_transfer_receipt(payload):
+    """转存/离线回执校验：HTTP 200 不等于转存成功。status=failed/
+    error、transferred=false、message 明写失败的回执必须抛错，
+    否则会记账已转存、以后永不重试。无错误标记的回执按成功。"""
+    _check_envelope(payload)
+    if isinstance(payload, dict):
+        for node in (payload, payload.get('data')):
+            if not isinstance(node, dict):
+                continue
+            st = str(node.get('status') or node.get('state')
+                     or '').strip().lower()
+            if st in ('failed', 'failure', 'error', 'err', 'rejected',
+                      'cancelled', 'canceled', 'timeout'):
+                raise RuntimeError(str(node.get('message')
+                                       or _err_text(node.get('error'))
+                                       or '转存失败（status=%s）' % st))
+            if node.get('transferred') is False:
+                raise RuntimeError(str(node.get('message')
+                                       or '转存失败（transferred=false）'))
+            msg = str(node.get('message') or '')
+            if ('失败' in msg or '错误' in msg) and not any(
+                    k in msg for k in ('已转存', '转存成功', '提交成功',
+                                       '已提交')):
+                raise RuntimeError(msg)
+    return payload
+
+
+def _search_left(params):
+    """整轮检索剩余秒数；没设时限返回 None（单测/直调不限）。"""
+    import time
+    try:
+        dl = float((params or {}).get('_search_deadline') or 0)
+    except (TypeError, ValueError):
+        dl = 0
+    return (dl - time.time()) if dl else None
 
 
 def _rows(payload, *keys):
@@ -2650,7 +2711,7 @@ def _merged_params(params, context):
             merged[k] = v
     return merged
 
-def run(params, context):
+def _run_impl(params, context):
     context = context or {}
     params = _merged_params(params, context)
     action = params.get('action')
@@ -2709,7 +2770,77 @@ def run(params, context):
             if '未到检查间隔' not in x and '已完结已停止' not in x)
         _record_history(context, rec,
                         run_id=params.get('_history_run_id'))
-    return {"message": msg, "ui": [{"type": "alert", "text": msg, "style": {"tone": "success"}}]}
+    _tone = 'warning' if _history_status(msg) in ('failed', 'partial') \
+        else 'success'
+    return {"message": msg, "ui": [{"type": "alert", "text": msg, "style": {"tone": _tone}}]}
+
+
+def _acquire_run_lock(context):
+    """整轮追更跨进程互斥（flock）：心跳/手动/全部检查同时只跑
+    一轮，防并发重复检索、重复解锁、重复转存。进程死了锁自动
+    释放，不留僵尸锁。拿到返回 fd，被占返回 None。"""
+    try:
+        data_dir = Path((context or {}).get('data_dir') or '.')
+        data_dir.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(data_dir / 'chase_run.lock'),
+                     os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            return None
+        return fd
+    except Exception:
+        return -1  # 锁文件都建不了时不挡追更（退回旧行为）
+
+
+def run(params, context):
+    """入口：先抢整轮锁再跑；手动检查带心跳续命 running 记录；
+    异常先把失败写回同一条记录再抛，不显示成完成/不丢记录。"""
+    context = context or {}
+    params = _merged_params(params, context)
+    if params.get('action') in ('install_detail', 'remove_detail'):
+        return _run_impl(params, context)
+    fd = _acquire_run_lock(context)
+    if fd is None:
+        msg = '已有追更检查正在运行，本次未重复跑（结果看追更记录）'
+        if params.get('_history_run_id'):
+            _record_history(context, msg,
+                            run_id=params.get('_history_run_id'),
+                            status='skipped')
+        else:
+            _write_heartbeat(context)
+        return {"message": msg, "ui": [{"type": "alert", "text": msg,
+                                        "style": {"tone": "warning"}}]}
+    stop = None
+    try:
+        rid = params.get('_history_run_id')
+        if rid:
+            import threading
+            stop = threading.Event()
+            _touch_running(context, rid)
+
+            def _beat():
+                while not stop.wait(20):
+                    _touch_running(context, rid)
+            threading.Thread(target=_beat, daemon=True,
+                             name='chase-heartbeat').start()
+        try:
+            return _run_impl(params, context)
+        except Exception as exc:
+            if rid:
+                _record_history(context, '检查失败：%s' % exc,
+                                run_id=rid, status='failed')
+            raise
+    finally:
+        if stop is not None:
+            stop.set()
+        if isinstance(fd, int) and fd >= 0:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except Exception:
+                pass
+            os.close(fd)
 
 def _norm_title(text):
     return re.sub(r'[^0-9a-z\u4e00-\u9fff]+', '',
@@ -2768,6 +2899,9 @@ def _pansou_fetch(params, context, subs, req, manual):
 
     def fetch(sid):
         sub = subs[sid]
+        _left = _search_left(params)
+        if _left is not None and _left <= 0:
+            return sid, {'rows': [], 'skipped': '查询超时，已跳过该路'}
         body = {'title': sub.get('title') or '',
                 'media_type': sub.get('media_type') or 'tv',
                 'sources': ['plugin:ttd-pansou:pansou']}
@@ -2883,8 +3017,15 @@ def _juying_fetch(params, context, subs, req, manual):
                         '未到检查间隔（每%d分钟查），本轮未查' % interval}
             continue
         todo.append(sid)
-    # 串行逐部查，绝不并发（聚影单并发规范）
-    for sid in todo:
+    # 串行逐部查，绝不并发（聚影单并发规范）；整轮检索时限
+    # 到期就停，剩余部记超时跳过，不串行拖过时限
+    for _i, sid in enumerate(todo):
+        _left = _search_left(params)
+        if _left is not None and _left <= 0:
+            for _sid in todo[_i:]:
+                out[_sid] = {'rows': [],
+                             'skipped': '查询超时，已跳过该路'}
+            break
         sub = subs[sid]
         body = {'title': sub.get('title') or '',
                 'media_type': sub.get('media_type') or 'tv',
@@ -3019,6 +3160,9 @@ def _hdhaven_prefetch(params, context, subs, req, manual):
 
     def fetch(sid):
         sub = subs[sid]
+        _left = _search_left(params)
+        if _left is not None and _left <= 0:
+            return sid, {'rows': [], 'skipped': '查询超时，已跳过该路'}
         try:
             resp = req('/api/media/resources/search', 'POST', {
                 'title': sub.get('title') or '',
@@ -3045,6 +3189,15 @@ def _hdhaven_prefetch(params, context, subs, req, manual):
     with ThreadPoolExecutor(max_workers=min(4, len(todo))) as ex:
         for sid, res in ex.map(fetch, todo):
             out[sid] = res
+    # 时限内没发出的查询退回子预算计数，不白扣额度
+    _refund = sum(1 for sid in todo
+                  if (out.get(sid) or {}).get('skipped'))
+    if _refund:
+        state['quota_used'] = max(0, state.get('quota_used', 0) - _refund)
+        try:
+            _save_json_locked(state_path, state_doc)
+        except Exception:
+            pass
     if any(r.get('error') == 'DAILY_QUOTA' for r in out.values()):
         state['quota_used'] = budget
         _mark_sibling_quota(context, scope)
@@ -3078,8 +3231,17 @@ def chase_fix(params, context=None):
         r = urllib.request.Request(base + path, method=method,
             data=json.dumps(data).encode() if data is not None else None,
             headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token, 'X-Toolbox-Request': '1'})
+        _timeout = 15 if ('/resources/search' in path
+                          or path.endswith('/run')) else 20
+        # 检索类请求受整轮时限约束：在途请求也不拖过时限
+        if '/resources/search' in path or path.endswith('/run'):
+            _left = _search_left(params)
+            if _left is not None:
+                if _left <= 0:
+                    raise TimeoutError('查询超时，已跳过该路')
+                _timeout = min(_timeout, max(1, _left))
         return _check_envelope(
-            json.load(urllib.request.urlopen(r, timeout=15 if ('/resources/search' in path or path.endswith('/run')) else 20)))
+            json.load(urllib.request.urlopen(r, timeout=_timeout)))
     # 先压本体护栏（停用+上限0）再检索：本体 auto 会按候选条目
     # 抢先转存整包、绕过插件集数去重和积分上限。护栏失败整轮
     # 停，不在本体可能自动转存时继续。
@@ -3144,6 +3306,7 @@ def chase_fix(params, context=None):
     # 心跳每 5 分钟重试同一批候选反复花分；手动可随时再查）
     _ran = [_sid for _sid in sorted(_active)
             if _active[_sid].get('enabled')]
+    _prev_last = {str(_sid): _last.get(str(_sid)) for _sid in _ran}
     if _ran:
         for _sid in _ran:
             _last[str(_sid)] = int(search_started)
@@ -3162,6 +3325,11 @@ def chase_fix(params, context=None):
     # 产候选且上限0挡付费转存）：手动/单部全查，定时只查到期。
     # 盘搜/栖影与 Re0 同轮并行检索，不串行等一路没新集才查
     # 下一路；结果汇总后统一排序，来源先后不决定谁先转。
+    # 整轮检索时限30秒（从整轮开始算，含Re0逐部串行检索）：
+    # 到期停发新检索、在途请求超时截断，慢路跳过先返回
+    _deadline = search_started + 30
+    params['_search_deadline'] = _deadline
+    params['_source_timeouts'] = []
     from concurrent.futures import ThreadPoolExecutor as _Pool
     _bg = _Pool(max_workers=3)
     _pansou_fut = _bg.submit(_pansou_fetch, params, context, subs,
@@ -3171,6 +3339,7 @@ def chase_fix(params, context=None):
     _haven_fut = _bg.submit(_hdhaven_prefetch, params, context, subs,
                             req, manual)
     run_due_err = None
+    _re0_skipped = []
     for _sid in sorted(subs):
         _sub = subs[_sid]
         if not _sub.get('enabled'):
@@ -3178,23 +3347,47 @@ def chase_fix(params, context=None):
         if not manual and only_sub is None \
                 and not _sub_due(_sub, search_started):
             continue
+        _left = _search_left(params)
+        if _left is not None and _left <= 0:
+            _re0_skipped.append(_sid)
+            continue
         try:
             req('/api/media/subscriptions/%d/run' % _sid, 'POST', {})
+        except TimeoutError:
+            _re0_skipped.append(_sid)
         except Exception as exc:
             # 检索失败不吞：下面只是已有候选，不冒充本轮已检索
             run_due_err = exc
+    if _re0_skipped:
+        if 'Re0' not in params['_source_timeouts']:
+            params['_source_timeouts'].append('Re0')
+        # 没查到的部恢复上次检查时间，下轮心跳继续查，
+        # 不因时限跳过被记成已查而漏新集一整个间隔
+        for _sid in _re0_skipped:
+            _prev = _prev_last.get(str(_sid))
+            if _prev:
+                _last[str(_sid)] = _prev
+            else:
+                _last.pop(str(_sid), None)
+        _state['last_check'] = _last
+        try:
+            _save_json_locked(_state_path, _state)
+        except Exception:
+            pass
     cands = _rows(req(
         '/api/media/subscriptions/candidates?limit=300')) if any(
             s.get('enabled') for s in subs.values()) else []
-    # 来源总超时30秒（从整轮开始算，含Re0检索）：慢路不阻塞，超时跳过该路先返回
     import time as _t2
-    _deadline = search_started + 30
     def _fut_result(fut, label):
         try:
-            return fut.result(timeout=max(1, _deadline - _t2.time()))
+            return fut.result(timeout=max(0.1, _deadline - _t2.time()))
         except Exception:
-            params.setdefault('_source_timeouts', []).append(label)
-            return {}
+            if label not in params['_source_timeouts']:
+                params['_source_timeouts'].append(label)
+            # 超时给每部哨兵：下游记跳过，不再串行重查一遍拖过时限
+            return {_sid: {'rows': [],
+                           'skipped': '查询超时，已跳过该路'}
+                    for _sid in subs}
     pansou_rows = _fut_result(_pansou_fut, '盘搜')
     juying_rows = _fut_result(_juying_fut, '聚影')
     haven_prefetch = _fut_result(_haven_fut, '栖影')
@@ -3854,6 +4047,7 @@ def chase_fix(params, context=None):
                         body['password'] = _code
                     r = req('/api/media/resources/transfer', 'POST',
                             body)
+                _check_transfer_receipt(r)
             except Exception as exc:
                 fails.append('%s%s%s转存失败（%s分）：%s'
                              % (ent['source_label'], wash_txt, ep_txt,
@@ -4166,6 +4360,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 if code:
                     body['password'] = code
                 r = req('/api/media/resources/transfer', 'POST', body)
+            _check_transfer_receipt(r)
         except Exception as exc:
             ent['transferred'] = False
             ent['transfer_state'] = 'failed'
@@ -4564,6 +4759,10 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         cache_key = 'v2:%s:%s' % (tmdb, sub.get('media_type') or 'tv')
         hit = state['cache'].get(cache_key) or {}
         pre = prefetched.get(sid)
+        if pre is not None and pre.get('skipped'):
+            lines.append('栖影·%s 跳过：%s'
+                         % (sub.get('title'), pre['skipped']))
+            continue
         if pre is not None and pre.get('error'):
             if pre['error'] == 'DAILY_QUOTA':
                 lines.append('栖影·%s 跳过：今日额度已用完（零点重置）'
@@ -4987,70 +5186,132 @@ def _checking_text(params):
     return '正在查%d路来源（%s）…' % (len(src), '/'.join(src))
 
 def _expire_stale_running(rows, now=None):
-    """检查中超过5分钟未收尾（多为服务重启打断后台线程）
-    自动标失败中断，避免记录永久卡在检查中。返回是否改动。"""
+    """检查中超过5分钟无心跳（多为服务重启打断后台进程）自动标
+    失败中断，避免记录永久卡在检查中。活任务每20秒续心跳
+    （updated_at），跑多久都不误判。返回是否改动。"""
     import time
     now = int(now or time.time())
     changed = False
     for row in rows or []:
         if not isinstance(row, dict) or row.get('status') != 'running':
             continue
-        try:
-            at = int(row.get('at') or 0)
-        except (TypeError, ValueError):
-            at = 0
+        at = 0
+        for _k in ('updated_at', 'heartbeat_at', 'at'):
+            try:
+                at = max(at, int(row.get(_k) or 0))
+            except (TypeError, ValueError):
+                pass
         if at and now - at > 300:
             row['status'] = 'failed'
             row['finished_at'] = now
             row['timed_out'] = True
             msg = str(row.get('message') or '')
             if '已中断' not in msg:
-                row['message'] = (msg + '\n检查失败：超过5分钟未完成，'
+                row['message'] = (msg + '\n检查失败：超过5分钟无心跳，'
                                   '已中断（可能因服务重启），请重新检查')[:8000]
             changed = True
     return changed
 
 
-def _expire_stale_history(context):
+def _history_path(context):
+    return Path((context or {}).get('data_dir') or '.') / 'chase_history.json'
+
+
+def _read_history_rows(path):
     import json
     try:
-        data_dir = Path((context or {}).get('data_dir') or '.')
-        path = data_dir / 'chase_history.json'
-        rows = json.loads(path.read_text(encoding='utf-8'))
-        if isinstance(rows, list) and _expire_stale_running(rows):
-            _save_json_locked(path, rows[:50])
+        rows = json.loads(Path(path).read_text(encoding='utf-8'))
+    except Exception:
+        return []
+    return rows if isinstance(rows, list) else []
+
+
+def _write_history_rows(path, rows):
+    import json
+    atomic(Path(path), json.dumps(rows[:50], ensure_ascii=False).encode(),
+           0o600)
+
+
+def _expire_stale_history(context):
+    """锁内读-改-写：与并发 _record_history 串行，不互相覆盖丢记录。"""
+    try:
+        path = _history_path(context)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with _file_lock(path):
+            rows = _read_history_rows(path)
+            if _expire_stale_running(rows):
+                _write_history_rows(path, rows)
     except Exception:
         pass
+
+
+def _touch_running(context, run_id):
+    """活任务心跳：刷新 running 记录 updated_at，防被判中断。"""
+    if not run_id:
+        return
+    import time
+    try:
+        path = _history_path(context)
+        with _file_lock(path):
+            rows = _read_history_rows(path)
+            for row in rows:
+                if isinstance(row, dict) and row.get('id') == run_id \
+                        and row.get('status') == 'running':
+                    row['updated_at'] = int(time.time())
+                    _write_history_rows(path, rows)
+                    return
+    except Exception:
+        pass
+
+
+def _history_status(message):
+    """一轮结果状态：有失败无成功=failed，部分成功=partial，
+    其余 done。失败不能显示成完成。"""
+    try:
+        st = _run_stats(message)
+    except Exception:
+        return 'done'
+    if not st.get('failed'):
+        return 'done'
+    ok_rows = [r for r in st.get('rows') or []
+               if r.get('result') not in ('失败',)]
+    if st.get('transferred') or ok_rows:
+        return 'partial'
+    return 'failed'
+
 
 def _record_history(context, message, run_id=None, status=None):
     """每轮追更结果记进 data_dir 账本，页面「追更记录」读它。
     手动检查先以 status=running 立即落一条「检查中」，跑完带
-    同一 run_id 原地更新为结果，不重复新增。"""
-    import json, time, uuid
+    同一 run_id 原地更新为结果，不重复新增。整段读-改-写在
+    文件锁内，多进程并发不丢记录；status 不传时按结果推导，
+    失败记 failed/partial 不冒充完成。"""
+    import time, uuid
     try:
-        data_dir = Path((context or {}).get('data_dir') or '.')
-        data_dir.mkdir(parents=True, exist_ok=True)
-        path = data_dir / 'chase_history.json'
-        try:
-            rows = json.loads(path.read_text(encoding='utf-8'))
-        except Exception:
-            rows = []
-        if not isinstance(rows, list):
-            rows = []
+        path = _history_path(context)
+        path.parent.mkdir(parents=True, exist_ok=True)
         rid = run_id or uuid.uuid4().hex[:16]
-        _expire_stale_running([r for r in rows if not (isinstance(r, dict) and r.get('id') == rid)])
-        for row in rows:
-            if isinstance(row, dict) and row.get('id') == rid:
-                row['message'] = str(message)[:8000]
-                row['status'] = status or 'done'
-                row['finished_at'] = int(time.time())
-                _save_json_locked(path, rows[:50])
-                return rid
-        rows.insert(0, {'id': rid, 'at': int(time.time()),
-                        'drill': False, 'status': status or 'done',
-                        'message': str(message)[:8000]})
-        _save_json_locked(path, rows[:50])
-        return rid
+        final = status or _history_status(message)
+        with _file_lock(path):
+            rows = _read_history_rows(path)
+            _expire_stale_running(
+                [r for r in rows
+                 if not (isinstance(r, dict) and r.get('id') == rid)])
+            now = int(time.time())
+            for row in rows:
+                if isinstance(row, dict) and row.get('id') == rid:
+                    row['message'] = str(message)[:8000]
+                    row['status'] = final
+                    row['updated_at'] = now
+                    if final != 'running':
+                        row['finished_at'] = now
+                    _write_history_rows(path, rows)
+                    return rid
+            rows.insert(0, {'id': rid, 'at': now, 'updated_at': now,
+                            'drill': False, 'status': final,
+                            'message': str(message)[:8000]})
+            _write_history_rows(path, rows)
+            return rid
     except Exception:
         return run_id
 
@@ -5525,7 +5786,8 @@ def _history_items(rows, ledger_rows, body, titles):
             'status': r.get('status') or 'done',
             'title': '追更检查', 'message': r.get('message') or '',
             'stats': st,
-            'changed': bool(r.get('status') == 'running'
+            'changed': bool(r.get('status') in ('running', 'failed',
+                                                'partial')
                             or st['transferred'] or st['failed']
                             or st['points_spent'])})
     for b in body or []:
@@ -5586,11 +5848,9 @@ def _history(params, context):
         rows = []
     if not isinstance(rows, list):
         rows = []
-    if _expire_stale_running(rows):
-        try:
-            _save_json_locked(data_dir / 'chase_history.json', rows[:50])
-        except Exception:
-            pass
+    # 锁内过期+重读，不拿旧快照覆盖并发刚写的记录
+    _expire_stale_history(context)
+    rows = _read_history_rows(data_dir / 'chase_history.json')
     movie_ids, titles = {}, {}
     try:
         for _s in _rows(_page_req(params, '/api/media/subscriptions')):
@@ -6205,17 +6465,36 @@ _ALL_CHECK_STARTED = 0
 
 def _has_recent_running(context, within=300):
     """跨进程防重复：页面动作在子进程里跑，进程内锁跨轮次无效，
-    以历史里未过期的 running 记录为准。"""
-    import json, time
+    以历史里 running 记录的心跳为准——活任务跑超5分钟心跳仍
+    新鲜，照样挡重复提交；无心跳超5分钟才算中断放行。"""
+    import time
     try:
-        path = Path((context or {}).get('data_dir') or '.') / 'chase_history.json'
-        rows = json.loads(path.read_text(encoding='utf-8'))
+        rows = _read_history_rows(_history_path(context))
         now = int(time.time())
-        return any(isinstance(r, dict) and r.get('status') == 'running'
-                   and now - int(r.get('at') or 0) <= within
-                   for r in rows if isinstance(rows, list))
+        for r in rows:
+            if not isinstance(r, dict) or r.get('status') != 'running':
+                continue
+            last = 0
+            for _k in ('updated_at', 'heartbeat_at', 'at'):
+                try:
+                    last = max(last, int(r.get(_k) or 0))
+                except (TypeError, ValueError):
+                    pass
+            if last and now - last <= within:
+                return True
+        return False
     except Exception:
         return False
+
+
+@contextlib.contextmanager
+def _submit_claim(context):
+    """提交占位跨进程原子化：查 running + 写 running 占位在同一
+    把文件锁内，两个页面进程同时点也不会都通过检查重复提交。"""
+    data_dir = Path((context or {}).get('data_dir') or '.')
+    data_dir.mkdir(parents=True, exist_ok=True)
+    with _file_lock(data_dir / 'chase_submit.lock'):
+        yield
 
 
 def _spawn_detached(job_params, context, fail_label):
@@ -6244,7 +6523,7 @@ def _spawn_detached(job_params, context, fail_label):
         "    mod.run(job['params'], job['context'])\n"
         "except Exception as exc:\n"
         "    mod._record_history(job['context'], job['fail_label'] + '：%s' % exc,"
-        " run_id=job['params'].get('_history_run_id'))\n"
+        " run_id=job['params'].get('_history_run_id'), status='failed')\n"
         "finally:\n"
         "    job_path.unlink(missing_ok=True)\n")
     subprocess.Popen(
@@ -6256,21 +6535,25 @@ def _spawn_detached(job_params, context, fail_label):
 def _submit_all(params, context):
     """全部检查：所有追更中订阅（暂停/完结停止不查）后台
     线程跑，页面秒回防请求超时；结果写追更记录。重复点击
-    不重复跑。"""
+    不重复跑（占位原子化，见 _submit_claim）。"""
     global _ALL_CHECK_LOCK, _ALL_CHECK_STARTED
     import threading, time
-    _expire_stale_history(context)
-    if _has_recent_running(context):
-        return '全部检查正在运行，请稍后看追更记录（不会重复跑）'
-    if _ALL_CHECK_LOCK is None:
-        _ALL_CHECK_LOCK = threading.Lock()
-    if not _ALL_CHECK_LOCK.acquire(blocking=False):
-        if time.time() - _ALL_CHECK_STARTED <= 300:
+    with _submit_claim(context):
+        _expire_stale_history(context)
+        if _has_recent_running(context):
             return '全部检查正在运行，请稍后看追更记录（不会重复跑）'
-        _ALL_CHECK_LOCK = threading.Lock()  # 旧线程超5分钟视为中断，换锁放行
-        _ALL_CHECK_LOCK.acquire()
-    _all_lock = _ALL_CHECK_LOCK
-    _ALL_CHECK_STARTED = time.time()
+        if _ALL_CHECK_LOCK is None:
+            _ALL_CHECK_LOCK = threading.Lock()
+        if not _ALL_CHECK_LOCK.acquire(blocking=False):
+            if time.time() - _ALL_CHECK_STARTED <= 300:
+                return '全部检查正在运行，请稍后看追更记录（不会重复跑）'
+            _ALL_CHECK_LOCK = threading.Lock()  # 旧线程超5分钟视为中断，换锁放行
+            _ALL_CHECK_LOCK.acquire()
+        _all_lock = _ALL_CHECK_LOCK
+        _ALL_CHECK_STARTED = time.time()
+        rid = _record_history(
+            context, '全部检查中，%s' % _checking_text(params),
+            status='running')
     try:
         # 先数追更中部数：暂停/完结停止不查；没有就秒回不跑
         raw = _rows(_page_req(params, '/api/media/subscriptions'))
@@ -6285,22 +6568,24 @@ def _submit_all(params, context):
         active = [s for s in subs if s.get('enabled')
                   and not (auto_stop and _stop_whole(s, stopped))]
         if not active:
-            _all_lock.release()
             msg = '暂无追更中的订阅，未查未转（已暂停/已完结停止的不查）'
-            _record_history(context, msg)
+            _record_history(context, msg, run_id=rid, status='done')
             return msg
-    except Exception:
-        _all_lock.release()
+    except Exception as exc:
+        _record_history(context, '全部检查失败：%s' % exc,
+                        run_id=rid, status='failed')
         raise
+    finally:
+        _all_lock.release()
     job_params = dict(params or {})
     job_params['manual_force'] = True
     job_params['_manual_flag_consumed'] = True
     titles = '、'.join('《%s》' % (x.get('title') or '未命名')
                        for x in active)
-    job_params['_history_run_id'] = _record_history(
+    job_params['_history_run_id'] = rid
+    _record_history(
         context, '全部检查中：%s，%s' % (titles, _checking_text(params)),
-        status='running')
-
+        run_id=rid, status='running')
     try:
         _spawn_detached(job_params, context, '全部检查失败')
     except Exception:
@@ -6309,10 +6594,9 @@ def _submit_all(params, context):
                 run(job_params, context)
             except Exception as exc:
                 _record_history(context, '全部检查失败：%s' % exc,
-                                run_id=job_params.get('_history_run_id'))
+                                run_id=rid, status='failed')
         threading.Thread(target=_bg, daemon=True,
                          name='chase-all-check').start()
-    _all_lock.release()
     return ('已开始全部检查：%d部追更中（暂停/完结停止不查），'
             '后台运行中，结果看追更记录' % len(active))
 
@@ -6325,33 +6609,36 @@ _CHECK_LOCKS_GUARD = None
 def _submit_manual(params, context, only_sub=None, title=''):
     """单部立即检查后台跑，页面秒回短提示防卡顿；完整明细
     （候选/来源/积分/跳过）由 run 写追更记录。同一部重复
-    点击不重复跑。"""
+    点击不重复跑（占位原子化，见 _submit_claim）。"""
     global _CHECK_LOCKS_GUARD
     import threading, time
-    _expire_stale_history(context)
-    if _has_recent_running(context):
-        return '检查正在运行，结果看追更记录（不会重复跑）'
-    if _CHECK_LOCKS_GUARD is None:
-        _CHECK_LOCKS_GUARD = threading.Lock()
-    with _CHECK_LOCKS_GUARD:
-        lock = _CHECK_LOCKS.setdefault(only_sub, threading.Lock())
     name = '《%s》' % title if title else '这部'
-    if not lock.acquire(blocking=False):
-        if time.time() - _CHECK_STARTED.get(only_sub, 0) <= 300:
-            return '%s正在检查中，结果看追更记录（不会重复跑）' % name
-        lock = threading.Lock()  # 旧线程超5分钟视为中断，换锁放行
+    with _submit_claim(context):
+        _expire_stale_history(context)
+        if _has_recent_running(context):
+            return '检查正在运行，结果看追更记录（不会重复跑）'
+        if _CHECK_LOCKS_GUARD is None:
+            _CHECK_LOCKS_GUARD = threading.Lock()
         with _CHECK_LOCKS_GUARD:
-            _CHECK_LOCKS[only_sub] = lock
-        lock.acquire()
-    _CHECK_STARTED[only_sub] = time.time()
+            lock = _CHECK_LOCKS.setdefault(only_sub, threading.Lock())
+        if not lock.acquire(blocking=False):
+            if time.time() - _CHECK_STARTED.get(only_sub, 0) <= 300:
+                return '%s正在检查中，结果看追更记录（不会重复跑）' % name
+            lock = threading.Lock()  # 旧线程超5分钟视为中断，换锁放行
+            with _CHECK_LOCKS_GUARD:
+                _CHECK_LOCKS[only_sub] = lock
+            lock.acquire()
+        _CHECK_STARTED[only_sub] = time.time()
+        rid = _record_history(
+            context, '%s检查中，%s' % (name, _checking_text(params)),
+            status='running')
+        lock.release()
     job_params = dict(params or {})
     job_params['manual_force'] = True
     job_params['_manual_flag_consumed'] = True
     if only_sub is not None:
         job_params['_only_sub'] = only_sub
-    job_params['_history_run_id'] = _record_history(
-        context, '%s检查中，%s' % (name, _checking_text(params)), status='running')
-
+    job_params['_history_run_id'] = rid
     try:
         _spawn_detached(job_params, context, '立即检查%s失败' % name)
     except Exception:
@@ -6360,10 +6647,9 @@ def _submit_manual(params, context, only_sub=None, title=''):
                 run(job_params, context)
             except Exception as exc:
                 _record_history(context, '立即检查%s失败：%s' % (name, exc),
-                                run_id=job_params.get('_history_run_id'))
+                                run_id=rid, status='failed')
         threading.Thread(target=_bg, daemon=True,
                          name='chase-check-%s' % only_sub).start()
-    lock.release()
     return '已开始检查%s，后台运行中，结果看追更记录' % name
 
 

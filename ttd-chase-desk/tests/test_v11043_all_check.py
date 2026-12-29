@@ -4,8 +4,8 @@ spec = importlib.util.spec_from_file_location('chase', root / 'plugin.py')
 mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
 
 def test_version():
-    assert json.loads((root/'plugin.json').read_text())['version'] == '1.10.66'
-    assert (root/'README.md').read_text().startswith('# 追更订阅 v1.10.66')
+    assert json.loads((root/'plugin.json').read_text())['version'] == '1.10.67'
+    assert (root/'README.md').read_text().startswith('# 追更订阅 v1.10.67')
     assert '全部检查' in (root/'page.html').read_text()
     assert '检查到期' not in (root/'page.html').read_text()
 

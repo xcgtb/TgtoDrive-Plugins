@@ -5,8 +5,8 @@ m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 
 def test_version():
     j = json.loads((root / 'plugin.json').read_text())
-    assert j['version'] == '1.10.66' and m.__version__ == '1.10.66'
-    assert (root / 'README.md').read_text().startswith('# 追更订阅 v1.10.66')
+    assert j['version'] == '1.10.67' and m.__version__ == '1.10.67'
+    assert (root / 'README.md').read_text().startswith('# 追更订阅 v1.10.67')
 
 def test_expire_over_5min_only():
     now = int(time.time())

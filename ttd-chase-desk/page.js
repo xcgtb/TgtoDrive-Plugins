@@ -4,7 +4,7 @@ const $ = (s) => root.querySelector(s);
 const esc = (x) => String(x == null ? '' : x).replace(/[&<>"']/g, (k) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[k]));
 const DISKS = { '115': '115 网盘', guangya: '光鸭云盘', '123': '123 云盘' };
-const STATUS = { running: '检查中', success: '已完成', pending: '待检查',
+const STATUS = { running: '检查中', success: '已完成', done: '已完成', pending: '待检查',
   failed: '检查失败', skipped: '已跳过', partial: '部分完成',
   no_update: '暂无更新', transferred: '已转存' };
 
@@ -345,7 +345,8 @@ function histSummary(it) {
       n.includes('《' + onlyTitle + '》'));
     if (note) return note.replace('《' + onlyTitle + '》', '');
   }
-  if (st.summary) return st.summary;
+  if (st.summary) return it.status === 'partial'
+    ? st.summary + ' · 部分失败' : st.summary;
   if (it.kind === 'ledger') {
     const e = it.ledger || {};
     return (e.transferred ? '已转存' : '待转存') + ' · ' +

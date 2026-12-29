@@ -6,8 +6,8 @@ js = (root / "page.js").read_text()
 
 def test_version():
     j = json.loads((root / "plugin.json").read_text())
-    assert j["version"] == "1.10.66" and m.__version__ == "1.10.66"
-    assert (root / "README.md").read_text().startswith("# 追更订阅 v1.10.66")
+    assert j["version"] == "1.10.67" and m.__version__ == "1.10.67"
+    assert (root / "README.md").read_text().startswith("# 追更订阅 v1.10.67")
 
 def test_expand_state_kept_across_refresh():
     # 展开状态按稳定键保存，重建 DOM 时恢复 open/hidden
@@ -52,7 +52,7 @@ def test_utility_token_explicit_sidebar_hidden():
         assert merged["enabled"] is False
         assert merged["hdhaven_global_max_points"] == 0
     css = (root / "page.css").read_text()
-    assert ".cd-save-bar" in css and "position:fixed" in css  # v1.10.66 悬浮保存条
+    assert ".cd-save-bar" in css and "position:fixed" in css  # v1.10.67 悬浮保存条
 
 if __name__ == "__main__":
     test_version(); test_expand_state_kept_across_refresh()

@@ -13,8 +13,8 @@ Re0·《广州风云》 →115 网盘：来源Re0，候选34条，最新S01第20
 栖影积分余额845"""
 
 def test_version():
-    assert json.loads((root/'plugin.json').read_text())['version'] == '1.10.66'
-    assert (root/'README.md').read_text().startswith('# 追更订阅 v1.10.66')
+    assert json.loads((root/'plugin.json').read_text())['version'] == '1.10.67'
+    assert (root/'README.md').read_text().startswith('# 追更订阅 v1.10.67')
 
 def test_one_line_summary_no_false_transfer():
     st = mod._run_stats(SHOT)
