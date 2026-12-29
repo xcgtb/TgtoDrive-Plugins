@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.51"
+__version__ = "1.10.52"
 import contextlib
 import fcntl
 import hashlib
@@ -2634,7 +2634,8 @@ def run(params, context):
         if changed and note:
             msg = msg + '\n' + note
         if manual:
-            _record_history(context, msg)
+            _record_history(context, msg,
+                            run_id=params.get('_history_run_id'))
         else:
             _write_heartbeat(context)
         return {"message": msg, "ui": [{"type": "alert", "text": msg,
@@ -2646,7 +2647,8 @@ def run(params, context):
         if changed and note:
             msg = msg + '\n' + note
         if manual:
-            _record_history(context, msg)
+            _record_history(context, msg,
+                            run_id=params.get('_history_run_id'))
         else:
             _write_heartbeat(context)
         return {"message": msg, "ui": [{"type": "alert", "text": msg,
@@ -2664,7 +2666,8 @@ def run(params, context):
         rec = msg if manual else '\n'.join(
             x for x in msg.splitlines()
             if '未到检查间隔' not in x and '已完结已停止' not in x)
-        _record_history(context, rec)
+        _record_history(context, rec,
+                        run_id=params.get('_history_run_id'))
     return {"message": msg, "ui": [{"type": "alert", "text": msg, "style": {"tone": "success"}}]}
 
 def _norm_title(text):
@@ -4898,9 +4901,11 @@ def _cand_ep(c):
     return _known_end(_cand_episode(c))
 
 
-def _record_history(context, message):
-    """每轮追更结果记进 data_dir 账本，页面「追更记录」读它。"""
-    import json, time
+def _record_history(context, message, run_id=None, status=None):
+    """每轮追更结果记进 data_dir 账本，页面「追更记录」读它。
+    手动检查先以 status=running 立即落一条「检查中」，跑完带
+    同一 run_id 原地更新为结果，不重复新增。"""
+    import json, time, uuid
     try:
         data_dir = Path((context or {}).get('data_dir') or '.')
         data_dir.mkdir(parents=True, exist_ok=True)
@@ -4911,11 +4916,21 @@ def _record_history(context, message):
             rows = []
         if not isinstance(rows, list):
             rows = []
-        rows.insert(0, {'at': int(time.time()), 'drill': False,
+        rid = run_id or uuid.uuid4().hex[:16]
+        for row in rows:
+            if isinstance(row, dict) and row.get('id') == rid:
+                row['message'] = str(message)[:8000]
+                row['status'] = status or 'done'
+                row['finished_at'] = int(time.time())
+                _save_json_locked(path, rows[:50])
+                return rid
+        rows.insert(0, {'id': rid, 'at': int(time.time()),
+                        'drill': False, 'status': status or 'done',
                         'message': str(message)[:8000]})
         _save_json_locked(path, rows[:50])
+        return rid
     except Exception:
-        pass
+        return run_id
 
 
 def _norm_poster(value):
@@ -5377,10 +5392,12 @@ def _history_items(rows, ledger_rows, body, titles):
                                    '已完结已停止'))]
         items.append({
             'kind': 'chase', 'category': '演练' if r.get('drill')
-            else '追更检查', 'at': r.get('at'),
+            else '追更检查', 'at': r.get('at'), 'id': r.get('id'),
+            'status': r.get('status') or 'done',
             'title': '追更检查', 'message': r.get('message') or '',
             'stats': st,
-            'changed': bool(st['transferred'] or st['failed']
+            'changed': bool(r.get('status') == 'running'
+                            or st['transferred'] or st['failed']
                             or st['points_spent'])})
     for b in body or []:
         details = b.get('details') or []
@@ -6084,12 +6101,18 @@ def _submit_all(params, context):
     job_params = dict(params or {})
     job_params['manual_force'] = True
     job_params['_manual_flag_consumed'] = True
+    titles = '、'.join('《%s》' % (x.get('title') or '未命名')
+                       for x in active)
+    job_params['_history_run_id'] = _record_history(
+        context, '全部检查中：%s，正在查四路来源…' % titles,
+        status='running')
 
     def _bg():
         try:
             run(job_params, context)
         except Exception as exc:
-            _record_history(context, '全部检查失败：%s' % exc)
+            _record_history(context, '全部检查失败：%s' % exc,
+                            run_id=job_params.get('_history_run_id'))
         finally:
             _ALL_CHECK_LOCK.release()
 
@@ -6121,12 +6144,15 @@ def _submit_manual(params, context, only_sub=None, title=''):
     job_params['_manual_flag_consumed'] = True
     if only_sub is not None:
         job_params['_only_sub'] = only_sub
+    job_params['_history_run_id'] = _record_history(
+        context, '%s检查中，正在查四路来源…' % name, status='running')
 
     def _bg():
         try:
             run(job_params, context)
         except Exception as exc:
-            _record_history(context, '立即检查%s失败：%s' % (name, exc))
+            _record_history(context, '立即检查%s失败：%s' % (name, exc),
+                            run_id=job_params.get('_history_run_id'))
         finally:
             lock.release()
 

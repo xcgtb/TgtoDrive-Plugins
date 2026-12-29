@@ -330,6 +330,7 @@ function expandHistByTitle(items) {
 const onlyTitleOf = (it) => histSub ? histSub.title : it._onlyTitle;
 // 概览只一行；展开只一张表，不重复贴原文
 function histSummary(it) {
+  if (it.status === 'running') return '检查中，正在查四路来源…';
   const st = it.stats || {};
   const onlyTitle = onlyTitleOf(it);
   if (onlyTitle && it.kind === 'chase') {
@@ -1077,6 +1078,7 @@ function confirmCheck(id) {
       // 后台跑完静默刷列表/记录看结果
       setTimeout(() => refreshSubs(), 6000);
       setTimeout(() => refreshSubs(), 15000);
+      pollHistorySoon();
     } catch (e) { TTD.notify(e.message || '检查失败', 'error'); }
     finally { activeOps--; }
   });
@@ -1228,6 +1230,13 @@ async function refreshHistory(opts) {
     return false;
   } finally { refreshing = false; }
 }
+let histPollUntil = 0;
+function pollHistorySoon() {
+  // 点了检查后记录页自动刷：先看到「检查中」，跑完原地变结果
+  histPollUntil = Date.now() + 180000;
+  [800, 3000, 7000, 15000, 30000, 60000].forEach((ms) =>
+    setTimeout(() => { if (tab === 'history') refreshHistory({ force: true }); }, ms));
+}
 async function loadSettings() {
   // 设置页只读本地配置：未填令牌/令牌失效/本体离线也能打开
   try {
@@ -1308,6 +1317,7 @@ $('#cd-run').addEventListener('click', async () => {
     const r = await call('run_now');
     TTD.notify(r.message, 'success');
     refreshSubs();
+    pollHistorySoon();
     if (tab === 'history') refreshHistory({ force: true });
   } catch (e) {
     const msg = String((e && e.message) || e || '');
@@ -1325,6 +1335,14 @@ const autoTimer = setInterval(() => {
   if (root.isConnected === false) { clearInterval(autoTimer); return; }
   if (tab === 'subs') refreshSubs();
 }, AUTO_REFRESH_MS);
+// 记录页有「检查中」时 5 秒自动刷，结束原地更新不重复；展开着不打扰
+const histTimer = setInterval(() => {
+  if (root.isConnected === false) { clearInterval(histTimer); return; }
+  if (tab !== 'history' || document.hidden) return;
+  const running = ((historyData && historyData.items) || [])
+    .some((it) => it.status === 'running');
+  if (running || Date.now() < histPollUntil) refreshHistory();
+}, 5000);
 root.addEventListener('error', (e) => {
   const img = e.target;
   if (!img || img.tagName !== 'IMG') return;
