@@ -10,4 +10,4 @@ def test_sidebar_search_normalizes(monkeypatch):
     assert "password=pw" in out[1]["url"]
 def test_version():
     d=json.loads((pathlib.Path(__file__).parents[1]/"plugin.json").read_text())
-    assert d["version"]=="0.2.13" and m.VERSION=="0.2.13"
+    assert d["version"]=="0.2.14" and m.VERSION=="0.2.14"

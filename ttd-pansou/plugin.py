@@ -1,7 +1,7 @@
 import json, os, re, urllib.parse, urllib.request
 from datetime import datetime
 
-VERSION = "0.2.13"
+VERSION = "0.2.14"
 DEFAULT_BASE = "https://pansou.259952.xyz"
 TYPE_LABEL = {"115": "115", "123": "123", "guangya": "光鸭", "magnet": "磁力", "ed2k": "ED2K"}
 SHARE_TYPES = ("115", "123", "guangya")
@@ -95,6 +95,79 @@ def _date_key(s):
     except Exception:
         return 0
 
+def _dedup_key(url, typ=None):
+    """按协议生成去重键：磁力按 xt 标识（tracker/dn 不同仍同条，
+    不同哈希绝不合并）、ED2K 按大小+哈希、分享链接只剥提取码参数
+    保留其余 query。解析不了保留原链接，避免误合并。"""
+    u = str(url or "").strip()
+    low = u.lower()
+    if low.startswith("magnet:"):
+        try:
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(u).query)
+        except Exception:
+            qs = {}
+        xts = []
+        for v in qs.get("xt") or []:
+            v = v.strip().lower()
+            if v.startswith("urn:btih:"):
+                h = v[len("urn:btih:"):]
+                if len(h) == 32:  # base32 与 hex 是同一哈希，统一成 hex
+                    try:
+                        import base64
+                        h = base64.b32decode(h.upper()).hex()
+                    except Exception:
+                        pass
+                v = "urn:btih:" + h
+            if v:
+                xts.append(v)
+        return "magnet:" + "&".join(sorted(xts)) if xts else u
+    if low.startswith("ed2k:"):
+        parts = u.split("|")
+        # ed2k://|file|名称|大小|哈希|...
+        if len(parts) >= 6 and parts[1].lower() == "file" and parts[4]:
+            return "ed2k:%s:%s" % (parts[3], parts[4].lower())
+        return u
+    if "://" in u:
+        try:
+            p = urllib.parse.urlsplit(u)
+            qs = sorted((k, v) for k, v in
+                        urllib.parse.parse_qsl(p.query, keep_blank_values=True)
+                        if k not in ("password", "pwd", "code", "access_code"))
+            return urllib.parse.urlunsplit(
+                (p.scheme.lower(), p.netloc.lower(),
+                 p.path.rstrip("/") or "/", urllib.parse.urlencode(qs), ""))
+        except Exception:
+            return u
+    return u
+
+def _receipt_error(data):
+    """本体转存回执判失败（与追更 _check_envelope 同口径，失败优先）：
+    success/ok=false、非成功 code、error 字段都算失败；认不出成功
+    标志时返回待核对提示，不误报已提交。成功返回 None。"""
+    if not isinstance(data, dict):
+        return "转存回执无法确认，请到本体核对后再重试，避免重复提交"
+    msg = str(data.get("message") or data.get("error") or "").strip()
+    if data.get("success") is False or data.get("ok") is False:
+        return msg or "转存失败"
+    code = data.get("code")
+    code_ok = code is None
+    if code is not None:
+        try:
+            n = int(str(code).strip())
+            code_ok = n == 0 or 200 <= n < 300
+        except Exception:
+            code_ok = str(code).strip().lower() in ("ok", "success")
+        if not code_ok:
+            return msg or "转存失败（code %s）" % code
+    err = data.get("error")
+    if err and data.get("data") is None:
+        return str(err) if isinstance(err, str) else (msg or "转存失败")
+    if (data.get("success") is True or data.get("ok") is True
+            or (code is not None and code_ok)
+            or data.get("data") is not None):
+        return None
+    return "转存回执无法确认，请到本体核对后再重试，避免重复提交"
+
 def _fetch(params, kw, wanted=None, context=None):
     types = _types(params, wanted)
     if not types or not kw:
@@ -111,9 +184,9 @@ def _fetch(params, kw, wanted=None, context=None):
     # 手填地址只用手填的。合并去重在 _fetch_base 返回后统一做。
     if not (custom and custom not in OLD_DEFAULTS) and base != DEFAULT_BASE and len(items) < 20:
         try:
-            seen = {re.sub(r"[?#].*$", "", it["url"]).rstrip("/").lower() for it in items}
+            seen = {_dedup_key(it["url"], it.get("type")) for it in items}
             for it in _fetch_base(DEFAULT_BASE, params, kw, types, context):
-                key = re.sub(r"[?#].*$", "", it["url"]).rstrip("/").lower()
+                key = _dedup_key(it["url"], it.get("type"))
                 if key not in seen:
                     seen.add(key); items.append(it)
             items.sort(key=_score, reverse=True)
@@ -158,18 +231,18 @@ def _fetch_base(base, params, kw, types, context=None):
     with urllib.request.urlopen(req, timeout=12) as r:
         data = json.load(r)
     merged = (data.get("data") or {}).get("merged_by_type") or {}
-    items, seen_url, seen_title = [], set(), set()
+    items, seen_url = [], set()
     for t in types:
         for it in merged.get(t) or []:
             url = (it.get("url") or "").strip()
             if not url:
                 continue
-            key = re.sub(r"[?#].*$", "", url).rstrip("/").lower()
+            # 只按链接标识去重，不凭标题吞掉不同资源（同名不同链是备选）
+            key = _dedup_key(url, t)
             title = _clean_title(it.get("note"), kw)
-            tkey = (t, re.sub(r"[\s【】\[\]()（）·・\-_]", "", title).lower())
-            if key in seen_url or tkey in seen_title:
+            if key in seen_url:
                 continue
-            seen_url.add(key); seen_title.add(tkey)
+            seen_url.add(key)
             size, size_gb = _size_of(title)
             coll = _is_collection(title, size_gb)
             chan = _channel(it.get("source"))
@@ -299,7 +372,8 @@ def handle_page_action(action, payload, context):
             headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
         with urllib.request.urlopen(req, timeout=30) as r:
             data = json.load(r)
-        if data.get("success") is False:
-            return {"error": str(data.get("message") or data.get("error") or "转存失败")}
+        err = _receipt_error(data)
+        if err:
+            return {"error": err}
         return {"ok": True, "message": "已提交转存"}
     raise ValueError("未知页面动作：" + str(action))
