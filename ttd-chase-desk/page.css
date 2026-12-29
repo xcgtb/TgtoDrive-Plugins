@@ -303,3 +303,19 @@ html,body{margin:0;padding:0;width:100%;max-width:none}
 .cd-card-actions .cd-btn{font-size:13px;padding:7px 2px}
 .cd-badge{font-size:12.5px}
 }
+
+/* v1.10.41 海报卡看全：卡高收、底部留白避本体导航 */
+html{scroll-padding-bottom:132px}
+.cd{padding-bottom:calc(118px + env(safe-area-inset-bottom,0px))}
+.cd-poster,.cd-skel-poster{aspect-ratio:3/4}
+.cd-info{padding:11px 13px 13px}
+.cd-badges{margin-top:5px}
+.cd-card-actions{padding-top:10px}
+@media(max-width:640px){
+.cd{padding-bottom:calc(126px + env(safe-area-inset-bottom,0px))}
+.cd-hero{min-height:0;padding:18px 16px 16px}
+.cd-hero p{margin:6px 0 14px}
+.cd-info{padding:10px 10px 12px}
+.cd-title{font-size:15px}
+.cd-card-actions .cd-btn{min-height:34px}
+}

@@ -155,7 +155,7 @@ class Juying(Case):
         meta = json.loads((ROOT / 'plugin.json').read_text())
         inp = [i for i in meta['inputs'] if i['name'] == 'juying_enabled']
         self.assertEqual(1, len(inp)); self.assertFalse(inp[0]['default'])
-        self.assertEqual('1.10.40', meta['version'])
+        self.assertEqual('1.10.41', meta['version'])
 
 if __name__ == '__main__':
     unittest.main()

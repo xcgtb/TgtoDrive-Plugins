@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.40"
+__version__ = "1.10.41"
 import contextlib
 import fcntl
 import hashlib
@@ -11,8 +11,8 @@ import tempfile
 from pathlib import Path
 
 # 打包时由构建脚本注入真实值；源码仓库里保持占位。
-HDHAVEN_CLIENT_ID = "aeb13342-38f4-447d-aa45-6fad0fc45a21"
-HDHAVEN_APP_KEY = "hda_c1c8ea3ac047f764321213709e827b75ec74feb12a1af12ed63652557b7f4e21"
+HDHAVEN_CLIENT_ID = "__HDHAVEN_CLIENT_ID__"
+HDHAVEN_APP_KEY = "__HDHAVEN_APP_KEY__"
 HDHAVEN_API = "https://hdhaven.com/api/openapi/v1"
 
 REMOVE = False
