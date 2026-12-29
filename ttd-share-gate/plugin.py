@@ -1,5 +1,5 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.25"
+__version__ = "0.3.26"
 LOGIC_VERSION = "0.3.23-typehint"  # 判定逻辑版本：变化时旧判定缓存失效重判
 import copy, fcntl, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
@@ -3392,8 +3392,11 @@ def _page_status(params, context):
                  if c.get("result") == "ok")
     last = (datetime.fromtimestamp(led["last_check"], TZ).strftime("%Y-%m-%d %H:%M:%S")
             if led.get("last_check") else "从未")
-    return ["守门%s · %s" % ("已启用" if params.get("enabled") is not False else "已停用",
-                              "真实运行"),
+    staging = str(params.get("staging_folder_id") or "").strip()
+    return ["守门%s · 令牌%s · 监控目录 %s · 间隔 %s 分钟" % (
+                "已启用" if params.get("enabled") is not False else "已停用",
+                "已保存" if str(params.get("token") or "").strip() else "未填",
+                staging or "未填", params.get("interval_minutes") or 30),
             "记录 %d 条，已放行 %d，排队放行 %d，上次检查 %s"
             % (len(led.get("records") or []), len(led.get("released") or {}), queued, last)]
 
@@ -3410,7 +3413,7 @@ def _page_extra(action, payload, context):
     if action == "run_now":
         token = (params.get("token") or "").strip()
         if not token:
-            raise ValueError("先填 OpenAPI 令牌并保存。")
+            raise ValueError("先在实用工具填 OpenAPI 令牌并保存。")
         req = urllib.request.Request(
             BASE + "/api/toolbox/plugins/ttd-share-gate/run",
             data=json.dumps({"params": {**params, "action": "check"},
@@ -3424,7 +3427,8 @@ def _page_extra(action, payload, context):
 
 
 # ---------- 侧边栏设置页（与插件表单同一份 settings.json） ----------
-_PAGE_FIELDS = [('token', 'secret', '', None), ('staging_folder_id', 'text', '', None), ('interval_minutes', 'number', 30, (1, 10080)), ('enabled', 'boolean', True, None), ('check_completeness', 'boolean', True, None), ('cleanup_enabled', 'boolean', True, None), ('self_share_priority', 'boolean', True, None), ('backup_retention_days', 'number', 30, (0, 3650))]
+# 令牌只在实用工具表单配，侧栏不重复映射、只报已保存/未填
+_PAGE_FIELDS = [('staging_folder_id', 'text', '', None), ('interval_minutes', 'number', 30, (1, 10080)), ('enabled', 'boolean', True, None), ('check_completeness', 'boolean', True, None), ('cleanup_enabled', 'boolean', True, None), ('self_share_priority', 'boolean', True, None), ('backup_retention_days', 'number', 30, (0, 3650))]
 
 
 def _page_settings_path(context):
@@ -3459,13 +3463,11 @@ def _page_params(context):
 
 
 def _page_public(params):
-    values, saved = {}, {}
+    values = {}
+    saved = {"token": bool(str(params.get("token") or "").strip())}
     for name, kind, default, _extra in _PAGE_FIELDS:
-        if kind == "secret":
-            saved[name] = bool(str(params.get(name) or "").strip())
-        else:
-            v = params.get(name)
-            values[name] = default if v is None else v
+        v = params.get(name)
+        values[name] = default if v is None else v
     return values, saved
 
 
@@ -3492,13 +3494,8 @@ def _page_save(payload, context):
     new = dict(doc.get("params") or {})
     for k, v in ((context or {}).get("params") or {}).items():
         new.setdefault(k, v)
+    # payload 里的 token/clear_token 一律忽略：令牌只在实用工具改，侧栏保存不碰它
     for name, kind, default, extra in _PAGE_FIELDS:
-        if kind == "secret":
-            if payload.get("clear_" + name):
-                new[name] = ""
-            elif str(payload.get(name) or "").strip():
-                new[name] = str(payload[name]).strip()
-            continue
         if name not in payload:
             continue
         v = payload[name]

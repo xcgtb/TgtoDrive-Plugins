@@ -56,3 +56,9 @@ border:1px solid var(--sp-line);border-radius:14px;font-size:14px;white-space:pr
  .sp-status,.sp-timer{max-width:none}
 }
 @media(min-width:1400px){.sp-card{grid-template-columns:repeat(3,minmax(0,1fr))}}
+
+.sp-token{grid-column:1/-1}
+.sp-token .help{color:var(--ttd-sub);font-size:13px;margin-left:8px}
+.sp-once{grid-column:1/-1;padding:12px 0}
+.sp-once summary{font-weight:600;font-size:14.5px;cursor:pointer}
+.sp-once .sp-field:last-child{border-bottom:0;padding-bottom:0}

@@ -1,10 +1,12 @@
 'use strict';
-const CONFIG = {"fields": [{"name": "token", "label": "OpenAPI令牌", "type": "password", "help": "实用工具 → OpenAPI 创建。", "secret": true}, {"name": "staging_folder_id", "label": "监控目录", "type": "text", "help": "真目录，如 影视媒体库/剧集；根目录不整体移动。"}, {"name": "interval_minutes", "label": "检查间隔（分钟）", "type": "number", "help": "默认 30；手动立即检查不受限。"}, {"name": "enabled", "label": "启用守门", "type": "boolean"}, {"name": "check_completeness", "label": "检查完整性", "type": "boolean", "help": "集齐才放行；关：有视频直放。"}, {"name": "cleanup_enabled", "label": "启用清理", "type": "boolean", "help": "本地 strm/字幕/旧引用一并清。"}, {"name": "self_share_priority", "label": "自有分享优先", "type": "boolean", "help": "只认自有集齐，第三方全集也生成自有。"}, {"name": "backup_retention_days", "label": "旧strm备份保留（天）", "type": "number", "help": "超期自动删；0 不清理。"}], "buttons": [{"action": "run_now", "label": "立即检查", "primary": true, "saveFirst": true}, {"action": "records", "label": "查看记录"}]};
+const CONFIG = {"fields": [{"name": "enabled", "label": "启用守门", "type": "boolean"}, {"name": "check_completeness", "label": "检查完整性", "type": "boolean", "help": "集齐才放行；关：有视频直放。"}, {"name": "cleanup_enabled", "label": "启用清理", "type": "boolean", "help": "本地 strm/字幕/旧引用一并清。"}, {"name": "self_share_priority", "label": "自有分享优先", "type": "boolean", "help": "只认自有集齐，第三方全集也生成自有。"}, {"name": "staging_folder_id", "label": "监控目录", "type": "text", "once": true, "help": "真目录，如 影视媒体库/剧集；根目录不整体移动。"}, {"name": "interval_minutes", "label": "检查间隔（分钟）", "type": "number", "once": true, "help": "默认 30；手动立即检查不受限。"}, {"name": "backup_retention_days", "label": "旧strm备份保留（天）", "type": "number", "once": true, "help": "超期自动删；0 不清理。"}], "buttons": [{"action": "run_now", "label": "立即检查", "primary": true, "saveFirst": true}, {"action": "records", "label": "查看记录"}]};
 const root = TTD.root;
 const $ = (s) => root.querySelector(s);
 const esc = (x) => String(x == null ? '' : x).replace(/[&<>"']/g, (k) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[k]));
 let chain = Promise.resolve();
+let onceOpen = false;
+try { onceOpen = sessionStorage.getItem('ttd-share-gate-once') === '1'; } catch (e) {}
 function call(action, payload) {
   const run = async () => {
     for (let i = 0; ; i++) {
@@ -28,7 +30,7 @@ function banner(msg, cls) {
   el.hidden = !msg; el.textContent = msg || '';
   el.className = 'sp-banner' + (cls ? ' ' + cls : '');
 }
-function fieldHtml(f, values, saved) {
+function fieldHtml(f, values) {
   const v = values[f.name];
   if (f.type === 'boolean') {
     return '<div class="sp-field sp-switch"><div><label>' + esc(f.label) + '</label>' +
@@ -40,11 +42,6 @@ function fieldHtml(f, values, saved) {
     input = '<select id="f-' + f.name + '">' + f.options.map((o) =>
       '<option value="' + esc(o.value) + '"' + (String(v) === String(o.value) ? ' selected' : '') +
       '>' + esc(o.label) + '</option>').join('') + '</select>';
-  } else if (f.secret) {
-    input = '<input type="password" id="f-' + f.name + '" autocomplete="off" placeholder="' +
-      (saved[f.name] ? '已保存，留空不改' : '未填写') + '">' +
-      (saved[f.name] ? '<label class="sp-clear"><input type="checkbox" id="c-' + f.name +
-        '">清除已保存的值</label>' : '');
   } else {
     input = '<input type="' + (f.type === 'number' ? 'number' : 'text') + '" id="f-' + f.name +
       '" value="' + esc(v == null ? '' : v) + '">';
@@ -60,8 +57,6 @@ function collect() {
     if (f.type === 'boolean') out[f.name] = el.checked;
     else if (f.type === 'number') out[f.name] = el.value === '' ? '' : Number(el.value);
     else out[f.name] = el.value;
-    const c = $('#c-' + f.name);
-    if (c && c.checked) out['clear_' + f.name] = true;
   }
   return out;
 }
@@ -88,8 +83,23 @@ async function load() {
   banner('正在加载设置…');
   try {
     const r = await call('get_settings');
-    $('#sp-form').innerHTML = CONFIG.fields.map((f) =>
-      fieldHtml(f, r.values || {}, r.secret_saved || {})).join('');
+    const values = r.values || {}, saved = r.secret_saved || {};
+    const main = CONFIG.fields.filter((f) => !f.once);
+    const once = CONFIG.fields.filter((f) => f.once);
+    const open = onceOpen || !String(values.staging_folder_id || '').trim();
+    $('#sp-form').innerHTML =
+      '<div class="sp-field sp-token"><label>OpenAPI令牌</label><div>' +
+      (saved.token ? '已保存' : '未填') +
+      '<span class="help">只在实用工具填，侧栏不改。</span></div></div>' +
+      main.map((f) => fieldHtml(f, values)).join('') +
+      '<details class="sp-once" id="sp-once"' + (open ? ' open' : '') +
+      '><summary>一次性配置（监控目录/间隔/备份）</summary>' +
+      once.map((f) => fieldHtml(f, values)).join('') + '</details>';
+    const det = $('#sp-once');
+    det.addEventListener('toggle', () => {
+      onceOpen = det.open;
+      try { sessionStorage.setItem('ttd-share-gate-once', onceOpen ? '1' : '0'); } catch (e) {}
+    });
     renderStatus(r.status);
     banner('');
   } catch (e) { banner('加载失败：' + ((e && e.message) || e), 'err'); }
