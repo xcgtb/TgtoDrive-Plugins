@@ -289,3 +289,17 @@ html,body{margin:0;padding:0;width:100%;max-width:none}
 /* 侧边栏全屏 v8.10.42 */
 .cd{width:100%;max-width:none;min-height:100dvh;padding:18px clamp(14px,3vw,36px) 64px}
 @media(min-width:1100px){.cd-grid{grid-template-columns:repeat(auto-fill,minmax(210px,1fr))}}
+
+/* v1.10.40 海报卡按钮不挤压换行：单行等分、文字不折行 */
+.cd-card-actions{flex-wrap:nowrap;gap:6px}
+.cd-card-actions .cd-btn{flex:1 1 0;min-width:0;white-space:nowrap;
+  padding:7px 4px;font-size:13.5px}
+.cd-card-actions .cd-btn[data-act="check"]{flex:1.6 1 0}
+.cd-more-wrap{flex:none}
+.cd-more-wrap .cd-btn{flex:none;width:40px;min-width:40px;padding-left:0;padding-right:0}
+.cd-badge{white-space:normal;overflow-wrap:anywhere}
+@media(max-width:640px){
+.cd-info{padding:12px 10px 14px}
+.cd-card-actions .cd-btn{font-size:13px;padding:7px 2px}
+.cd-badge{font-size:12.5px}
+}

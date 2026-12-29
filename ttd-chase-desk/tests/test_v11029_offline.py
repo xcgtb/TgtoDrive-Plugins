@@ -6,7 +6,7 @@ def test_default_off():
     assert m._offline_on({"offline_enabled": True}) is True
     j=json.loads((pathlib.Path(__file__).parents[1]/"plugin.json").read_text())
     inp=[i for i in j["inputs"] if i["name"]=="offline_enabled"][0]
-    assert inp["default"] is False and j["version"]=="1.10.39"
+    assert inp["default"] is False and j["version"]=="1.10.40"
 def test_share_before_offline_same_ep():
     info={"season":1,"start":1,"end":5,"is_complete":False}
     assert m._pool_key(1,info,0,{},offline=False) < m._pool_key(1,info,0,{},offline=True)
