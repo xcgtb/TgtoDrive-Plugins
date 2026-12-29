@@ -1,0 +1,28 @@
+#hb-root{padding:16px;color:var(--ttd-text,#eee);font-family:system-ui,sans-serif}
+.hb-head{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.hb-head h1{margin:0;font-size:24px}.hb-head p{margin:2px 0 0;color:var(--ttd-sub,#999);font-size:13px}
+#hb-refresh{padding:8px 16px;border:0;border-radius:10px;background:#2563eb;color:#fff;font-size:15px}
+.hb-tabs{display:flex;gap:8px;margin:14px 0;flex-wrap:wrap}
+.hb-tabs button{padding:7px 16px;border-radius:999px;border:1px solid var(--ttd-border,#444);background:transparent;color:inherit;font-size:15px}
+.hb-tabs button.on{background:#2563eb;color:#fff;border-color:#2563eb}
+#hb-status,#hb-dstatus{color:var(--ttd-sub,#999);font-size:13px}
+.hb-board h2{font-size:19px;margin:20px 0 10px}
+.hb-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:12px}
+.hb-card{cursor:pointer}
+.hb-card img{width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:10px;background:rgba(127,127,127,.2);display:block}
+.hb-card .t{font-size:14px;margin-top:6px;line-height:1.35;word-break:break-all}
+.hb-card .m{font-size:12px;color:var(--ttd-sub,#999);margin-top:2px;line-height:1.4}
+.hb-src{color:#f59e0b}
+#hb-back{padding:8px 14px;border-radius:10px;border:1px solid var(--ttd-border,#444);background:transparent;color:inherit;font-size:15px}
+#hb-dtitle{font-size:21px;margin:14px 0 4px}
+#hb-dmeta{color:var(--ttd-sub,#999);font-size:13px;margin:0}
+#hb-dover{font-size:14px;line-height:1.6}
+.hb-item{border:1px solid var(--ttd-border,#333);border-radius:14px;padding:12px;margin:10px 0}
+.hb-item .t{font-size:15px;line-height:1.45;word-break:break-all}
+.hb-tags{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+.hb-tag{font-size:12px;padding:2px 8px;border-radius:999px;background:rgba(37,99,235,.25)}
+.hb-tag.pts{background:rgba(245,158,11,.3)}
+.hb-meta{font-size:12px;color:var(--ttd-sub,#999);line-height:1.5;word-break:break-all}
+.hb-btns{margin-top:10px}
+.hb-btns button{width:100%;padding:10px;border:0;border-radius:10px;background:#2563eb;color:#fff;font-size:15px}
+.hb-btns button:disabled{opacity:.55}
