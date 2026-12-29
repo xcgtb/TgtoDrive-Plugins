@@ -1,13 +1,56 @@
 <div class="sp">
-  <header class="sp-head"><h1>增量同步</h1><p>触发已保存手动增量组同步 STRM。</p></header>
-  <div id="sp-status" class="sp-status" hidden></div>
+  <header class="sp-head">
+    <span class="sp-logo" aria-hidden="true">🔄</span>
+    <div class="sp-head-text">
+      <h1>增量同步</h1>
+      <p>触发已保存手动增量组同步 STRM。</p>
+    </div>
+  </header>
+
+  <section class="sp-hero" aria-label="当前同步范围">
+    <div class="sp-hero-top">
+      <span class="sp-eyebrow">当前同步范围</span>
+      <span class="sp-scope-note" id="sp-scope-note"></span>
+    </div>
+    <div id="sp-status" class="sp-tiles" aria-live="polite">
+      <div class="sp-tile"><span class="sp-tile-label">网盘</span><span class="sp-tile-value">—</span></div>
+      <div class="sp-tile"><span class="sp-tile-label">同步范围</span><span class="sp-tile-value">—</span></div>
+      <div class="sp-tile"><span class="sp-tile-label">等待上限</span><span class="sp-tile-value">—</span></div>
+      <div class="sp-tile"><span class="sp-tile-label">OpenAPI 令牌</span><span class="sp-tile-value">—</span></div>
+    </div>
+    <div class="sp-btns" id="sp-btns">
+      <button type="button" id="sp-save" class="sp-btn">保存设置</button>
+    </div>
+  </section>
+
   <div id="sp-banner" class="sp-banner" hidden></div>
-  <div class="sp-btns" id="sp-btns">
-    <button type="button" id="sp-save" class="sp-btn primary">保存设置</button>
-  </div>
   <div id="sp-result" class="sp-result" hidden></div>
+
+  <section class="sp-ways" aria-label="触发方式">
+    <h2 class="sp-section-title">触发方式</h2>
+    <div class="sp-ways-grid">
+      <div class="sp-way">
+        <span class="sp-way-icon" aria-hidden="true">▶</span>
+        <div><b>本页立即同步</b><p>点上方按钮，触发全部匹配的手动增量组。</p></div>
+      </div>
+      <div class="sp-way">
+        <span class="sp-way-icon" aria-hidden="true">⇄</span>
+        <div><b>mdc 刮削后自动</b><p>mdc webhook 批次完成时自动触发，配置见说明。</p></div>
+      </div>
+      <div class="sp-way">
+        <span class="sp-way-icon" aria-hidden="true">◷</span>
+        <div><b>定时执行</b><p>工具栏定时计划选本插件，可与 webhook 并存。</p></div>
+      </div>
+    </div>
+    <p class="sp-note">同步由 TTD 后台执行、几秒返回；同网盘已有任务时自动等待重试，结果在插件运行记录里看。</p>
+  </section>
+
   <details class="sp-config" id="sp-config">
-    <summary>配置（一次）<span>网盘 / 目录 / 等待，令牌在实用工具填</span></summary>
+    <summary>
+      <span class="sp-config-title">配置（一次）</span>
+      <span class="sp-config-summary" id="sp-config-summary">网盘 / 目录 / 等待，令牌在实用工具填</span>
+      <span class="sp-chevron" aria-hidden="true"></span>
+    </summary>
     <div class="sp-card" id="sp-form"></div>
   </details>
 </div>

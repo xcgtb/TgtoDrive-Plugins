@@ -7,6 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 JS = (ROOT / "page.js").read_text(encoding="utf-8")
+HTML = (ROOT / "page.html").read_text(encoding="utf-8")
 CSS = (ROOT / "page.css").read_text(encoding="utf-8")
 MANIFEST = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
 CONFIG = json.loads(re.search(r"const CONFIG = (\{.*?\});\nconst root",
@@ -65,7 +66,7 @@ class TestFormElegant(unittest.TestCase):
         self.assertIn("e.isValidation = true", JS)
 
     def test_manifest_ui_grid_no_action(self):
-        self.assertEqual(MANIFEST["version"], "1.2.11")
+        self.assertEqual(MANIFEST["version"], "1.2.12")
         comps = ui_components()
         field_names = [c["name"] for c in comps if c.get("type") == "field"]
         self.assertEqual(field_names,
@@ -87,6 +88,25 @@ class TestFormElegant(unittest.TestCase):
             self.assertEqual(f.get("help"), inputs[f["name"]].get("help"), f["name"])
             if f["type"] == "select":
                 self.assertEqual(f["options"], inputs[f["name"]]["options"])
+
+    def test_overview_tiles_ways_fill_collapsed_page(self):
+        # 概览磁贴 + 触发方式填充，折叠配置后不空荡；全屏多列不回小框
+        for needle in ("sp-hero", "sp-tiles", "当前同步范围", "触发方式",
+                       "本页立即同步", "mdc 刮削后自动", "定时执行",
+                       'id="sp-config-summary"', 'id="sp-scope-note"'):
+            self.assertIn(needle, HTML, needle)
+        self.assertIn("function tileHtml(", JS)
+        self.assertIn("tileHtml('OpenAPI 令牌'", JS)
+        self.assertIn("if (loaded) renderStatus();", JS)  # 改字段磁贴实时联动
+        self.assertIn("min-height:100dvh", CSS)
+        self.assertRegex(CSS, r"@media\(min-width:760px\)\{\s*\.sp-tiles")
+        self.assertNotIn("max-width:720px", CSS)
+
+    def test_action_disabled_until_loaded(self):
+        # 加载未完成/失败时立即同步不可点，不误报令牌未填
+        self.assertIn("'sp-btn sp-action'", JS)
+        self.assertIn("btn.disabled = true;", JS)
+        self.assertIn("b.disabled = busyFlag || !loaded || loadFailed", JS)
 
 
 if __name__ == "__main__":

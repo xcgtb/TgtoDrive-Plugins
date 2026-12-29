@@ -13,7 +13,7 @@ PLUGIN_MANIFEST = {
     "schema_version": 1,
     "id": "strm-incremental-sync",
     "name": "STRM 增量同步触发",
-    "version": "1.2.11",
+    "version": "1.2.12",
     "description": "触发已保存的手动增量组同步 STRM。",
     "author": "β",
     "timeout": 600,

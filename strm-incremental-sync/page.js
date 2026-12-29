@@ -208,19 +208,52 @@ function refreshSaveBar() {
   btn.disabled = busyFlag || !loaded || loadFailed || (!err && !isDirty());
   hint.textContent = hintText;
   hint.className = 'sp-save-hint' + hintCls;
+  // 加载未完成/失败时「立即同步」不可点，避免误报令牌未填
+  root.querySelectorAll('.sp-action').forEach((b) => {
+    if (b !== busyBtn) b.disabled = busyFlag || !loaded || loadFailed;
+  });
 }
 function providerLabel(value) {
   const f = CONFIG.fields.find((x) => x.name === 'provider');
   const opt = f && (f.options || []).find((o) => String(o.value) === String(value));
   return opt ? opt.label : (value || '115');
 }
+function tileHtml(label, value, cls, sub) {
+  return '<div class="sp-tile"><span class="sp-tile-label">' + esc(label) +
+    '</span><span class="sp-tile-value' + (cls ? ' ' + cls : '') + '" title="' +
+    esc(value) + '">' + esc(value) + '</span>' +
+    (sub ? '<span class="sp-tile-sub">' + esc(sub) + '</span>' : '') + '</div>';
+}
 function renderStatus() {
   const el = $('#sp-status');
+  if (!el) return;
   const cur = $('#f-provider');
   const provider = cur ? cur.value : '115';
-  el.textContent = '网盘 ' + providerLabel(provider) + ' · 令牌' +
-    (tokenSaved ? '已保存 ✓' : '未填 ✗，到实用工具填写');
-  el.hidden = false;
+  const onlyEl = $('#f-only');
+  const only = onlyEl ? String(onlyEl.value || '').trim() : '';
+  const waitEl = $('#f-wait_seconds');
+  const waitRaw = waitEl ? String(waitEl.value || '').trim() : '';
+  const waitText = waitRaw === '' ? '—'
+    : (Number(waitRaw) === 0 ? '不等待' : waitRaw + ' 秒');
+  el.innerHTML =
+    tileHtml('网盘', providerLabel(provider)) +
+    tileHtml('同步范围', only ? '含「' + only + '」' : '全部已保存组',
+      '', only ? '只同步匹配组' : '不填目录关键词') +
+    tileHtml('等待上限', waitText, '', '同网盘任务冲突时') +
+    tileHtml('OpenAPI 令牌', tokenSaved ? '已保存 ✓' : '未填 ✗',
+      tokenSaved ? 'ok' : 'warn',
+      tokenSaved ? '在实用工具配置' : '到实用工具填写');
+  const summary = $('#sp-config-summary');
+  if (summary) summary.textContent = providerLabel(provider) + ' · ' +
+    (only ? '含「' + only + '」' : '全部组') + ' · 等待 ' + waitText +
+    '，令牌在实用工具填';
+  const note = $('#sp-scope-note');
+  if (note) {
+    const dirty = loaded && isDirty();
+    note.textContent = dirty ? '有未保存改动，保存后生效'
+      : (tokenSaved ? '就绪，可立即同步' : '填好令牌后可同步');
+    note.className = 'sp-scope-note' + (dirty ? ' dirty' : '');
+  }
 }
 function showResult(r) {
   const el = $('#sp-result');
@@ -233,7 +266,9 @@ function showResult(r) {
     html += r.records.map((x) => '<div class="sp-rec"><div class="t">' + esc(x[0]) +
       '</div><b>' + esc(x[1]) + '</b> ' + esc(x[2]) + '<div>' + esc(x[3]) + '</div></div>').join('');
   }
-  el.innerHTML = html; el.hidden = !html;
+  el.innerHTML = html
+    ? '<div class="sp-result-title">同步结果</div>' + html : '';
+  el.hidden = !html;
 }
 async function load() {
   const first = !loaded;
@@ -302,6 +337,7 @@ const form = $('#sp-form');
 function onFieldEvent(ev) {
   const wrap = ev.target.closest && ev.target.closest('[data-field]');
   if (wrap) touched.add(wrap.dataset.field);
+  if (loaded) renderStatus();
   refreshSaveBar();
 }
 form.addEventListener('input', onFieldEvent);
@@ -334,7 +370,9 @@ $('#sp-save').addEventListener('click', async (ev) => {
 });
 CONFIG.buttons.forEach((b) => {
   const btn = document.createElement('button');
-  btn.type = 'button'; btn.className = 'sp-btn' + (b.primary ? ' primary' : '');
+  btn.type = 'button';
+  btn.className = 'sp-btn sp-action' + (b.primary ? ' primary' : '');
+  btn.disabled = true;
   btn.textContent = b.label;
   btn.addEventListener('click', async () => {
     if (b.confirm && !confirm(b.confirm)) return;
