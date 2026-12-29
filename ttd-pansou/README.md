@@ -1,4 +1,6 @@
-# 盘搜 PanSou v0.2.12
+# 盘搜 PanSou v0.2.13
+
+- v0.2.13：类型字段与栖影/聚影同口径：分享补 target_provider，resource_type/pan_type 标真实类型。
 
 - v0.2.12：侧栏搜索与探索同口径：光鸭裸链接+password（本体拼 code=），复制/转存一致。
 - v0.2.11：光鸭回退本体 code 规范：裸链接+password，pwd 归一化提取。

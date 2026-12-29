@@ -716,8 +716,21 @@ def _map_resource(r, movie_title, params, require_provider=False):
     if kind == "share":
         link, code = _normalize_share(link, provider, code)
     item = {"title": _resource_title(movie_title, r, spec), "url": link}
+    # 类型字段与栖影/盘搜同口径：resource_type/pan_type 标真实类型
+    # （115/光鸭/magnet/ed2k），target_provider 标转存/离线目标网盘；
+    # 离线直链本体按 link_type/provider=offline 计数，resolve 报价
+    # 条目靠这组字段给类型（影巢/Re0 的 provider 即类型）。
     if kind == "share":
         item["provider"] = provider
+        item["resource_type"] = provider
+        item["pan_type"] = provider
+        item["target_provider"] = provider
+    else:
+        typ = "ed2k" if ED2K_RE.match(link.lower()) else "magnet"
+        item["link_type"] = "offline"
+        item["resource_type"] = typ
+        item["pan_type"] = typ
+        item["target_provider"] = "115"
     if code:
         item["password"] = code
     size = _clean_text(_pick(r, "file_size", "size"), 40)
@@ -1130,7 +1143,10 @@ def handle_message(message, context):
         share_url, share_code = _normalize_share(
             item["url"], provider, item.get("password") or "")
         out = {"provider": provider, "share_url": share_url,
-               "title": item["title"]}
+               "title": item["title"],
+               "resource_type": item.get("resource_type") or provider,
+               "pan_type": item.get("pan_type") or provider,
+               "target_provider": provider}
         if share_code:
             out["password"] = share_code
         if item.get("size"):

@@ -1,4 +1,6 @@
-# 聚影（jying.top）TgtoDrive 站点适配插件 v1.1.7
+# 聚影（jying.top）TgtoDrive 站点适配插件 v1.1.8
+
+- v1.1.8：类型字段与栖影/盘搜同口径：resource_type/pan_type 标真实类型（115/光鸭/magnet/ed2k）、target_provider 标目标网盘，离线分磁力/ED2K。
 
 - v1.1.7：光鸭回退本体 code 规范：裸链接+password，pwd 归一化提取。
 - v1.1.6：光鸭提取码参数改 pwd，旧 code= 自动归一化。
@@ -61,7 +63,7 @@
 
 ## 第一步：导入插件
 
-1. 下载分享包 `ttd-juying-v1.1.7.zip`，不要解压。
+1. 下载分享包 `ttd-juying-v1.1.8.zip`，不要解压。
 2. TgtoDrive「实用工具 → 我的插件」导入这个 zip，勾选信任代码。
 3. 导入后出现「聚影 Juying」工具卡片；影视探索来源里出现「聚影」开关（默认开启，填好 Key 后可用）。
 

@@ -1,7 +1,7 @@
 import json, os, re, urllib.parse, urllib.request
 from datetime import datetime
 
-VERSION = "0.2.12"
+VERSION = "0.2.13"
 DEFAULT_BASE = "https://pansou.259952.xyz"
 TYPE_LABEL = {"115": "115", "123": "123", "guangya": "光鸭", "magnet": "磁力", "ed2k": "ED2K"}
 SHARE_TYPES = ("115", "123", "guangya")
@@ -235,6 +235,7 @@ def search_resources(query, params, context):
         # 离线目标 115、resource_type 标磁力/ED2K，不混入网盘分类
         if typ in SHARE_TYPES:
             it["provider"] = typ
+            it["target_provider"] = typ
             it["url"], code = _normalize_share(
                 it.get("url"), typ, it.get("password"))
             if code:
