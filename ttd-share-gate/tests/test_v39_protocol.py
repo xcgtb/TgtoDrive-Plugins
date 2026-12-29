@@ -25,7 +25,7 @@ class ManifestV39(unittest.TestCase):
         self.assertEqual(m["version"], "0.3.21")
         self.assertEqual(plugin.__version__, "0.3.21")
         # v0.3.21 自有口径改判定：缓存版本变化，旧已集齐跳过缓存失效重判
-        self.assertEqual(plugin.LOGIC_VERSION, "0.3.21-ownshare")
+        self.assertEqual(plugin.LOGIC_VERSION, "0.3.21-ownshare2")
         self.assertEqual(m["heartbeat"], {"cron": "*/5 * * * *"})
         action = [i for i in m["inputs"] if i["name"] == "action"][0]
         self.assertEqual(action["default"], "scheduled")

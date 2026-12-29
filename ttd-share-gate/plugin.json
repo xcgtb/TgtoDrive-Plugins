@@ -65,14 +65,14 @@
   },
   {
    "default": true,
-   "help": "含本地普通STRM/字幕/附属；关则不清理。",
+   "help": "含本地普通STRM/字幕/附属与第三方旧引用；关则不清理。",
    "label": "启用清理",
    "name": "cleanup_enabled",
    "type": "boolean"
   },
   {
    "default": true,
-   "help": "开：只认自有分享集齐，第三方全集也生成自有并换旧引用；关：分享库全集就跳过。",
+   "help": "开：只认自有集齐，第三方全集也生成自有换旧引用，自有全集并存旧引用备份移出；关：全集就跳过。",
    "label": "自有分享优先",
    "name": "self_share_priority",
    "type": "boolean"

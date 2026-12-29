@@ -1,6 +1,6 @@
 """剧集按季集齐后生成分享 STRM。"""
 __version__ = "0.3.21"
-LOGIC_VERSION = "0.3.21-ownshare"  # 判定逻辑版本：变化时旧判定缓存失效重判
+LOGIC_VERSION = "0.3.21-ownshare2"  # 判定逻辑版本：变化时旧判定缓存失效重判
 import copy, fcntl, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -2200,9 +2200,11 @@ def complete_skip_reason(name, info, state, led, fid, self_priority=True):
     - 自有分享（注册表核实码）已覆盖候选季集/电影：跳过，不重复生成。
     - 只有第三方/归属未知引用哪怕全集：不算集齐，照常放行生成自有
       分享（别人取消就播不成）；生成后自有优先换掉旧引用。
-    - 旧账本已有同片目确认生成记录（无码记录时代）：生成记录即归属
-      证明，分享库仍全集时跳过防重复违规；已记自有码但码已不在
-      分享库（自有被取消/被换）则照常重新生成。
+    - 历史账本只作归属线索、不作覆盖证明：曾全集但当前自有只剩
+      一部分（另一集是第三方或已消失）时按当前自有实际覆盖判，
+      照常放行补齐缺集；自有两集齐了才跳过不重复生成。旧账本
+      无码且无任何自有码线索时，确认生成记录+分享库全集仍跳过
+      防重复违规（归属无法核实不冒险重生成）。
     - 生成中（moved/submitted，24 小时内）仍拦防同轮重复。
     - 分享库扫描成功且确实缺集：旧记录不拦补集（R8）；扫描状态
       不明（分享库不存在）保留旧账本拦截；该片 strm 不可读保守跳过。
@@ -2213,9 +2215,9 @@ def complete_skip_reason(name, info, state, led, fid, self_priority=True):
     entry = _share_entry_for(name, info, state)
     total_complete = own_complete = False
     entry_codes = set()
+    own_eps, own_movie = set(), 0
     if entry:
         own_codes = _own_code_set(led)
-        own_eps, own_movie = set(), 0
         for f in entry.get("files") or []:
             code = f.get("share_code") or ""
             if code:
@@ -2244,6 +2246,19 @@ def complete_skip_reason(name, info, state, led, fid, self_priority=True):
     scan_ok = bool(state.get("roots"))
     m = TMDB_ID_RE.search(name or "")
     tmdb_id = str(info.get("tmdb_id") or (m.group(1) if m else ""))
+    # 本片目已知的自有码线索（注册表按编号/同名匹配）：有线索而当前
+    # 自有覆盖不全（own_complete 上面已排除），历史全集不挡补集。
+    known_own = set()
+    for code, meta in (led.get("own_share_codes") or {}).items():
+        if not code or not isinstance(meta, dict):
+            continue
+        if tmdb_id and str(meta.get("tmdb_id") or "") == tmdb_id:
+            known_own.add(code)
+        elif meta.get("name") == name or (
+                meta.get("name")
+                and _stripped_name(meta.get("name")) == _stripped_name(name)):
+            known_own.add(code)
+    own_present = bool(own_eps or own_movie)
     for other_fid, rec in (led.get("released") or {}).items():
         if other_fid == fid or not isinstance(rec, dict):
             continue
@@ -2269,18 +2284,181 @@ def complete_skip_reason(name, info, state, led, fid, self_priority=True):
             continue
         rec_codes = {c for c in (rec.get("own_codes") or []) if c}
         if rec_codes:
-            if entry_codes & rec_codes:
-                return "账本自有分享仍在库（已确认生成），不再生成新分享"
+            # 历史只作归属线索：自有码还在库但当前自有覆盖不全
+            # （own_complete 上面已返回跳过），缺集照常补齐，
+            # 不因账本曾全集整部跳过；自有齐了才不重复生成。
             if entry is not None or scan_ok:
-                continue  # 自有码已不在库：照常重新生成自有分享
+                continue
             return "账本已有同片目自有生成记录，分享库状态不明，保守不重复生成"
-        # 旧账本无码：确认生成记录即归属证明，但只在分享库仍全集
-        # 或状态不明时拦截；确实缺集/缺片照常补集（R8）。
+        # 旧账本无码：有自有码线索/自有文件在库而覆盖不全时，
+        # 第三方凑满的全集不算自有集齐，照常补齐；完全无自有
+        # 线索时确认生成记录+全集才跳过防重复违规。
         if total_complete:
+            if own_present or known_own:
+                continue
             return "账本已有同片目确认生成记录且分享库已集齐，不再生成新分享"
         if entry is None and not scan_ok:
             return "账本已有同片目放行记录（阶段 %s），不再生成新分享" % (stage or "旧账本")
     return ""
+
+def cleanup_own_complete_dupes(ctx, name, info, state, led, dry,
+                               cleanup_enabled=True, changed=None):
+    """自有全集+第三方旧引用并存时清理旧引用（零移动零生成）：
+    自有（注册表核实码）已覆盖候选季集/电影才动手；已核实第三方
+    =分享码可解析、非自有码、且其全部集数已被自有覆盖的旧 strm，
+    连同专属附属（同名字幕/mediainfo/nfo）备份到插件数据目录后
+    移出。自有 strm、共用字幕/附属、真实视频源、通用海报永不碰；
+    归属无法核实（码认不出/无季号/覆盖超出自有/不可读）只单列
+    待复核不删。演练只报告，关清理不删。返回说明或空串。"""
+    info = info or {}
+    cand_eps = {(int(s), int(e)) for s, e in (info.get("eps") or []) if s}
+    is_movie = not cand_eps and info.get("type") != "剧集"
+    entry = _share_entry_for(name, info, state) if state else None
+    if not entry:
+        return ""
+    own_codes = _own_code_set(led)
+    own_eps, own_movie = set(), 0
+    for f in entry.get("files") or []:
+        if f.get("share_code") in own_codes and f.get("cat") != "extra":
+            if f.get("cat") == "ep":
+                own_eps |= f.get("eps") or set()
+            elif f.get("cat") == "movie":
+                own_movie += 1
+    own_complete = (cand_eps <= own_eps) if cand_eps else (
+        own_movie > 0 if is_movie else False)
+    if not own_complete:
+        return ""
+    victims, review = [], []
+    for f in entry.get("files") or []:
+        if f.get("cat") == "extra":
+            continue
+        code = f.get("share_code") or ""
+        fname = Path(f.get("path") or "").name or "?"
+        if code and code in own_codes:
+            continue  # 自有引用永不碰
+        if not code:
+            review.append("%s（分享码认不出）" % fname)
+        elif f.get("cat") == "ep" and f.get("eps") \
+                and f["eps"] <= own_eps:
+            victims.append(f)
+        elif f.get("cat") == "movie" and own_movie:
+            victims.append(f)
+        elif f.get("cat") == "ep_unknown":
+            review.append("%s（无季号，覆盖无法核实）" % fname)
+        else:
+            review.append("%s（集数超出自有覆盖）" % fname)
+    if entry.get("unreadable"):
+        review.append("%d个STRM不可读" % entry["unreadable"])
+    if not victims and not review:
+        return ""
+    # 专属附属：同名附属且不与任何保留 strm（自有/待复核/目录内
+    # 其他 strm）共用才随旧引用移出；共用字幕保留。
+    victim_paths = {str(Path(f.get("path") or "")) for f in victims}
+    kept_stems = {}
+    for f in entry.get("files") or []:
+        p = Path(f.get("path") or "")
+        if str(p) not in victim_paths and p.name.lower().endswith(".strm"):
+            kept_stems.setdefault(str(p.parent), set()).add(p.name[:-5])
+    aux_victims, shared_aux = [], 0
+    for f in victims:
+        p = Path(f.get("path") or "")
+        stem = p.name[:-5] if p.name.lower().endswith(".strm") else p.stem
+        try:
+            siblings = os.listdir(p.parent)
+        except OSError:
+            siblings = []
+        for sib in siblings:  # 目录内未入账的 strm 同样保护其附属
+            if sib.lower().endswith(".strm") \
+                    and str(p.parent / sib) not in victim_paths:
+                kept_stems.setdefault(str(p.parent), set()).add(sib[:-5])
+        for aux in _aux_of_stem(p.parent, stem):
+            if aux.suffix.lower().lstrip(".") in VIDEO_EXTS \
+                    or aux.name.lower().endswith(".strm"):
+                continue  # 视频源/strm 本体不作附属删
+            # 集级字幕（stem.srt/stem.语言.srt）可能被同目录保留
+            # strm（stem.HDR）共用；stem.DV.zh.srt 这类更长茎名
+            # 附属只属旧引用本身。
+            rest = aux.name[len(stem) + 1:] if aux.name.startswith(
+                stem + ".") else ""
+            ep_level_sub = aux.suffix.lower().lstrip(".") in (
+                SUB_EXTS | {"nfo", "jpg", "jpeg", "png", "webp"}) \
+                and 1 <= len(rest.split(".")) <= 2
+            shared = False
+            for kept in kept_stems.get(str(p.parent), set()):
+                if ((aux.name.startswith(kept + ".")
+                        or aux.name == kept + "-mediainfo.json")
+                        and len(kept) >= len(stem)) \
+                        or (ep_level_sub and kept.startswith(stem + ".")):
+                    shared = True
+                    break
+            if shared:
+                shared_aux += 1
+            elif aux not in aux_victims:
+                aux_victims.append(aux)
+    parts = []
+    if victims:
+        eps_txt = _fmt_eps(set().union(
+            *[f.get("eps") or set() for f in victims])) if cand_eps else "电影"
+        if dry:
+            parts.append("[演练] 自有全集并存第三方旧引用%d个（%s）"
+                         "将备份移出、专属附属%d个，零移动零生成"
+                         % (len(victims), eps_txt, len(aux_victims)))
+        elif not cleanup_enabled:
+            parts.append("自有全集并存第三方旧引用%d个（%s），"
+                         "清理已关保留不删" % (len(victims), eps_txt))
+        else:
+            backup_root = (ctx.data_dir / "backup-self-share" /
+                           (datetime.now(TZ).strftime("%Y%m%d%H%M%S")
+                            + "-" + re.sub(r"[^\w\-]+", "_",
+                                           name or "item")[:60]))
+            removed, removed_aux = 0, 0
+            for f in victims:
+                p = Path(f.get("path") or "")
+                # 删除前复核：仍是分享侧普通文件、码仍非自有
+                try:
+                    cur = _parse_share_strm(
+                        p.read_text(encoding="utf-8", errors="strict"))
+                except Exception:
+                    cur = None
+                if not p.is_file() or p.is_symlink() \
+                        or not _is_share_path(p) or not cur \
+                        or cur.get("code") in own_codes \
+                        or cur.get("code") != f.get("share_code"):
+                    review.append("%s（删除前复核不符）" % p.name)
+                    continue
+                stem = p.name[:-5]
+                mine = [p] + [a for a in aux_victims
+                              if a.parent == p.parent
+                              and (a.name.startswith(stem + ".")
+                                   or a.name == stem + "-mediainfo.json")]
+                try:
+                    for v in mine:  # 先备份成功才移出
+                        dest = backup_root / p.parent.name / v.name
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        n = 1
+                        while dest.exists():
+                            dest = dest.with_name(
+                                "%s.%d%s" % (v.stem, n, v.suffix))
+                            n += 1
+                        shutil.copy2(v, dest)
+                    for v in mine:
+                        v.unlink()
+                except Exception as e:
+                    review.append("%s（备份移出失败：%s）" % (p.name, e))
+                    continue
+                removed += 1
+                removed_aux += len(mine) - 1
+                if changed is not None:
+                    changed.append((str(p.parent), "Deleted"))
+            if removed:
+                parts.append("自有全集并存第三方旧引用已备份移出%d个"
+                             "strm+专属附属%d个（备份%s），零移动零生成"
+                             % (removed, removed_aux, backup_root))
+    if shared_aux:
+        parts.append("共用附属保留%d个" % shared_aux)
+    if review:
+        parts.append("归属无法核实待复核：%s" % "、".join(review[:8]))
+    return "；".join(parts)
 
 def share_run_result(r):
     """本体分享扫描触发回执校验。返回 (是否已接受, 说明)。
@@ -3060,6 +3238,18 @@ def _run_check(params, context, ctx):
         if skip_reason:
             stats["dup_complete"]+=1
             detail2="《%s》%s，留监控目录不移动" % (info.get("title") or name, skip_reason)
+            # 自有全集跳过生成时，顺带清理并存的第三方旧引用
+            # （备份移出，零移动零生成）；演练只报告、关清理不删。
+            if params.get("self_share_priority") is not False:
+                try:
+                    _dup_desc = cleanup_own_complete_dupes(
+                        ctx, name, info, state, led, dry,
+                        cleanup_enabled=cleanup, changed=changed)
+                except Exception as e:
+                    _dup_desc = "第三方旧引用清理失败：%s，下轮重试" % e
+                if _dup_desc:
+                    detail2 += "；" + _dup_desc
+                    _share_state[0]=None; _share_state_err[0]=None
             set_cache(u,"stay",detail2,info,len(videos),entries_fp)
             led.setdefault("skipped_complete",{})[fid]={
                 "name":name,"path":path,"time":now_str(),"detail":detail2}

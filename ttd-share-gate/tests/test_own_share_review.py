@@ -1,8 +1,13 @@
-"""守门 v0.3.21 审查回归（自有分享口径三条）。
+"""守门 v0.3.21 审查回归（自有分享口径）。
 
 1 第三方全集不挡自有生成；自有全集跳过；混合/旧账本/自有码消失/
   关开关各场景。2 自有清单超时不清本地普通 strm+新字幕，下轮重试，
   恢复后换自有并清理。3 旧备份保留天数接入 run 入口。
+复查2项：4 历史账本曾全集、当前自有只剩一集时补齐缺集不跳过，
+  两集自有后不重复生成，生成中去重/不可读保护保留。
+5 自有全集+第三方旧引用并存：跳过生成但备份移出已核实第三方
+  strm+专属附属，不误删自有/共用字幕/视频源，演练只报告，
+  关清理不删，归属无法核实单列待复核，零移动零生成。
 全部本地模拟，不连接真实 TTD/115/Emby。
 """
 import os
@@ -186,6 +191,175 @@ class BackupRetentionRunEntry(GateG6G7Test):
     def test_cleanup_off_disables(self):
         self.run_gate(cleanup_enabled=False)
         self.assertTrue(self.old.exists())
+
+
+class HistoryFullOwnPartial(GateG6G7Test):
+    """复查1：历史账本曾全集，当前自有只剩一集，缺集须补齐。"""
+
+    def make_eps(self, code_by_ep):
+        d = self.share_root / NAME / "Season 1"
+        d.mkdir(parents=True, exist_ok=True)
+        for e, code in code_by_ep.items():
+            (d / ("Show.S01E%02d.strm" % e)).write_text(
+                share_url(code, e), encoding="utf-8")
+        return d
+
+    def seed_history(self, own_codes=None, registry=False):
+        led = {"released": {"999": {
+            "name": NAME, "path": NAME, "stage": "cleaned",
+            "info": {"eps": [[1, 1], [1, 2]], "type": "剧集",
+                     "tmdb_id": "11"}}},
+            "cleaned_local": {"999": {"name": NAME}}}
+        if own_codes:
+            led["released"]["999"]["own_codes"] = own_codes
+        if registry:
+            led["own_share_codes"] = {"OWNCODE": {"name": NAME,
+                                                  "tmdb_id": "11"}}
+        self.seed_ledger(led)
+
+    def test_own_one_ep_third_other_releases_then_own_full_skips(self):
+        self.tv_item()
+        self.make_eps({1: "OWNCODE", 2: "EXTERNAL"})
+        self.seed_history(own_codes=["OWNCODE"])
+        self.run_gate()
+        self.assertEqual([m["fid[]"] for m in FakeCtx.moves], ["101"])
+        self.assertEqual(len(FakeCtx.triggers), 1)
+        # 补齐后两集自有：不再重复生成
+        self.make_eps({1: "OWNCODE", 2: "OWNCODE"})
+        state = plugin.share_library_state()
+        led = self.ledger()
+        led.setdefault("own_share_codes", {})["OWNCODE"] = {
+            "name": NAME, "tmdb_id": "11"}
+        reason = plugin.complete_skip_reason(
+            NAME, {"eps": [[1, 1], [1, 2]], "type": "剧集",
+                   "tmdb_id": "11"}, state, led, "102")
+        self.assertIn("自有分享已集齐", reason)
+
+    def test_own_one_ep_missing_other_releases(self):
+        self.tv_item()
+        self.make_eps({1: "OWNCODE"})
+        self.seed_history(own_codes=["OWNCODE"])
+        self.run_gate()
+        self.assertEqual([m["fid[]"] for m in FakeCtx.moves], ["101"])
+
+    def test_legacy_history_registry_clue_own_partial_releases(self):
+        # 旧账本无 own_codes，但注册表有自有码线索、当前自有只剩一集
+        self.tv_item()
+        self.make_eps({1: "OWNCODE", 2: "EXTERNAL"})
+        self.seed_history(registry=True)
+        self.run_gate()
+        self.assertEqual([m["fid[]"] for m in FakeCtx.moves], ["101"])
+
+    def test_generation_in_progress_still_dedups(self):
+        self.make_eps({1: "OWNCODE", 2: "EXTERNAL"})
+        state = plugin.share_library_state()
+        led = {"own_share_codes": {"OWNCODE": {"name": NAME,
+                                               "tmdb_id": "11"}},
+               "released": {"999": {
+                   "name": NAME, "path": NAME, "stage": "submitted",
+                   "ts": int(time.time()), "own_codes": ["OWNCODE"],
+                   "info": {"eps": [[1, 1], [1, 2]], "type": "剧集",
+                            "tmdb_id": "11"}}}}
+        reason = plugin.complete_skip_reason(
+            NAME, {"eps": [[1, 1], [1, 2]], "type": "剧集",
+                   "tmdb_id": "11"}, state, led, "101")
+        self.assertIn("生成中", reason)
+
+    def test_unreadable_still_conservative(self):
+        self.tv_item()
+        d = self.make_eps({1: "OWNCODE", 2: "EXTERNAL"})
+        (d / "Show.S01E02.DV.strm").write_bytes(b"\xff\xfe\x00bad")
+        self.seed_history(own_codes=["OWNCODE"])
+        out = self.run_gate()
+        self.assertEqual(FakeCtx.moves, [])
+        self.assertEqual(FakeCtx.triggers, [])
+        self.assertIn("不可读", out["message"])
+
+
+class OwnFullThirdPartyDupes(GateG6G7Test):
+    """复查2：自有全集+第三方旧引用并存，跳过生成但清理旧引用。"""
+
+    def setUp(self):
+        super().setUp()
+        self.tv_item()
+        self.season = self.share_root / NAME / "Season 1"
+        self.season.mkdir(parents=True)
+        # 自有两集 + 自有字幕
+        for e in (1, 2):
+            stem = "Show.S01E%02d.HDR" % e
+            (self.season / (stem + ".strm")).write_text(
+                share_url("OWNCODE", e), encoding="utf-8")
+            (self.season / (stem + ".zh.srt")).write_text(
+                "own sub %d" % e, encoding="utf-8")
+        # 第三方旧引用 E01（集级共用字幕 Show.S01E01.zh.srt 须保留，
+        # 专属 mediainfo 随删）与 E02（专属字幕随删）
+        (self.season / "Show.S01E01.strm").write_text(
+            share_url("EXTERNAL", 1), encoding="utf-8")
+        (self.season / "Show.S01E01.zh.srt").write_text(
+            "shared sub", encoding="utf-8")
+        (self.season / "Show.S01E01-mediainfo.json").write_text("{}")
+        (self.season / "Show.S01E02.DV.strm").write_text(
+            share_url("EXTERNAL", 2), encoding="utf-8")
+        (self.season / "Show.S01E02.DV.zh.srt").write_text(
+            "third sub", encoding="utf-8")
+        # 真实视频源与通用海报不碰
+        (self.season / "Show.S01E01.mkv").write_bytes(b"video")
+        (self.season / "poster.jpg").write_bytes(b"jpg")
+        self.seed_ledger({"own_share_codes": {
+            "OWNCODE": {"name": NAME, "tmdb_id": "11"}}})
+
+    def test_cleanup_dupes_zero_move_zero_generate(self):
+        out = self.run_gate()
+        self.assertEqual(FakeCtx.moves, [])
+        self.assertEqual(FakeCtx.triggers, [])
+        self.assertFalse((self.season / "Show.S01E01.strm").exists())
+        self.assertFalse((self.season / "Show.S01E02.DV.strm").exists())
+        self.assertFalse(
+            (self.season / "Show.S01E01-mediainfo.json").exists())
+        self.assertFalse((self.season / "Show.S01E02.DV.zh.srt").exists())
+        # 自有/共用字幕/视频源/海报保留
+        for name in ("Show.S01E01.HDR.strm", "Show.S01E02.HDR.strm",
+                     "Show.S01E01.HDR.zh.srt", "Show.S01E01.zh.srt",
+                     "Show.S01E01.mkv", "poster.jpg"):
+            self.assertTrue((self.season / name).exists(), name)
+        backups = list((self.data_dir / "backup-self-share").rglob("*.strm"))
+        self.assertEqual(len(backups), 2)
+        self.assertIn("第三方旧引用已备份移出2个", out["message"])
+        self.assertIn("零移动零生成", out["message"])
+
+    def test_dry_only_reports(self):
+        out = self.run_gate(dry_run=True)
+        self.assertEqual(FakeCtx.moves, [])
+        self.assertEqual(FakeCtx.triggers, [])
+        self.assertTrue((self.season / "Show.S01E01.strm").exists())
+        self.assertTrue((self.season / "Show.S01E02.DV.strm").exists())
+        self.assertFalse((self.data_dir / "backup-self-share").exists())
+        self.assertIn("将备份移出", out["message"])
+
+    def test_cleanup_off_keeps_dupes(self):
+        out = self.run_gate(cleanup_enabled=False)
+        self.assertEqual(FakeCtx.moves, [])
+        self.assertEqual(FakeCtx.triggers, [])
+        self.assertTrue((self.season / "Show.S01E01.strm").exists())
+        self.assertTrue((self.season / "Show.S01E02.DV.strm").exists())
+        self.assertIn("清理已关保留不删", out["message"])
+
+    def test_unverifiable_listed_not_deleted(self):
+        # 码认不出 + 合集超出自有覆盖：单列待复核，不删
+        (self.season / "Show.S01E01.WEB.strm").write_text(
+            "http://x/play115share/ONLYCODE", encoding="utf-8")
+        (self.season / "Show.S01E01-E03.strm").write_text(
+            share_url("EXTERNAL", 3), encoding="utf-8")
+        out = self.run_gate()
+        self.assertEqual(FakeCtx.moves, [])
+        self.assertEqual(FakeCtx.triggers, [])
+        self.assertTrue((self.season / "Show.S01E01.WEB.strm").exists())
+        self.assertTrue((self.season / "Show.S01E01-E03.strm").exists())
+        # 已核实的两个旧引用照常清理
+        self.assertFalse((self.season / "Show.S01E01.strm").exists())
+        self.assertIn("归属无法核实待复核", out["message"])
+        self.assertIn("Show.S01E01.WEB.strm", out["message"])
+        self.assertIn("Show.S01E01-E03.strm", out["message"])
 
 
 if __name__ == "__main__":
