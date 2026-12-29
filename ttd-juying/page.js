@@ -2,16 +2,6 @@
 const CONFIG = {
   "fields": [
     {
-      "name": "api_key",
-      "label": "聚影 API Key（X-API-Key）",
-      "type": "password",
-      "help": "个人首页验证邮箱后查看，只存本机。",
-      "secret": true,
-      "required": true,
-      "clearable": true,
-      "requiredMsg": "请先填写聚影 API Key"
-    },
-    {
       "name": "enable_115",
       "label": "115 资源",
       "type": "boolean"
@@ -67,15 +57,7 @@ const CONFIG = {
       "name": "notify_checkin",
       "label": "签到通知",
       "type": "boolean",
-      "help": "签到后机器人推送，需下方令牌。"
-    },
-    {
-      "name": "ttd_token",
-      "label": "TTD OpenAPI 令牌（可选）",
-      "type": "password",
-      "help": "仅签到通知用。",
-      "secret": true,
-      "clearable": true
+      "help": "签到后机器人推送，令牌在实用工具填。"
     }
   ],
   "buttons": [
@@ -109,6 +91,8 @@ let busyFlag = false;
 let busyBtn = null;
 let attempted = false;
 let bannerTimer = null;
+let formRendered = false;
+let configOpen = false; // 设置展开状态：刷新不折叠、不闪
 const touched = new Set();
 function call(action, payload) {
   const run = async () => {
@@ -136,11 +120,23 @@ function banner(msg, cls, autoHide) {
   el.className = 'sp-banner' + (cls ? ' ' + cls : '');
   if (msg && autoHide) bannerTimer = setTimeout(() => { el.hidden = true; }, 2600);
 }
-function secretPlaceholder(f) {
-  return secretSaved[f.name] ? '已保存，留空不改'
-    : (f.required ? '必填，未填写' : '未填写');
+// 来源文案按开关动态生成，不写死来源清单
+function sourceText(v) {
+  const labels = [['enable_115', '115'], ['enable_guangya', '光鸭'],
+    ['enable_magnet', '磁力'], ['enable_ed2k', 'ED2K']];
+  const on = labels.filter(([n]) => v[n] !== false).map(([, t]) => t);
+  if (!on.length) return '未开启任何来源，在下方设置里打开';
+  let text = '当前来源：' + on.join('、');
+  if (v.enable_magnet !== false || v.enable_ed2k !== false) {
+    text += '（离线到' + (v.ed2k_target === 'guangya' ? '光鸭' : '115') + '）';
+  }
+  return text;
 }
-function fieldHtml(f, values, saved) {
+function updateSources(values) {
+  const el = $('#sp-sources');
+  if (el) el.textContent = sourceText(values || collect());
+}
+function fieldHtml(f, values) {
   const v = values[f.name];
   const help = f.help ? '<div class="help">' + esc(f.help) + '</div>' : '';
   const error = '<div class="sp-error" id="err-' + f.name + '" hidden></div>';
@@ -165,18 +161,6 @@ function fieldHtml(f, values, saved) {
     input = '<select id="f-' + f.name + '">' + f.options.map((o) =>
       '<option value="' + esc(o.value) + '"' + (String(v) === String(o.value) ? ' selected' : '') +
       '>' + esc(o.label) + '</option>').join('') + '</select>';
-  } else if (f.secret) {
-    input = '<div class="sp-pw"><input type="password" id="f-' + f.name +
-      '" autocomplete="off" placeholder="' + secretPlaceholder(f) + '">' +
-      '<button type="button" class="sp-eye" data-eye="' + f.name +
-      '" aria-pressed="false" aria-label="显示或隐藏' + esc(f.label) + '">显示</button></div>' +
-      ((f.clearable || !f.required)
-        ? '<div class="sp-clear-row" data-clear-row="' + f.name + '"' +
-          (saved[f.name] ? '' : ' hidden') +
-          '><label class="sp-clear"><input type="checkbox" id="c-' + f.name +
-          '"><span class="sp-clear-track"><span class="sp-clear-thumb"></span></span>' +
-          '<span>清除已保存</span></label></div>'
-        : '');
   } else {
     const attrs = f.type === 'number'
       ? ' min="' + f.min + '" max="' + f.max + '" step="1" inputmode="numeric"' : '';
@@ -195,8 +179,6 @@ function collect() {
     if (f.type === 'boolean') out[f.name] = el.checked;
     else if (f.type === 'number') out[f.name] = el.value === '' ? '' : Number(el.value);
     else out[f.name] = el.value;
-    const c = $('#c-' + f.name);
-    if (c && c.checked) out['clear_' + f.name] = true;
   }
   return out;
 }
@@ -206,10 +188,6 @@ function fieldError(f) {
   const el = $('#f-' + f.name);
   if (!el || f.type === 'boolean') return '';
   const raw = el.value == null ? '' : String(el.value);
-  if (f.secret) {
-    return (f.required && !raw.trim() && !secretSaved[f.name])
-      ? (f.requiredMsg || (f.label + '必填，请先填写')) : '';
-  }
   if (f.required && !raw.trim()) return f.requiredMsg || (f.label + '必填，请先填写');
   if (f.validate === 'hhmm' && !/^([01]?\d|2[0-3]):[0-5]\d$/.test(raw.trim())) {
     return '签到时间填 HH:MM，如 00:05';
@@ -244,8 +222,7 @@ function renderErrors() {
   }
 }
 function focusField(name) {
-  const c = $('#c-' + name);
-  let el = (c && c.checked) ? c : $('#f-' + name);
+  let el = $('#f-' + name);
   if (el && el.type === 'hidden') el = root.querySelector('[data-seg="' + name + '"]');
   if (!el) return;
   try { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { /* 忽略 */ }
@@ -299,38 +276,43 @@ function showResult(r) {
   }
   el.innerHTML = html; el.hidden = !html;
 }
-async function load() {
-  loaded = false; loadFailed = false; refreshSaveBar();
-  banner('正在加载设置…');
+function applyValues(values) {
+  // 刷新原地更新控件值，不重建 DOM：展开状态、滚动、焦点都不丢
+  for (const f of CONFIG.fields) {
+    const el = $('#f-' + f.name);
+    if (!el || !(f.name in values)) continue;
+    if (f.type === 'boolean') el.checked = !!values[f.name];
+    else if (f.type === 'select') selectSegment(f.name, String(values[f.name]), false);
+    else if (root.activeElement !== el) el.value = values[f.name] == null ? '' : values[f.name];
+  }
+}
+async function load(silent) {
+  const refresh = !!(silent && formRendered);
+  if (!refresh) { loaded = false; loadFailed = false; refreshSaveBar(); banner('正在加载设置…'); }
   try {
     const r = await call('get_settings');
     secretSaved = r.secret_saved || {};
-    $('#sp-form').innerHTML = CONFIG.fields.map((f) =>
-      fieldHtml(f, r.values || {}, secretSaved)).join('');
-    baseline = snapshot(); touched.clear(); attempted = false; loaded = true;
-    renderStatus(r.status);
-    banner('');
-    refreshSaveBar();
-  } catch (e) {
-    loadFailed = true; refreshSaveBar();
-    banner('加载失败：' + ((e && e.message) || e), 'err');
-  }
-}
-function normalizeSecrets() {
-  for (const f of CONFIG.fields) {
-    if (!f.secret) continue;
-    const el = $('#f-' + f.name);
-    if (!el) continue;
-    el.value = ''; el.type = 'password'; el.disabled = false;
-    el.placeholder = secretPlaceholder(f);
-    const eye = root.querySelector('[data-eye="' + f.name + '"]');
-    if (eye) { eye.textContent = '显示'; eye.setAttribute('aria-pressed', 'false'); }
-    const row = root.querySelector('[data-clear-row="' + f.name + '"]');
-    if (row) {
-      row.hidden = !(secretSaved[f.name] && (f.clearable || !f.required));
-      const c = $('#c-' + f.name);
-      if (c) c.checked = false;
+    if (!formRendered) {
+      $('#sp-form').innerHTML = CONFIG.fields.map((f) =>
+        fieldHtml(f, r.values || {})).join('');
+      formRendered = true;
+    } else if (!isDirty()) {
+      applyValues(r.values || {});
     }
+    baseline = snapshot(); touched.clear(); attempted = false; loaded = true; loadFailed = false;
+    renderStatus(r.status);
+    updateSources(r.values || {});
+    const cfg = $('#sp-config');
+    if (cfg && cfg.open !== configOpen) cfg.open = configOpen;
+    if (!refresh) banner('');
+    refreshSaveBar();
+    return true;
+  } catch (e) {
+    if (!refresh) {
+      loadFailed = true; refreshSaveBar();
+      banner('加载失败：' + ((e && e.message) || e), 'err');
+    }
+    return false;
   }
 }
 async function save() {
@@ -340,9 +322,9 @@ async function save() {
   }
   const r = await call('save_settings', collect());
   secretSaved = r.secret_saved || secretSaved;
-  normalizeSecrets();
   baseline = snapshot(); attempted = false;
   renderStatus(r.status);
+  updateSources();
   banner(r.message || '设置已保存', 'ok', true);
   refreshSaveBar();
   return r;
@@ -366,33 +348,20 @@ function selectSegment(name, value, focusBtn) {
     b.setAttribute('aria-checked', on ? 'true' : 'false');
     if (on && focusBtn) b.focus();
   });
+  updateSources();
   refreshSaveBar();
 }
 const form = $('#sp-form');
 function onFieldEvent(ev) {
   const wrap = ev.target.closest && ev.target.closest('[data-field]');
   if (wrap) touched.add(wrap.dataset.field);
-  if (ev.target.id && ev.target.id.indexOf('c-') === 0) {
-    const el = $('#f-' + ev.target.id.slice(2));
-    if (el) el.disabled = ev.target.checked;
-  }
+  updateSources();
   refreshSaveBar();
 }
 form.addEventListener('input', onFieldEvent);
 form.addEventListener('change', onFieldEvent);
 form.addEventListener('focusout', onFieldEvent);
 form.addEventListener('click', (ev) => {
-  const eye = ev.target.closest && ev.target.closest('[data-eye]');
-  if (eye) {
-    const el = $('#f-' + eye.dataset.eye);
-    if (el) {
-      const show = el.type === 'password';
-      el.type = show ? 'text' : 'password';
-      eye.textContent = show ? '隐藏' : '显示';
-      eye.setAttribute('aria-pressed', show ? 'true' : 'false');
-    }
-    return;
-  }
   const seg = ev.target.closest && ev.target.closest('[data-seg]');
   if (seg) selectSegment(seg.dataset.seg, seg.dataset.value, true);
 });
@@ -405,8 +374,8 @@ form.addEventListener('keydown', (ev) => {
   const next = btns[(btns.indexOf(seg) + step + btns.length) % btns.length];
   selectSegment(seg.dataset.seg, next.dataset.value, true);
 });
-const timer = root.querySelector('.sp-timer');
-if (timer) timer.innerHTML = '<b>定时签到</b> · 自动心跳每 5 分钟，不用建定时计划。';
+const configBox = $('#sp-config');
+if (configBox) configBox.addEventListener('toggle', () => { configOpen = configBox.open; });
 $('#sp-btns').classList.add('sp-savebar');
 $('#sp-save').addEventListener('click', async (ev) => {
   busy(ev.currentTarget, true);
@@ -421,20 +390,24 @@ CONFIG.buttons.forEach((b) => {
   btn.textContent = b.label;
   btn.addEventListener('click', async () => {
     if (b.confirm && !confirm(b.confirm)) return;
-    const payload = collect();
     busy(btn, true); banner(''); showResult(null);
     try {
-      if (b.saveFirst) await save();
-      const r = await call(b.action, payload);
+      if (b.saveFirst && isDirty()) await save();
+      await load(true); // 静默刷新已保存/未填，展开不折叠不闪
+      if (!secretSaved.api_key) {
+        banner('未填 API Key：去实用工具「聚影 Juying」填写保存。', 'err');
+        return;
+      }
+      const r = await call(b.action, collect());
       showResult(r);
       if (r && r.status) renderStatus(r.status);
       banner((r && r.message) || '完成', 'ok');
-      if (b.reload) await load();
+      if (b.reload) await load(true);
     } catch (e) {
       if (!e.isValidation) banner('失败：' + ((e && e.message) || e), 'err');
     } finally { busy(btn, false); }
   });
-  $('#sp-btns').appendChild(btn);
+  $('#sp-actions').appendChild(btn);
 });
 refreshSaveBar();
 load();

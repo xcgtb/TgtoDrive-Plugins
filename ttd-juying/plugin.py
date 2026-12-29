@@ -1658,10 +1658,28 @@ def _page_public(params):
     return values, saved
 
 
+def _enabled_sources(params):
+    """当前开启的来源文案，按开关动态生成，不写死来源清单。"""
+    labels = [("enable_115", "115"), ("enable_guangya", "光鸭"),
+              ("enable_magnet", "磁力"), ("enable_ed2k", "ED2K")]
+    on = [label for name, label in labels if _bool(params, name, True)]
+    if not on:
+        return "未开启任何来源，在下方设置里打开"
+    text = "、".join(on)
+    if _bool(params, "enable_magnet", True) or _bool(params, "enable_ed2k", True):
+        text += "（离线到%s）" % ("光鸭" if _offline_target(params) == "guangya"
+                                  else "115")
+    return text
+
+
 def _page_status(params, context):
     lines = []
-    lines.append("API Key：" + ("已填写 ✓" if str(params.get("api_key") or "").strip()
-                                 else "未填写 ✗ 填入下方并保存"))
+    # Key/令牌只在实用工具填，侧栏只显性标注已保存/未填，不回显不造假掩码
+    lines.append("API Key：" + ("已保存 ✓" if str(params.get("api_key") or "").strip()
+                                 else "未填 ✗ 去实用工具「聚影 Juying」填写保存"))
+    lines.append("TTD 令牌：" + ("已保存 ✓" if str(params.get("ttd_token") or "").strip()
+                                  else "未填（可选，仅签到通知，去实用工具填）"))
+    lines.append("当前来源：" + _enabled_sources(params))
     state = _load_json(_scoped_path(context, "checkin.json", params=params), {})
     today = datetime.now(CST).strftime("%Y-%m-%d")
     done = isinstance(state, dict) and state.get("last_date") == today
@@ -1671,7 +1689,7 @@ def _page_status(params, context):
                                           else "已自动纠正为定时签到 ✓"))
     lines.append("定时自检 ②自动签到：" + ("开 ✓（%s）" % (params.get("checkin_time") or "00:05")
                                           if params.get("auto_checkin", True)
-                                          else "关 ✗ 打开下方开关保存"))
+                                          else "关 ✗ 在下方设置里打开保存"))
     hb = _load_json(_data_dir(context) / "heartbeat.json", {})
     at = hb.get("at") if isinstance(hb, dict) else None
     if at and time.time() - at < 660:
@@ -1700,10 +1718,7 @@ def _page_save(payload, context):
         new.setdefault(k, v)
     for name, kind, default, extra in _PAGE_FIELDS:
         if kind == "secret":
-            if payload.get("clear_" + name):
-                new[name] = ""
-            elif str(payload.get(name) or "").strip():
-                new[name] = str(payload[name]).strip()
+            # Key/令牌只在实用工具填：侧栏 payload 带了也忽略，不覆盖不清除
             continue
         if name not in payload:
             continue

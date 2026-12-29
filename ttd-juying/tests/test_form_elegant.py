@@ -44,23 +44,26 @@ class TestFormElegant(unittest.TestCase):
         self.assertIn("btn.disabled = busyFlag || !loaded || loadFailed", JS)
         self.assertIn("banner(r.message || '设置已保存', 'ok', true)", JS)  # 短提示
 
-    def test_password_eye_and_clear_switch(self):
-        self.assertIn('data-eye="', JS)
-        self.assertIn("'隐藏' : '显示'", JS)
-        self.assertIn('class="sp-clear"><input type="checkbox" id="c-', JS)
-        self.assertIn("out['clear_' + f.name] = true", JS)
-        self.assertIn(".sp-clear input:checked + .sp-clear-track{background:#ef4444}", CSS)
+    def test_no_secret_fields_in_sidebar(self):
+        # Key/令牌只在实用工具填，侧栏不重复映射、不造假掩码
+        names = {f["name"] for f in CONFIG["fields"]}
+        self.assertNotIn("api_key", names)
+        self.assertNotIn("ttd_token", names)
+        self.assertNotIn("data-eye", JS)
+        self.assertNotIn("clear_", JS)
+        self.assertNotIn("•", JS)
 
     def test_inline_validation(self):
         fields = {f["name"]: f for f in CONFIG["fields"]}
-        self.assertTrue(fields["api_key"]["required"])
+        inputs = {i["name"]: i for i in MANIFEST["inputs"]}
+        self.assertTrue(inputs["api_key"]["required"])  # 必填按原逻辑保留
         self.assertEqual(fields["checkin_time"]["validate"], "hhmm")
         self.assertIn(r"/^([01]?\d|2[0-3]):[0-5]\d$/", JS)
         self.assertIn("focusField(err.name)", JS)
         self.assertIn("e.isValidation = true", JS)
 
     def test_manifest_ui_no_action_field_grid(self):
-        self.assertEqual(MANIFEST["version"], "1.1.11")  # 不改版本号
+        self.assertEqual(MANIFEST["version"], "1.1.12")
         comps = ui_components()
         field_names = [c["name"] for c in comps if c.get("type") == "field"]
         self.assertNotIn("action", field_names)  # 按钮已覆盖

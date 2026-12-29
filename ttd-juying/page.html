@@ -1,19 +1,15 @@
 <div class="sp">
-  <header class="sp-head"><h1>聚影资源</h1><p>填 API Key 保存即可，与插件表单同一份设置。</p></header>
+  <header class="sp-head"><h1>聚影资源</h1><p id="sp-sources">当前来源读取中…</p></header>
   <div id="sp-status" class="sp-status" hidden></div>
-  <div class="sp-timer">
-    <b>定时签到 · 自动心跳</b>
-    <ol>
-      <li>运行动作不用管，自动纠正为「定时签到」✓</li>
-      <li>启用插件后本体每 5 分钟自动心跳（<code>*/5 * * * *</code>），不用建定时计划</li>
-      <li>签到/资源开关也可在影视探索「基础配置」聚影设置卡改（同一份设置）</li>
-    </ol>
-    <p>已有同周期手动计划自动沿用不重复；API Key 只存本机，勿分享。</p>
-  </div>
+  <div class="sp-timer"><b>定时签到</b> · 自动心跳每 5 分钟，不用建定时计划。</div>
   <div id="sp-banner" class="sp-banner" hidden></div>
-  <div class="sp-card" id="sp-form"></div>
-  <div class="sp-btns" id="sp-btns">
-    <button type="button" id="sp-save" class="sp-btn primary">保存设置</button>
-  </div>
+  <div class="sp-btns" id="sp-actions"></div>
   <div id="sp-result" class="sp-result" hidden></div>
+  <details class="sp-config" id="sp-config">
+    <summary>设置（资源 / 签到开关）</summary>
+    <div class="sp-card" id="sp-form"></div>
+    <div class="sp-btns" id="sp-btns">
+      <button type="button" id="sp-save" class="sp-btn primary">保存设置</button>
+    </div>
+  </details>
 </div>

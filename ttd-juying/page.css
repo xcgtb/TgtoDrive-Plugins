@@ -62,7 +62,7 @@ border:1px solid var(--sp-line);border-radius:14px;font-size:14px;white-space:pr
 
 /* 表单优雅交互：iOS toggle / segmented / 密码显示 / sticky 保存条 */
 .sp-field input:focus-visible,.sp-field select:focus-visible,.sp-btn:focus-visible,
-.sp-seg-btn:focus-visible,.sp-eye:focus-visible{
+.sp-seg-btn:focus-visible{
 outline:2px solid var(--sp-primary);outline-offset:1px}
 .sp-field label.sp-toggle{display:block;margin:0}
 .sp-toggle{position:relative;flex:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
@@ -81,25 +81,7 @@ border:1px solid var(--sp-line)}
 padding:8px 6px;font-size:14.5px;font-weight:600;cursor:pointer;min-height:38px;
 transition:background .15s ease,color .15s ease;-webkit-tap-highlight-color:transparent}
 .sp-seg-btn.active{background:var(--sp-primary);color:#fff}
-.sp-pw{position:relative}
-.sp-pw input{padding-right:64px}
-.sp-eye{position:absolute;right:6px;top:50%;transform:translateY(-50%);border:0;
-background:transparent;color:var(--sp-primary);font-size:13px;font-weight:600;
-padding:6px 8px;cursor:pointer;border-radius:8px;-webkit-tap-highlight-color:transparent}
-.sp-clear-row{margin-top:8px}
-.sp-field label.sp-clear{display:inline-flex;margin:0}
-.sp-clear{display:inline-flex;align-items:center;gap:7px;color:var(--ttd-sub);
-font-size:12.5px;cursor:pointer;-webkit-tap-highlight-color:transparent}
-.sp-clear input{position:absolute;opacity:0;width:1px;height:1px;margin:0}
-.sp-clear-track{display:block;width:34px;height:20px;border-radius:999px;flex:none;
-background:color-mix(in srgb,var(--ttd-text,#e2e8f0) 18%,transparent);
-transition:background .2s ease}
-.sp-clear-thumb{display:block;width:16px;height:16px;margin:2px;border-radius:50%;background:#fff;
-box-shadow:0 1px 3px rgba(0,0,0,.3);transition:transform .2s ease}
-.sp-clear input:checked + .sp-clear-track{background:#ef4444}
-.sp-clear input:checked + .sp-clear-track .sp-clear-thumb{transform:translateX(14px)}
-.sp-clear input:focus-visible + .sp-clear-track{outline:2px solid var(--sp-primary);outline-offset:2px}
-.sp-error{color:#f87171;font-size:13px;margin-top:5px}
+.sp-field label.sp-error{color:#f87171;font-size:13px;margin-top:5px}
 .sp-field.invalid input[type=text],.sp-field.invalid input[type=password],
 .sp-field.invalid input[type=number],.sp-field.invalid select{border-color:#ef4444}
 .sp-field.invalid .sp-seg{border-color:#ef4444}
@@ -116,4 +98,15 @@ box-shadow:0 8px 24px rgba(0,0,0,.25)}
 .sp-btn:disabled{cursor:default}
 @media(max-width:560px){.sp-save-hint{flex-basis:100%}}
 @media(prefers-reduced-motion:reduce){
-.sp-track,.sp-thumb,.sp-clear-track,.sp-clear-thumb,.sp-seg-btn{transition:none}}
+.sp-track,.sp-thumb,.sp-seg-btn{transition:none}}
+
+/* 设置配置一次放最下面，默认折叠 */
+.sp-config{margin-top:18px}
+.sp-config>summary{cursor:pointer;font-weight:600;font-size:15px;padding:12px 14px;
+background:var(--sp-surface);border:1px solid var(--sp-line);border-radius:14px;
+list-style:none;-webkit-tap-highlight-color:transparent}
+.sp-config>summary::-webkit-details-marker{display:none}
+.sp-config>summary::after{content:'展开';float:right;color:var(--ttd-sub);font-size:13px;font-weight:400}
+.sp-config[open]>summary::after{content:'收起'}
+.sp-config .sp-card{margin-top:10px}
+#sp-actions{margin-top:16px}
