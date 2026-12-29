@@ -22,10 +22,10 @@ spec.loader.exec_module(plugin)
 class ManifestV39(unittest.TestCase):
     def test_version_heartbeat_default_scheduled(self):
         m = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(m["version"], "0.3.22")
-        self.assertEqual(plugin.__version__, "0.3.22")
-        # v0.3.22 电影 tv 404 不挡放行改判定：缓存版本变化，旧拦截缓存失效重判
-        self.assertEqual(plugin.LOGIC_VERSION, "0.3.22-tmdb404")
+        self.assertEqual(m["version"], "0.3.23")
+        self.assertEqual(plugin.__version__, "0.3.23")
+        # v0.3.23 目录类型单查改判定：缓存版本变化，旧拦截缓存失效重判
+        self.assertEqual(plugin.LOGIC_VERSION, "0.3.23-typehint")
         self.assertEqual(m["heartbeat"], {"cron": "*/5 * * * *"})
         action = [i for i in m["inputs"] if i["name"] == "action"][0]
         self.assertEqual(action["default"], "scheduled")

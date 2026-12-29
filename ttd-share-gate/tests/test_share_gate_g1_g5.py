@@ -468,12 +468,13 @@ class TestG3LocalCleanup(GateTest):
 
 
 class TestG4Judge(GateTest):
-    def judge(self, top, names, recognize=None, details=None):
+    def judge(self, top, names, recognize=None, details=None, path_hint=""):
         FakeCtx.recognize = recognize or {}
         FakeCtx.details = details or {}
+        FakeCtx.detail_calls = []
         ctx = FakeCtx(self.params(), {"data_dir": str(self.data_dir)})
         videos = [{"name": n, "path": n} for n in names]
-        return plugin.judge(ctx, top, videos)
+        return plugin.judge(ctx, top, videos, path_hint=path_hint)
 
     def tv_rec(self):
         return {"*": {"recognized": True, "tmdb_id": "11", "media_type": "TV",
@@ -618,6 +619,59 @@ class TestG4Judge(GateTest):
             {("tv", "693134"): err404})
         self.assertFalse(ok)
         self.assertIn("查不到剧集详情", detail)
+
+    def test_movie_dir_only_queries_movie(self):
+        # 电影目录只查 movie：同编号 tv 也存在不挡、不双查（盗梦空间类）
+        ok, detail, info = self.judge(
+            "盗梦空间 (2010) {tmdb-27205}", ["Inception.2010.mkv"], {},
+            {("tv", "27205"): {"name": "同编号剧"},
+             ("movie", "27205"): {"title": "盗梦空间"}},
+            path_hint="电影/欧美电影/盗梦空间 (2010) {tmdb-27205}")
+        self.assertTrue(ok, detail)
+        self.assertEqual(info.get("type"), "电影")
+        self.assertEqual(FakeCtx.detail_calls, [("movie", "27205")])
+
+    def test_tv_dir_only_queries_tv(self):
+        ok, detail, _ = self.judge(
+            "某剧 (2024) {tmdb-11}", ["Show.S01E01.mkv", "Show.S01E02.mkv"], {},
+            {("tv", "11"): {"name": "某剧", "status": "Ended",
+                            "number_of_episodes": 2, "number_of_seasons": 1,
+                            "seasons": [{"season_number": 1, "episode_count": 2}]},
+             ("movie", "11"): {"title": "同编号电影"}},
+            path_hint="剧集/国产剧/某剧 (2024) {tmdb-11}")
+        self.assertTrue(ok, detail)
+        self.assertEqual(FakeCtx.detail_calls, [("tv", "11")])
+
+    def test_anime_dir_tv_no_eps_only_queries_tv(self):
+        ok, detail, _ = self.judge(
+            "某番 (2024) {tmdb-11}", ["01.mkv"], {},
+            {("tv", "11"): {"name": "某番", "status": "Ended",
+                            "number_of_episodes": 1, "number_of_seasons": 1,
+                            "seasons": [{"season_number": 1, "episode_count": 1}]}},
+            path_hint="动漫/国产动漫/某番 (2024) {tmdb-11}")
+        self.assertFalse(ok)  # 无季集标记留复核，但只查 tv
+        self.assertEqual(FakeCtx.detail_calls, [("tv", "11")])
+
+    def test_movie_dir_movie_404_stays_no_tv_query(self):
+        err404 = urllib.error.HTTPError("u", 404, "Not Found", None, None)
+        ok, detail, _ = self.judge(
+            "某片 (2024) {tmdb-999999}", ["Movie.mkv"], {},
+            {("movie", "999999"): err404,
+             ("tv", "999999"): {"name": "同编号剧"}},
+            path_hint="电影/国产电影/某片 (2024) {tmdb-999999}")
+        self.assertFalse(ok)
+        self.assertIn("查不到电影详情", detail)
+        self.assertEqual(FakeCtx.detail_calls, [("movie", "999999")])
+
+    def test_unknown_dir_still_double_queries(self):
+        ok, detail, _ = self.judge(
+            "某片 (2024) {tmdb-27205}", ["Movie.mkv"], {},
+            {("tv", "27205"): {"name": "同编号剧"},
+             ("movie", "27205"): {"title": "某片"}},
+            path_hint="收藏/某片 (2024) {tmdb-27205}")
+        self.assertFalse(ok)  # 类型不明双查、两边都有留复核
+        self.assertEqual(sorted(FakeCtx.detail_calls),
+                         [("movie", "27205"), ("tv", "27205")])
 
     def test_missing_episode_number_stays(self):
         ok, _, _ = self.judge("某剧", ["Show.S01E01.mkv", "Show.S01E03.mkv"],

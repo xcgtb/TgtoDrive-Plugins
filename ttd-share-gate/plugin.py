@@ -1,6 +1,6 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.22"
-LOGIC_VERSION = "0.3.22-tmdb404"  # 判定逻辑版本：变化时旧判定缓存失效重判
+__version__ = "0.3.23"
+LOGIC_VERSION = "0.3.23-typehint"  # 判定逻辑版本：变化时旧判定缓存失效重判
 import copy, fcntl, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -597,7 +597,22 @@ class _LedgerLock:
             except Exception: pass
             os.close(self.fd); self.fd = None
 
-def judge(ctx, top_name, videos, is_root=False):
+def _path_type_hint(path):
+    """从片目所在目录判类型：电影目录只查 movie、剧集目录只查 tv，不双查。
+    取离片目最近的分类层；认不出返回空（双查兜底）。纪录片/动画等
+    电影剧集都可能有的分类不猜。"""
+    segs = [s.strip() for s in re.split(r"[/\\]", path or "") if s.strip()]
+    for seg in reversed(segs[:-1]):
+        low = seg.lower()
+        if low in ("movie", "movies", "film", "films") or seg.endswith("电影"):
+            return "movie"
+        if low in ("tv", "television") or seg in ("动漫", "综艺", "短剧", "儿童节目") \
+                or seg.endswith(("剧集", "电视剧", "综艺")) \
+                or (seg.endswith("剧") and len(seg) <= 4):
+            return "tv"
+    return ""
+
+def judge(ctx, top_name, videos, is_root=False, path_hint=""):
     """返回 (放行bool, 说明, 识别信息)。仅明确电影直接放行；
     剧集按季核对期望集号集合，季号不明/元数据不足/混合目录留监控待复核。"""
     if not videos:
@@ -617,7 +632,15 @@ def judge(ctx, top_name, videos, is_root=False):
         tmdb_id = m.group(1)
         folder_title = TMDB_ID_RE.sub("", top_name).strip()
         found, errors = {}, []
-        kinds = ("tv",) if has_season_eps else ("tv", "movie")
+        # 目录/类型明确只查对应 TMDB，不双查：季集标记→tv，电影目录→movie，
+        # 剧集目录→tv；都不明确才双查（同编号两边都有时留复核）。
+        hint = _path_type_hint(path_hint or top_name)
+        if has_season_eps or hint == "tv":
+            kinds = ("tv",)
+        elif hint == "movie":
+            kinds = ("movie",)
+        else:
+            kinds = ("tv", "movie")
         for k in kinds:
             try:
                 data = ctx.api("GET","/api/media/details/tmdb/%s/%s" % (k, tmdb_id)).get("data") or {}
@@ -638,13 +661,15 @@ def judge(ctx, top_name, videos, is_root=False):
                 errors.append(e); continue
             if data.get("title") or data.get("name"):
                 found[k] = data
-        if has_season_eps:
+        if has_season_eps or hint == "tv":
             if "tv" in found:
                 d = found["tv"]
                 return _judge_tv(d.get("title") or d.get("name") or folder_title, tmdb_id, d, eps)
             if errors:
                 return False, "TMDB详情失败，下一轮重试：%s" % errors[0], {"title":folder_title}
             return False, "文件夹tmdb编号查不到剧集详情，留监控待复核", {"title":folder_title}
+        if hint == "movie" and "movie" not in found and not errors:
+            return False, "目录为电影但文件夹tmdb编号查不到电影详情，留监控待复核", {"title":folder_title}
         if len(found) > 1:
             return False, "文件夹tmdb编号同编号电影/剧集都存在且无季集标记，类型不明留监控待复核", {"title":folder_title}
         if errors and not found:
@@ -3045,7 +3070,8 @@ def _run_check(params, context, ctx):
                 "title":u["name"],"tmdb_id":_m.group(1) if _m else "",
                 "type":"剧集" if any(s for s,_ in _eps) else "电影",
                 "eps":[[s,e] for s,e in _eps]}
-        return judge(ctx, u["name"], videos, is_root=bool(u.get("is_root")))
+        return judge(ctx, u["name"], videos, is_root=bool(u.get("is_root")),
+                     path_hint=u.get("path") or "")
     def walk_unit(u):
         if u["is_dir"]:
             return ctx.walk(u["fid"])
