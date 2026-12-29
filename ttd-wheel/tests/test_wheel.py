@@ -161,7 +161,7 @@ class WheelTest(unittest.TestCase):
         self.assertIn("width:100vw", css)
         self.assertIn("width:20%", css)
         self.assertIn("translateY(-118%)", js)
-        self.assertEqual(json.loads((ROOT / "plugin.json").read_text())["version"], "0.7.9")
+        self.assertEqual(json.loads((ROOT / "plugin.json").read_text())["version"], "0.7.10")
         # 内容上移适配手机导航：不靠底部留白
         self.assertIn("min-height:0;padding:2px 0 10px", css)
         self.assertIn("width:min(94vw,calc(100dvh - 340px))", css)
@@ -231,6 +231,18 @@ class WheelTest(unittest.TestCase):
         self.assertEqual(manifest["description"].count("。"), 1)
         alert = manifest["ui"]["components"][0]["text"]
         self.assertEqual(alert.count("。"), 1)
+
+    def test_tmdb_button_not_dead_blank_link(self):
+        js = (ROOT / "page.js").read_text()
+        css = (ROOT / "page.css").read_text()
+        # sandbox=allow-scripts 无 allow-popups，target=_blank 点了没反应：改按钮+复制兜底
+        self.assertNotIn('target="_blank"', js)
+        self.assertIn('data-tw="tmdb"', js)
+        self.assertIn("openTmdb", js)
+        self.assertIn("copyText", js)
+        self.assertIn("已复制链接", js)
+        # 短胶囊：不吃 .tw-btn 的 flex 长条
+        self.assertIn(".tw-detail .tw-links .tw-tmdb{flex:none;width:auto", css)
 
 
 if __name__ == "__main__":

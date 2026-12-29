@@ -1,4 +1,4 @@
-/* ttd-wheel v0.7.9：数据走 TTD.call('pool')，只读、无需令牌 */
+/* ttd-wheel v0.7.10：数据走 TTD.call('pool')，只读、无需令牌 */
 'use strict';
 const stage=TTD.root.querySelector('#tw-stage');
 const esc=x=>String(x??'').replace(/[&<>"]/g,k=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[k]));
@@ -90,12 +90,35 @@ function metaLine(w){
  return [w.year,w.score?'⭐ '+Number(w.score).toFixed(1):'',g,w.type,
   w.created_at?'入库 '+w.created_at:''].filter(Boolean).join(' · ');
 }
+async function copyText(text){
+ try{await navigator.clipboard.writeText(text);return}catch(e){/* 沙箱 iframe 可能拦剪贴板，走兜底 */}
+ const ta=document.createElement('textarea');
+ ta.value=text;ta.readOnly=true;ta.style.position='fixed';ta.style.opacity='0';
+ stage.appendChild(ta);ta.select();ta.setSelectionRange(0,text.length);
+ let ok=false;try{ok=document.execCommand('copy')}catch(e){ok=false}
+ ta.remove();if(!ok)throw Error('copy failed');
+}
+async function openTmdb(url,btn){
+ // 宿主页面 sandbox="allow-scripts"，无 allow-popups：target=_blank 链接点了没反应。
+ // 先用本体外链接口（若有），再试 window.open，被拦就复制链接让用户粘贴打开，不装死。
+ try{if(typeof TTD.openUrl==='function'){TTD.openUrl(url);return}}catch(e){}
+ let opened=null;
+ try{opened=window.open(url,'_blank','noopener')}catch(e){opened=null}
+ if(opened)return;
+ try{
+  await copyText(url);
+  if(btn){const old=btn.textContent;btn.textContent='已复制链接 ✓';setTimeout(()=>{btn.textContent=old},1800)}
+  if(typeof TTD.notify==='function')TTD.notify('TMDB 链接已复制，粘贴到浏览器打开','success');
+ }catch(e){
+  if(typeof TTD.notify==='function')TTD.notify('打开失败，链接：'+url,'error');
+ }
+}
 function showDetail(w){
  const box=stage.querySelector('#tw-detail');if(!box)return;
  box.hidden=false;
  let links='';
- if(w.tmdb_id)links='<div class="tw-links"><a class="tw-btn" target="_blank" rel="noopener" href="https://www.themoviedb.org/'
-  +(w.media_type==='tv'?'tv':'movie')+'/'+esc(w.tmdb_id)+'">TMDB 详情</a></div>';
+ if(w.tmdb_id)links='<div class="tw-links"><button class="tw-btn tw-tmdb" data-tw="tmdb" data-url="https://www.themoviedb.org/'
+  +(w.media_type==='tv'?'tv':'movie')+'/'+esc(w.tmdb_id)+'">TMDB 详情 ↗</button></div>';
  box.innerHTML='<h3>《'+esc(w.title||'')+'》</h3><div class="tw-meta">'+esc(metaLine(w))+'</div><p>'
   +esc(w.overview||'暂无简介')+'</p>'+links;
 }
@@ -220,7 +243,8 @@ stage.addEventListener('click',e=>{
  const card=e.target.closest('.tw-card');
  if(card&&!spinning&&picks[+card.dataset.i]){showDetail(picks[+card.dataset.i]);return}
  const b=e.target.closest('[data-tw]');if(!b||b.disabled)return;
- if(b.dataset.tw==='spin')spin();
+ if(b.dataset.tw==='tmdb')openTmdb(b.dataset.url,b);
+ else if(b.dataset.tw==='spin')spin();
  else if(b.dataset.tw==='sound'){soundOn=!soundOn;saveState();b.textContent=soundOn?'🔊 音效开':'🔇 音效关';if(soundOn)tickSound()}
  else if(b.dataset.tw==='exclude'){excludeSeen=!excludeSeen;saveState();b.textContent=excludeSeen?'🚫 排除选过':'👀 不排除';if(!spinning)load()}
  else if(b.dataset.tw==='histtoggle'){histOpen=!histOpen;saveState();renderHist()}
