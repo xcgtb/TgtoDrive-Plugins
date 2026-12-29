@@ -3,8 +3,8 @@ root=pathlib.Path(__file__).parents[1]
 
 def test_version():
     j=json.loads((root/'plugin.json').read_text())
-    assert j['version']=='1.10.48'
-    assert (root/'README.md').read_text().startswith('# 追更订阅 v1.10.48')
+    assert j['version']=='1.10.49'
+    assert (root/'README.md').read_text().startswith('# 追更订阅 v1.10.49')
 
 def test_mobile_posters_three_columns():
     css=(root/'page.css').read_text()

@@ -20,8 +20,8 @@ spec.loader.exec_module(plugin)
 class ManifestV39(unittest.TestCase):
     def test_version_heartbeat_settings_card(self):
         m = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(m["version"], "1.10.48")
-        self.assertEqual(plugin.__version__, "1.10.48")
+        self.assertEqual(m["version"], "1.10.49")
+        self.assertEqual(plugin.__version__, "1.10.49")
         self.assertEqual(m["heartbeat"], {"cron": "*/5 * * * *"})
         # 基本设置卡已去掉，配置走侧边栏
         self.assertNotIn("settings_section", m)

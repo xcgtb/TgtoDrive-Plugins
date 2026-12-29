@@ -3,8 +3,8 @@ root = pathlib.Path(__file__).parents[1]
 
 def test_version():
     j = json.loads((root / 'plugin.json').read_text())
-    assert j['version'] == '1.10.48'
-    assert (root / 'README.md').read_text().startswith('# 追更订阅 v1.10.48')
+    assert j['version'] == '1.10.49'
+    assert (root / 'README.md').read_text().startswith('# 追更订阅 v1.10.49')
 
 def test_poster_click_opens_sub_history():
     js = (root / 'page.js').read_text()
@@ -40,6 +40,6 @@ def test_grouped_by_title_rounds_merged():
     js = (root / 'page.js').read_text()
     assert 'function mergeHistRounds(items)' in js
     assert 'function expandHistByTitle(items)' in js
-    assert 'mergedBody' in js and '追更+本体' in js
+    assert 'mergedBody' in js and '追更+本体' not in js
     assert 'cd-hist-group' in js
     assert 'bestDiff = 901' in js  # 同剧15分钟内同轮合并
