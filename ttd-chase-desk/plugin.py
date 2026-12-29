@@ -2808,7 +2808,9 @@ def run(params, context):
             _record_history(context, msg,
                             run_id=params.get('_history_run_id'),
                             status='skipped')
-        else:
+        elif not params.get('manual_force') and not _peek_manual(context):
+            # 定时轮撞上手动检查：写心跳证明定时在跑；手动轮
+            # 被挡不冒充心跳，手动标记留给下一轮消费
             _write_heartbeat(context)
         return {"message": msg, "ui": [{"type": "alert", "text": msg,
                                         "style": {"tone": "warning"}}]}
@@ -6570,13 +6572,13 @@ def _submit_all(params, context):
         if not active:
             msg = '暂无追更中的订阅，未查未转（已暂停/已完结停止的不查）'
             _record_history(context, msg, run_id=rid, status='done')
+            _all_lock.release()
             return msg
     except Exception as exc:
         _record_history(context, '全部检查失败：%s' % exc,
                         run_id=rid, status='failed')
-        raise
-    finally:
         _all_lock.release()
+        raise
     job_params = dict(params or {})
     job_params['manual_force'] = True
     job_params['_manual_flag_consumed'] = True
@@ -6588,6 +6590,7 @@ def _submit_all(params, context):
         run_id=rid, status='running')
     try:
         _spawn_detached(job_params, context, '全部检查失败')
+        _all_lock.release()
     except Exception:
         def _bg():
             try:
@@ -6595,6 +6598,8 @@ def _submit_all(params, context):
             except Exception as exc:
                 _record_history(context, '全部检查失败：%s' % exc,
                                 run_id=rid, status='failed')
+            finally:
+                _all_lock.release()
         threading.Thread(target=_bg, daemon=True,
                          name='chase-all-check').start()
     return ('已开始全部检查：%d部追更中（暂停/完结停止不查），'
@@ -6632,7 +6637,6 @@ def _submit_manual(params, context, only_sub=None, title=''):
         rid = _record_history(
             context, '%s检查中，%s' % (name, _checking_text(params)),
             status='running')
-        lock.release()
     job_params = dict(params or {})
     job_params['manual_force'] = True
     job_params['_manual_flag_consumed'] = True
@@ -6641,6 +6645,7 @@ def _submit_manual(params, context, only_sub=None, title=''):
     job_params['_history_run_id'] = rid
     try:
         _spawn_detached(job_params, context, '立即检查%s失败' % name)
+        lock.release()
     except Exception:
         def _bg():
             try:
@@ -6648,6 +6653,8 @@ def _submit_manual(params, context, only_sub=None, title=''):
             except Exception as exc:
                 _record_history(context, '立即检查%s失败：%s' % (name, exc),
                                 run_id=rid, status='failed')
+            finally:
+                lock.release()
         threading.Thread(target=_bg, daemon=True,
                          name='chase-check-%s' % only_sub).start()
     return '已开始检查%s，后台运行中，结果看追更记录' % name
