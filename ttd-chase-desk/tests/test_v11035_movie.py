@@ -8,7 +8,7 @@ def qual(res,tag=0,size=0):
     return {"res":res,"tag":tag,"size":size,"rank":(res,tag,0,0,0,0,0,size)}
 def test_version():
     j=json.loads((pathlib.Path(__file__).parents[1]/"plugin.json").read_text())
-    assert j["version"]=="1.10.50" and m.__version__=="1.10.50"
+    assert j["version"]=="1.10.51" and m.__version__=="1.10.51"
 def test_movie_new_then_skip_then_wash():
     i=info(); assert i["end"]==1 and i["is_complete"] and i["segments"]
     eps,have,prog,comp,quality={},{},{},{},{}
