@@ -1,10 +1,11 @@
-/* ttd-wheel v0.7.4：数据走 TTD.call('pool') */
+/* ttd-wheel v0.7.8：数据走 TTD.call('pool')，只读、无需令牌 */
 'use strict';
 const stage=TTD.root.querySelector('#tw-stage');
 const esc=x=>String(x??'').replace(/[&<>"]/g,k=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[k]));
 let picks=[],spinning=false,spun=false,rotation=0,loadSeq=0;
-let soundOn=true,excludeSeen=true,history=[];
-const saveState=()=>{TTD.setState({sound:soundOn,exclude:excludeSeen,history:history.slice(0,30)}).catch(()=>{})};
+let soundOn=true,excludeSeen=true,history=[],histOpen=true;
+let poolSize=null,sourceLabel='最近入库';
+const saveState=()=>{TTD.setState({sound:soundOn,exclude:excludeSeen,histOpen:histOpen,history:history.slice(0,30)}).catch(()=>{})};
 let audioCtx=null,audioOut=null,noiseBuf=null,tickStep=0;
 function unlockAudio(){
  // iOS Safari: AudioContext 必须在用户手势里同步创建并 resume，否则一直 suspended 没声音
@@ -100,8 +101,12 @@ function showDetail(w){
 }
 function renderHist(){
  const box=stage.querySelector('#tw-hist');if(!box)return;
- box.innerHTML=history.length?'<h4>🕘 历史选中</h4>'+history.slice(0,8).map(x=>'<div>'+esc(x.date)+' 《'+esc(x.title)+'》</div>').join('')
-  +'<div style="border:0"><button class="tw-btn" data-tw="clearhist" style="padding:4px 14px;font-size:12px">清空历史</button></div>':'';
+ if(!history.length){box.innerHTML='';return}
+ // 展开/收起状态随 saveState 持久化，刷新后按上次状态渲染，不先闪展开再折叠
+ const head='<h4>🕘 历史选中（'+history.length+'） <button class="tw-btn tw-mini" data-tw="histtoggle">'
+  +(histOpen?'收起':'展开')+'</button></h4>';
+ box.innerHTML=histOpen?head+history.slice(0,8).map(x=>'<div>'+esc(x.date)+' 《'+esc(x.title)+'》</div>').join('')
+  +'<div style="border:0"><button class="tw-btn tw-mini" data-tw="clearhist">清空历史</button></div>':head;
 }
 async function load(){
  const seq=++loadSeq;
@@ -111,6 +116,9 @@ async function load(){
   const data=await TTD.call('pool',{exclude:excludeSeen?history.map(x=>x.key?{key:x.key}:x.tmdb_id?{key:(x.media_type||'movie')+':'+x.tmdb_id}:{title:x.title}):[]});
   if(seq!==loadSeq)return;
   picks=(data&&data.picks)||[];
+  // 来源文案按后端实际返回动态显示，拿不到就不报具体部数，不写死片池上限
+  poolSize=data&&typeof data.pool_size==='number'?data.pool_size:null;
+  if(data&&data.source_label)sourceLabel=String(data.source_label);
   if(!picks.length)throw Error('暂无带海报的新片，先入库几部');
   render('点「开转」，停在哪部看哪部');
  }catch(e){
@@ -134,15 +142,18 @@ function render(msg,skeleton){
    +'<div class="tw-pic"><span>'+esc(w.title||'影视')+'</span>'+img+'</div>'
    +'<div class="tw-name">'+esc(w.title||'未命名')+'</div></article>';
  }).join('');
- stage.innerHTML='<div class="tw-head"><h2>🎡 随机选片转盘</h2><p>最近入库 50 部抽 '+(skeleton?8:picks.length)+' 部</p></div>'
+ const sub=skeleton?(poolSize==null?esc(sourceLabel)+'抽片中…':esc(sourceLabel)+' '+poolSize+' 部抽片中…')
+  :esc(sourceLabel)+(poolSize==null?'':' '+poolSize+' 部')+'抽 '+picks.length+' 部';
+ stage.innerHTML='<div class="tw-head"><h2>🎡 随机选片转盘</h2><p>'+sub+'</p></div>'
   +'<div class="tw-msg" id="tw-msg">'+esc(msg)+'</div>'
   +'<div class="tw-wrap"><div class="tw-pointer"></div><div class="tw-ring"></div>'+bulbs
   +'<div class="tw-wheel" id="tw-wheel" style="transform:rotate('+rotation+'deg)">'+cards+'</div>'
   +'<button class="tw-hub" data-tw="spin"'+(skeleton?' disabled':'')+'>'+(skeleton?'抽片中':'开转')+'</button></div>'
-  +'<div class="tw-actions"><button class="tw-btn" data-tw="reload">🎲 换一批</button> '
-  +'<button class="tw-btn" data-tw="sound">'+(soundOn?'🔊 音效开':'🔇 音效关')+'</button> '
-  +'<button class="tw-btn" data-tw="exclude">'+(excludeSeen?'🚫 排除选过':'👀 不排除')+'</button></div>'
-  +'<div class="tw-detail" id="tw-detail" hidden></div><div class="tw-hist" id="tw-hist"></div>';
+  +'<div class="tw-actions"><button class="tw-btn" data-tw="reload">🎲 换一批</button></div>'
+  +'<div class="tw-detail" id="tw-detail" hidden></div><div class="tw-hist" id="tw-hist"></div>'
+  // 音效/排除是一次设置好就不常动的偏好，放页面最下面，不占转盘下方主操作区
+  +'<div class="tw-settings"><button class="tw-btn" data-tw="sound">'+(soundOn?'🔊 音效开':'🔇 音效关')+'</button> '
+  +'<button class="tw-btn" data-tw="exclude">'+(excludeSeen?'🚫 排除选过':'👀 不排除')+'</button></div>';
  renderHist();
  stage.querySelectorAll('img').forEach(img=>{img.onerror=()=>img.remove()});
 }
@@ -212,13 +223,15 @@ stage.addEventListener('click',e=>{
  if(b.dataset.tw==='spin')spin();
  else if(b.dataset.tw==='sound'){soundOn=!soundOn;saveState();b.textContent=soundOn?'🔊 音效开':'🔇 音效关';if(soundOn)tickSound()}
  else if(b.dataset.tw==='exclude'){excludeSeen=!excludeSeen;saveState();b.textContent=excludeSeen?'🚫 排除选过':'👀 不排除';if(!spinning)load()}
+ else if(b.dataset.tw==='histtoggle'){histOpen=!histOpen;saveState();renderHist()}
  else if(b.dataset.tw==='clearhist'){history=[];saveState();renderHist()}
  else if(!spinning)load();
 });
 (async()=>{
  try{
   const s=await TTD.getState();
-  if(s){soundOn=s.sound!==false;excludeSeen=s.exclude!==false;history=Array.isArray(s.history)?s.history:[]}
+  // 先恢复偏好与历史展开状态再首次渲染，刷新不闪错误开关/折叠状态
+  if(s){soundOn=s.sound!==false;excludeSeen=s.exclude!==false;histOpen=s.histOpen!==false;history=Array.isArray(s.history)?s.history:[]}
  }catch(e){}
  load();
 })();

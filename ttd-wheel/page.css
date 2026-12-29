@@ -93,3 +93,9 @@ html,body{margin:0;padding:0;width:100%;max-width:none;background:transparent}
  .tw-hist{margin-top:10px}
  .tw-hist div{padding:2px 0}
 }
+
+/* 一次偏好（音效/排除）放最下面 v0.7.8 */
+.tw-settings{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;position:relative;z-index:3;margin:14px auto 0;width:100%;max-width:min(96vw,820px);padding:0 8px}
+.tw-settings .tw-btn{flex:0 1 auto;max-width:220px;padding:8px 18px;font-size:13px;opacity:.92}
+.tw-btn.tw-mini{flex:none;padding:3px 12px;font-size:12px}
+@media(max-width:640px){.tw-settings{margin-top:10px}.tw-settings .tw-btn{flex:1;padding:8px 8px}}

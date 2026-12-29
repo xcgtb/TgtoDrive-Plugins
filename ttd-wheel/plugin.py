@@ -20,6 +20,8 @@ DISCOVERY_CANDIDATES = [
     "/vol1/1000/TgtoDrive/db/media_discovery.db",
 ]
 # 海报缩略图内存缓存：换批重复抽到同一部不重复下载。进程重启即清，不写盘。
+POOL_LIMIT = 50  # 片池上限：最近入库最多取这么多，实际数量以返回的 pool_size 为准
+PICK_COUNT = 8
 POSTER_CACHE_MAX = 64
 POSTER_CACHE_TTL = 1800
 POSTER_FAIL_TTL = 60
@@ -121,8 +123,8 @@ def _pool():
     try:
         rows = conn.execute(
             "SELECT title_sort, type, year, created_at, data, image_id FROM inventory_works "
-            "WHERE image_id IS NOT NULL AND image_id!='' ORDER BY created_at DESC LIMIT 50"
-        ).fetchall()
+            "WHERE image_id IS NOT NULL AND image_id!='' ORDER BY created_at DESC LIMIT ?",
+            (POOL_LIMIT,)).fetchall()
     finally:
         conn.close()
     default_server_id = _server_id(path)
@@ -162,7 +164,7 @@ def _fetch_poster(url):
     """下载 TMDB 小图压成 data URL，失败回退小图 URL（前端加载失败仍留文字卡）。"""
     small = _small_poster_url(url)
     try:
-        req = urllib.request.Request(small, headers={"User-Agent": "ttd-wheel/0.7.7"})
+        req = urllib.request.Request(small, headers={"User-Agent": "ttd-wheel/0.7.8"})
         with urllib.request.urlopen(req, timeout=4) as resp:
             raw = resp.read(400_000)
         try:
@@ -229,12 +231,14 @@ def handle_page_action(action, payload, context):
     payload = payload or {}
     keys, legacy_titles = _parse_exclude(payload.get("exclude"))
     pool = _pool()
+    pool_size = len(pool)  # 排除前的实际片池数，前端文案按这个动态显示，不写死上限
     fresh = [p for p in pool if not _is_excluded(p, keys, legacy_titles)]
-    if len(fresh) >= 8:
+    if len(fresh) >= PICK_COUNT:
         pool = fresh
     if not pool:
-        return {"picks": [], "pool_size": 0}
-    picks = random.sample(pool, min(8, len(pool)))
+        return {"picks": [], "pool_size": 0, "pool_limit": POOL_LIMIT,
+                "source_label": "最近入库", "pick_count": 0}
+    picks = random.sample(pool, min(PICK_COUNT, len(pool)))
     # 同批重复海报只请求一次（缓存层另合并跨批/并发重复）
     unique_urls = list(dict.fromkeys(p["poster_url"] for p in picks if p["poster_url"]))
     poster_by_url = {}
@@ -251,7 +255,8 @@ def handle_page_action(action, payload, context):
             "poster": poster_by_url.get(p["poster_url"], ""),
             "key": _item_key(p),
         })
-    return {"picks": out, "pool_size": len(pool)}
+    return {"picks": out, "pool_size": pool_size, "pool_limit": POOL_LIMIT,
+            "source_label": "最近入库", "pick_count": len(out)}
 
 
 def run(params, context):
@@ -259,7 +264,7 @@ def run(params, context):
     if not pool:
         msg = "片池为空，先入库几部再来转。"
         return {"message": msg, "ui": [{"type": "alert", "text": msg, "style": {"tone": "warning"}}]}
-    picks = random.sample(pool, min(8, len(pool)))
+    picks = random.sample(pool, min(PICK_COUNT, len(pool)))
     winner = random.choice(picks)
     lines = []
     for i, p in enumerate(picks, 1):

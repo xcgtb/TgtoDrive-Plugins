@@ -161,11 +161,66 @@ class WheelTest(unittest.TestCase):
         self.assertIn("width:100vw", css)
         self.assertIn("width:20%", css)
         self.assertIn("translateY(-118%)", js)
-        self.assertEqual(json.loads((ROOT / "plugin.json").read_text())["version"], "0.7.7")
+        self.assertEqual(json.loads((ROOT / "plugin.json").read_text())["version"], "0.7.8")
         # 内容上移适配手机导航：不靠底部留白
         self.assertIn("min-height:0;padding:2px 0 10px", css)
         self.assertIn("width:min(94vw,calc(100dvh - 340px))", css)
         self.assertNotIn("126px", css)
+
+
+    def test_no_token_config_residue(self):
+        # 只读不转存、无需令牌：manifest 只有运行动作，前后端无令牌配置/状态残留
+        manifest = json.loads((ROOT / "plugin.json").read_text())
+        self.assertEqual([i["name"] for i in manifest["inputs"]], ["action"])
+        for name in ("plugin.json", "plugin.py", "page.js", "page.html"):
+            text = (ROOT / name).read_text().lower()
+            for bad in ("openapi", "api_key", "apikey", "access_token", "auth_token"):
+                self.assertNotIn(bad, text, "%s 残留 %s" % (name, bad))
+        js = (ROOT / "page.js").read_text()
+        self.assertIn("histOpen:histOpen", js)  # 状态只存偏好/历史，不存令牌
+        # 未获用户答复前不擅自隐藏底部导航：页面 CSS 不含导航隐藏规则
+        css = (ROOT / "page.css").read_text()
+        for bad in ("bottom-nav", "tab-bar", "tabbar"):
+            self.assertNotIn(bad, css)
+
+    def test_source_label_dynamic_actual_pool_size(self):
+        pool = [item("片%d" % i, str(i)) for i in range(3)]
+        with mock.patch.object(wheel, "_pool", lambda: pool):
+            out = wheel.handle_page_action("pool", {"exclude": []}, None)
+        self.assertEqual(out["pool_size"], 3)       # 实际片池数，不是写死的上限
+        self.assertEqual(out["pool_limit"], 50)
+        self.assertEqual(out["pick_count"], 3)
+        self.assertEqual(out["source_label"], "最近入库")
+        # 排除后片池数仍报排除前实际数，文案不缩水造假
+        with mock.patch.object(wheel, "_pool", lambda: pool):
+            out = wheel.handle_page_action("pool", {"exclude": [{"key": "movie:0"}]}, None)
+        self.assertEqual(out["pool_size"], 3)
+        with mock.patch.object(wheel, "_pool", lambda: []):
+            out = wheel.handle_page_action("pool", {}, None)
+        self.assertEqual((out["pool_size"], out["pick_count"]), (0, 0))
+        js = (ROOT / "page.js").read_text()
+        self.assertIn("data.pool_size", js)
+        self.assertIn("data.source_label", js)
+        self.assertNotIn("最近入库 50 部", js)      # 页头不写死来源部数
+        self.assertNotIn("抽 '+(skeleton?8", js)    # 骨架屏不假报抽 8 部
+
+    def test_settings_at_bottom_and_history_state_preserved(self):
+        js = (ROOT / "page.js").read_text()
+        # 一次偏好（音效/排除）在历史之后、页面最下面；主操作区只剩换一批
+        self.assertLess(js.index('id="tw-hist"'), js.index('class="tw-settings"'))
+        self.assertLess(js.index('data-tw="reload"'), js.index('data-tw="sound"'))
+        self.assertIn(".tw-settings", (ROOT / "page.css").read_text())
+        # 历史展开状态：持久化 + 首次渲染前恢复，刷新不闪折叠
+        self.assertIn("histOpen=s.histOpen!==false", js)
+        self.assertIn("histOpen:histOpen", js)
+        self.assertIn('data-tw="histtoggle"', js)
+        self.assertLess(js.index("histOpen=s.histOpen"), js.index("\n load();"))
+        # 文案一句重点：manifest 描述/提示均为单句
+        manifest = json.loads((ROOT / "plugin.json").read_text())
+        self.assertTrue(manifest["description"].endswith("。"))
+        self.assertEqual(manifest["description"].count("。"), 1)
+        alert = manifest["ui"]["components"][0]["text"]
+        self.assertEqual(alert.count("。"), 1)
 
 
 if __name__ == "__main__":
