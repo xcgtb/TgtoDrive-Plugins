@@ -3,7 +3,7 @@ spec=importlib.util.spec_from_file_location("chase", pathlib.Path(__file__).pare
 m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 def test_version():
     j=json.loads((pathlib.Path(__file__).parents[1]/"plugin.json").read_text())
-    assert j["version"]=="1.10.36"
+    assert j["version"]=="1.10.37"
 def test_juying_offline_guangya():
     # 聚影入池用 _offline_target_ok：磁力/ED2K 均可光鸭，115 不变
     assert m._offline_target_ok("magnet:?xt=1","guangya")

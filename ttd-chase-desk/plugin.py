@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.36"
+__version__ = "1.10.37"
 import contextlib
 import fcntl
 import hashlib
@@ -150,19 +150,24 @@ def _is_movie_sub(sub):
 
 
 def _movie_info(info, sub):
-    """电影无集数：合成单段正片（end=1、非完结）复用记账/洗版，
-    不标完结免得自动停止挡后续更好版本洗版。"""
+    """电影无集数：合成单段正片（end=1、全集）复用记账/洗版；
+    转成功记完结，完结自动停止默认开（可关，关后继续洗版）。"""
     info = dict(info or {})
     if not _is_movie_sub(sub):
         return info
     info['movie'] = True
     if info.get('segments') and not _is_complete_unknown(info):
+        info['is_complete'] = True
+        for _sg in info['segments']:
+            if isinstance(_sg, dict):
+                _sg['is_complete'] = True
         return info
     if info.get('end') and not _is_complete_unknown(info):
+        info['is_complete'] = True
         return info
     info.update({'season': None, 'start': 1, 'end': 1,
-                 'is_complete': False,
-                 'segments': [_seg(None, 1, 1)]})
+                 'is_complete': True,
+                 'segments': [_seg(None, 1, 1, complete=True)]})
     return info
 
 
@@ -1660,7 +1665,7 @@ def _derive_stopped(context, subs_by_id, cands, stopped,
         if sub is None:
             continue
         cand = c.get('candidate') or {}
-        info = _cand_episode(c)
+        info = _movie_info(_cand_episode(c), sub)
         target = (cand.get('target_provider')
                   or c.get('target_provider')
                   or cand.get('provider') or c.get('provider')

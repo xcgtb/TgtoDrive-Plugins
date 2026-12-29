@@ -85,9 +85,9 @@ function cardHtml(x) {
     (x.targets || []).map((t) =>
       '<span class="cd-badge">' + esc(DISKS[t.provider] || t.provider) + ' · ' +
       (t.have_ep > 0
-        ? (x.media_type === 'movie' ? '已转存正片'
+        ? (x.media_type === 'movie' ? '正片 · 全集'
           : '已到 ' + (t.have_season ? 'S' + String(t.have_season).padStart(2, '0') + 'E' + t.have_ep : '第 ' + t.have_ep + ' 集')) +
-          (t.have_complete_unknown ? ' · 全集（集数未知）' : t.have_complete ? ' · 全集' : '')
+          (x.media_type === 'movie' ? '' : t.have_complete_unknown ? ' · 全集（集数未知）' : t.have_complete ? ' · 全集' : '')
         : t.have_complete_unknown ? '全集（集数未知）'
         : t.have_complete ? '全集' : '暂无转存') + '</span>').join('');
   const meta = x.enabled && !x.finished_stopped && x.next_check_at

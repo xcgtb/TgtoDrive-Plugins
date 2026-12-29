@@ -87,7 +87,7 @@ class Juying(Case):
             self.assertEqual('guangya', tr[0]['provider'])
 
     def test_123_sub_searched_share_transfers(self):
-        # v1.10.36：123 统一接入，聚影 123 分享有资源就转
+        # v1.10.37：123 统一接入，聚影 123 分享有资源就转
         with tempfile.TemporaryDirectory() as td:
             row = jy(20, provider='123',
                      url='https://www.123pan.com/s/jy20.html?pwd=ab12')
@@ -155,7 +155,7 @@ class Juying(Case):
         meta = json.loads((ROOT / 'plugin.json').read_text())
         inp = [i for i in meta['inputs'] if i['name'] == 'juying_enabled']
         self.assertEqual(1, len(inp)); self.assertFalse(inp[0]['default'])
-        self.assertEqual('1.10.36', meta['version'])
+        self.assertEqual('1.10.37', meta['version'])
 
 if __name__ == '__main__':
     unittest.main()

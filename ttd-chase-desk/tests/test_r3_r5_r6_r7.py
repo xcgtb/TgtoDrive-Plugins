@@ -62,7 +62,7 @@ class PriceAndQuota(chase.HavenCase):
     def test_manual_flag_is_consumed_once(self):
         ctx = {'data_dir': str(self.data_dir),
                'params': {'token': 'demo', 'hdhaven_enabled': False}}
-        # v1.10.36 run_now 同步直跑手动轮，不写标记、不冒充心跳
+        # v1.10.37 run_now 同步直跑手动轮，不写标记、不冒充心跳
         with mock.patch.object(plugin, 'chase_fix',
                                lambda p, c: '追更完成：手动'):
             plugin.handle_page_action('run_now', {}, ctx)
@@ -572,7 +572,7 @@ class EnabledSwitch(chase.HavenCase):
 
     def test_default_on_and_settings_roundtrip(self):
         manifest = json.loads((ROOT / 'plugin.json').read_text())
-        self.assertEqual(manifest['version'], '1.10.36')
+        self.assertEqual(manifest['version'], '1.10.37')
         enabled = [i for i in manifest['inputs']
                    if i['name'] == 'enabled'][0]
         self.assertIs(enabled['default'], True)

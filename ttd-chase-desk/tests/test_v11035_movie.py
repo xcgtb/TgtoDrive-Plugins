@@ -8,16 +8,16 @@ def qual(res,tag=0,size=0):
     return {"res":res,"tag":tag,"size":size,"rank":(res,tag,0,0,0,0,0,size)}
 def test_version():
     j=json.loads((pathlib.Path(__file__).parents[1]/"plugin.json").read_text())
-    assert j["version"]=="1.10.36" and m.__version__=="1.10.36"
+    assert j["version"]=="1.10.37" and m.__version__=="1.10.37"
 def test_movie_new_then_skip_then_wash():
-    i=info(); assert i["end"]==1 and not i["is_complete"] and i["segments"]
+    i=info(); assert i["end"]==1 and i["is_complete"] and i["segments"]
     eps,have,prog,comp,quality={},{},{},{},{}
     kind,cand,_=m._classify_segments(i,"",eps,29,"115",have,qual(2160),quality,comp,sub=SUB)
     assert kind=="new"
     with tempfile.TemporaryDirectory() as d:
         ctx={"data_dir":d}
         m._record_segments(ctx,eps,have,prog,comp,quality,29,"115",i,"",cand,qual=qual(2160),source="栖影")
-        assert have[(29,"115",None)]==1 and not comp
+        assert have[(29,"115",None)]==1 and comp.get((29,"115",None))==1
         kind,_,_=m._classify_segments(i,"",eps,29,"115",have,qual(2160),quality,comp,sub=SUB)
         assert kind=="skip"  # 同画质不重复
         kind,_,_=m._classify_segments(i,"",eps,29,"115",have,qual(2160,tag=5),quality,comp,sub=SUB)
@@ -46,9 +46,26 @@ def test_tv_unchanged():
     assert kind=="skip"
 def test_movie_complete_unknown_not_stop():
     i=m._movie_info({"season":None,"start":None,"end":999,"is_complete":True},SUB)
-    assert i["end"]==1 and not i["is_complete"]
+    assert i["end"]==1 and i["is_complete"]
 
 def test_round_once_and_sync_manual():
     src=(pathlib.Path(__file__).parents[1]/"plugin.py").read_text()
     assert "_round_done" in src and "同步直跑" in src
     assert "/api/toolbox/plugins/ttd-chase-desk/run" not in src
+
+def test_movie_stop_default_on_can_off():
+    i=info(); eps,have,prog,comp,quality,stopped={},{},{},{},{},{}
+    with tempfile.TemporaryDirectory() as d:
+        ctx={"data_dir":d}
+        m._record_segments(ctx,eps,have,prog,comp,quality,29,"115",i,"",{None:{1}},qual=qual(2160),source="栖影")
+        assert m._stop_segments(ctx,stopped,29,SUB,i,"",eps,"115",have,auto_stop=True)
+        assert m._stop_whole(SUB,stopped)
+        assert m._card_complete(comp.get((29,"115",None)),SUB,stopped,None,True)
+        # 关自动停止：不记停止，仍可洗版
+        stopped2={}
+        assert not m._stop_segments(ctx,stopped2,29,SUB,i,"",eps,"115",have,auto_stop=False)
+        kind,_,_=m._classify_segments(i,"",eps,29,"115",have,qual(2160,tag=5),quality,comp,stopped=stopped2,auto_stop=False,sub=SUB)
+        assert kind=="wash"
+        # 开自动停止已停：分类跳过
+        kind,_,_=m._classify_segments(i,"",eps,29,"115",have,qual(2160,tag=5),quality,comp,stopped=stopped,auto_stop=True,sub=SUB)
+        assert kind=="skip"

@@ -520,7 +520,7 @@ class TestC8Heartbeat(unittest.TestCase):
             self.assertTrue((Path(td) / 'heartbeat.json').exists())
 
     def test_run_now_writes_flag_and_clears_on_failure(self):
-        # v1.10.36 同步直跑：页面占锁嵌套 /run 必忙，不再写标记异步提交
+        # v1.10.37 同步直跑：页面占锁嵌套 /run 必忙，不再写标记异步提交
         with tempfile.TemporaryDirectory() as td:
             ctx = {'data_dir': td, 'params': {'token': 't'}}
             seen = {}
