@@ -266,7 +266,13 @@ function histTitlesOf(it) {
     const m = String(it.message || '').match(/《(.+?)》/g) || [];
     return [...new Set(m.map((x) => x.slice(1, -1)))];
   }
-  return it.title && it.title !== '订阅' ? [it.title] : [];
+  if (it.title && it.title !== '订阅' && it.title !== '到期检查') {
+    return [it.title];
+  }
+  const sub = ((data && data.subs) || [])
+    .find((x) => x.id === (it.subscription_id ??
+      (it.ledger || {}).subscription_id));
+  return sub ? [sub.title] : [];
 }
 function mergeHistRounds(items) {
   const chases = items.filter((it) => it.kind === 'chase')
@@ -286,7 +292,27 @@ function mergeHistRounds(items) {
       best.changed = !!(best.changed || it.changed);
     } else rest.push(it);
   }
-  return chases.concat(rest).sort((a, b) => histAt(b) - histAt(a));
+  // 同时间同剧多条追更合一张卡（3 分钟内、同剧名集合）
+  const merged = [];
+  for (const c of chases.sort((a, b) => histAt(b) - histAt(a))) {
+    const key = histTitlesOf(c).slice().sort().join('|');
+    const hit = key && merged.find((x) => x._mergeKey === key &&
+      Math.abs(histAt(x) - histAt(c)) <= 180);
+    if (!hit) { c._mergeKey = key; merged.push(c); continue; }
+    hit.changed = !!(hit.changed || c.changed);
+    hit.mergedBody.push(...(c.mergedBody || []));
+    hit.mergedLedger.push(...(c.mergedLedger || []));
+    const a = hit.stats || {}, b = c.stats || {};
+    hit.stats = { ...a,
+      rows: (a.rows || []).concat(b.rows || []),
+      notes: [...new Set((a.notes || []).concat(b.notes || []))],
+      titles: [...new Set((a.titles || []).concat(b.titles || []))],
+      candidates: (a.candidates || 0) + (b.candidates || 0),
+      transferred: (a.transferred || 0) + (b.transferred || 0),
+      failed: (a.failed || 0) + (b.failed || 0),
+      points_spent: (a.points_spent || 0) + (b.points_spent || 0) };
+  }
+  return merged.concat(rest).sort((a, b) => histAt(b) - histAt(a));
 }
 function expandHistByTitle(items) {
   const out = [];
@@ -294,7 +320,7 @@ function expandHistByTitle(items) {
     const titles = histTitlesOf(it);
     if (it.kind === 'chase' && titles.length > 1 && !histSub) {
       for (const t of titles) out.push({ ...it, _onlyTitle: t,
-        mergedBody: (it.mergedBody || []).filter((b) => b.title === t),
+        mergedBody: (it.mergedBody || []).filter((b) => histTitlesOf(b).includes(t)),
         mergedLedger: (it.mergedLedger || []).filter((e) => e.title === t) });
     } else out.push({ ...it, _onlyTitle: histSub ? histSub.title
       : titles[0] || '其他记录' });
@@ -365,22 +391,47 @@ function histDetail(it, titles, types) {
       esc((e.points || 0) + '分'),
       resultCell(e.transferred ? '已转存' : '待转存', '')]);
   };
+  const candBlocks = [];
   const addBody = (b) => {
     const bst = b.stats || {};
     const details = (b.details || []).slice().sort((a, c) =>
       ({ '已转存': 0, '转存失败': 1, '已跳过': 2 }[a.status] ?? 3) -
       ({ '已转存': 0, '转存失败': 1, '已跳过': 2 }[c.status] ?? 3));
     if (details.length) {
-      for (const d of details) rows.push([
-        esc(d.source || '—'),
-        esc(d.episode || '—') +
-          ([d.quality, d.size].filter(Boolean).length
-            ? '<small>' + esc([d.quality, d.size].filter(Boolean)
-                .join(' · ')) + '</small>' : ''),
-        esc(d.points || '0分'),
-        resultCell(d.status, [d.reason ? '原因：' + d.reason : '',
-          d.sharer ? '分享者 ' + d.sharer : '', d.remark]
-          .filter(Boolean).join(' · '))]);
+      // 按来源汇总一行，候选全量收进可展开块：转存带画质/体积/
+      // 分享者/标题，跳过带原因（本体没给写未注明，不编）
+      const bySrc = new Map();
+      for (const d of details) {
+        const k = d.source || '未知来源';
+        if (!bySrc.has(k)) bySrc.set(k, []);
+        bySrc.get(k).push(d);
+      }
+      for (const [src, list] of bySrc) {
+        const done = list.filter((d) => d.status === '已转存').length;
+        const failed = list.filter((d) => d.status === '转存失败').length;
+        rows.push([esc(src),
+          esc('候选' + list.length + '条' +
+            (done ? ' · 转存' + done : '') +
+            (failed ? ' · 失败' + failed : '')),
+          esc(list.reduce((n, d) => n + (d.points_num || 0), 0) + '分'),
+          resultCell(done ? '已转存' : failed ? '转存失败' : '已跳过',
+            '展开看候选')]);
+        candBlocks.push('<details class="cd-cands"><summary>' +
+          esc(src + '候选 ' + list.length + ' 条（点开全看）') +
+          '</summary>' + histTable(
+            ['状态', '候选', '规格', '积分', '原因'],
+            list.map((d) => [
+              resultCell(d.status, ''),
+              esc(d.episode || '—') +
+                (d.title ? '<small>' + esc(d.title) + '</small>' : ''),
+              esc([d.quality, d.size,
+                d.sharer ? '分享者 ' + d.sharer : '']
+                .filter(Boolean).join(' · ') || '—'),
+              esc(d.points || '0分'),
+              esc(d.reason || d.remark ||
+                (d.status === '已跳过' ? '未注明' : '—'))])) +
+          '</details>');
+      }
     } else {
       rows.push([esc('候选'),
         esc([(b.trigger_type === 'scheduled' ? '定时' : '手动'),
@@ -412,7 +463,8 @@ function histDetail(it, titles, types) {
     for (const b of it.mergedBody || []) addBody(b);
     for (const e of it.mergedLedger || []) addLedger(e);
   }
-  let html = histTable(['来源', '内容', '积分', '结果'], rows);
+  let html = histTable(['来源', '内容', '积分', '结果'], rows) +
+    candBlocks.join('');
   const uniqNotes = [...new Set(notes.filter(Boolean))];
   if (uniqNotes.length) {
     html += '<div class="cd-notes">' + esc(uniqNotes.join(' · ')) + '</div>';
@@ -430,6 +482,7 @@ function renderHistory(h) {
         changed: !isNoNewRun(r) })),
       (h.body || []).map((b) => ({ kind: 'body', category: '本体检查',
         at: b.started_at, title: b.title || '到期检查', status: b.status,
+        subscription_id: b.subscription_id,
         message: b.message, details: b.details,
         changed: !isNoNewBody(b) })),
       (h.ledger || []).map((e) => ({ kind: 'ledger', category: '栖影解锁',
@@ -438,7 +491,16 @@ function renderHistory(h) {
   }
   const filters = [['all', '全部'], ['changed', '有转存/失败'],
     ['quiet', '无新集'], ['ledger', '栖影账本']];
-  const matched = items.filter(histMatchesSub);
+  const isHeartbeatOnly = (it) => {
+    if (it.kind !== 'chase' || it.changed) return false;
+    const st = it.stats || {};
+    if ((st.rows || []).length) return false;
+    const txt = (st.notes || []).join(' ') || String(it.message || '');
+    return /未到期|未到检查间隔|已完结已停止/.test(txt) &&
+      !/候选\d+条|转存|失败|手动/.test(txt);
+  };
+  const matched = items.filter((it) => !isHeartbeatOnly(it))
+    .filter(histMatchesSub);
   const shown = (histFilter === 'ledger'
     ? matched.filter((it) => it.kind === 'ledger')
     : mergeHistRounds(matched)).filter((it) =>
@@ -522,6 +584,9 @@ function renderHistory(h) {
       histFilter = btn.dataset.histFilter;
       if (historyData) renderHistory(historyData);
     });
+  });
+  root.querySelectorAll('.cd-cands').forEach((el) => {
+    el.addEventListener('click', (e) => e.stopPropagation());
   });
   root.querySelectorAll('.cd-log[data-expand]').forEach((el) => {
     el.addEventListener('click', () => {

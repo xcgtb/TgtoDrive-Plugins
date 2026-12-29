@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.49"
+__version__ = "1.10.50"
 import contextlib
 import fcntl
 import hashlib
@@ -2657,7 +2657,14 @@ def run(params, context):
     if not manual and not params.get('_due_check'):
         # 只有定时运行写心跳，手动检查不冒充定时自检
         _write_heartbeat(context)
-    _record_history(context, msg)
+    # 心跳未到期（本轮没有真检查的订阅）不写追更记录，
+    # 只写心跳时间戳；手动/到期真检查/转存/失败照常记。
+    if manual or params.get('_chase_ran'):
+        # 定时混合轮次：记录里剔掉未到期/已停止行，只留真检查
+        rec = msg if manual else '\n'.join(
+            x for x in msg.splitlines()
+            if '未到检查间隔' not in x and '已完结已停止' not in x)
+        _record_history(context, rec)
     return {"message": msg, "ui": [{"type": "alert", "text": msg, "style": {"tone": "success"}}]}
 
 def _norm_title(text):
@@ -3099,6 +3106,7 @@ def chase_fix(params, context=None):
         except Exception:
             pass
     subs = _active
+    params['_chase_ran'] = bool(_ran)
     params['_not_due_sids'] = [
         _g['id'] for _g in guarded
         if _g['id'] not in _active] if only_sub is None else []
@@ -5334,11 +5342,39 @@ def _run_stats(message):
             'summary': summary, 'titles': titles,
             'segments': segs}
 
+_HEARTBEAT_FILLER = ('未到期', '未到检查间隔', '已完结已停止',
+                     '已暂停', '栖影预算', '栖影余额',
+                     '栖影联动子预算', '栖影积分余额',
+                     '聚影未开启', '栖影未开启',
+                     '聚影联动已关闭', '栖影联动已关闭', '详情页')
+
+
+def _heartbeat_only_stats(st):
+    """存量纯心跳记录：没有真检查行、没转存没失败，
+    备注全是未到期/已停止/预算余额这类填充。展示时隐藏，
+    只留真检查/转存/失败。"""
+    if not isinstance(st, dict) or st.get('rows'):
+        return False
+    if st.get('transferred') or st.get('failed') \
+            or st.get('points_spent'):
+        return False
+    notes = [n for n in (st.get('notes') or []) if n]
+    if not notes or any(n == '手动检查' or '失败' in n for n in notes):
+        return False
+    return all(any(k in n for k in _HEARTBEAT_FILLER) for n in notes)
+
 def _history_items(rows, ledger_rows, body, titles):
     """本体+追更+栖影账本合并一条倒叙时间线，分类标注。"""
     items = []
     for r in rows or []:
         st = _run_stats(r.get('message'))
+        if _heartbeat_only_stats(st):
+            continue  # 存量未到期心跳记录折叠隐藏，不刷屏
+        # 混合存量：真检查记录里剔掉未到期填充备注
+        st['notes'] = [n for n in st.get('notes') or []
+                       if not any(k in n for k in
+                                  ('未到期', '未到检查间隔',
+                                   '已完结已停止'))]
         items.append({
             'kind': 'chase', 'category': '演练' if r.get('drill')
             else '追更检查', 'at': r.get('at'),
@@ -5354,7 +5390,12 @@ def _history_items(rows, ledger_rows, body, titles):
             'kind': 'body', 'category': '本体检查',
             'at': _parse_at(b.get('started_at')),
             'started_at': b.get('started_at'),
-            'title': b.get('title') or '到期检查',
+            'subscription_id': b.get('subscription_id'),
+            # 到期检查是假标题：按订阅归到对应剧，不单独分组
+            'title': (b.get('title')
+                      if b.get('title') not in (None, '', '到期检查')
+                      else titles.get(b.get('subscription_id'))
+                      or b.get('title') or '到期检查'),
             'status': b.get('status'), 'message': b.get('message') or '',
             'trigger_type': b.get('trigger_type'),
             'details': details,
@@ -5457,7 +5498,9 @@ def _history(params, context):
                                c.get('status') != 'failed'))]
             body.append({
                 'started_at': h.get('started_at'), 'status': h.get('status'),
-                'title': h.get('subscription_title') or h.get('title'),
+                'subscription_id': h.get('subscription_id'),
+                'title': (h.get('subscription_title') or h.get('title')
+                          or titles.get(h.get('subscription_id'))),
                 'message': str(h.get('message') or '')[:2000],
                 'transferred_count': h.get('transferred_count'),
                 'selected_count': h.get('selected_count'),

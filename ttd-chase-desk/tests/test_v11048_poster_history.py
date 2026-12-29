@@ -3,8 +3,8 @@ root = pathlib.Path(__file__).parents[1]
 
 def test_version():
     j = json.loads((root / 'plugin.json').read_text())
-    assert j['version'] == '1.10.49'
-    assert (root / 'README.md').read_text().startswith('# 追更订阅 v1.10.49')
+    assert j['version'] == '1.10.50'
+    assert (root / 'README.md').read_text().startswith('# 追更订阅 v1.10.50')
 
 def test_poster_click_opens_sub_history():
     js = (root / 'page.js').read_text()
@@ -19,7 +19,7 @@ def test_poster_click_opens_sub_history():
 def test_history_filtered_by_sub_with_clear():
     js = (root / 'page.js').read_text()
     assert 'function histMatchesSub(it)' in js
-    assert 'items.filter(histMatchesSub)' in js
+    assert '.filter(histMatchesSub)' in js
     assert '(it.ledger || {}).subscription_id === histSub.id' in js
     assert 'st.titles.includes(histSub.title)' in js
     assert 'data-hist-clear' in js

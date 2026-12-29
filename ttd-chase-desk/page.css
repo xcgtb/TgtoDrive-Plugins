@@ -521,3 +521,5 @@ html{scroll-padding-bottom:132px}
 .cd-hist-sub button{border:1px solid var(--cd-line);background:var(--cd-surface);color:var(--ttd-sub);border-radius:999px;padding:3px 10px;font-size:12px;cursor:pointer}
 .cd-hist-group{font-size:14px;font-weight:700;margin:16px 2px 8px}
 .cd-hist-group:first-of-type{margin-top:4px}
+
+details.cd-cands{margin-top:8px}details.cd-cands>summary{cursor:pointer;font-size:13px;font-weight:600;padding:6px 2px;list-style:none}details.cd-cands>summary::-webkit-details-marker{display:none}details.cd-cands>summary::before{content:'▸ '}details.cd-cands[open]>summary::before{content:'▾ '}
