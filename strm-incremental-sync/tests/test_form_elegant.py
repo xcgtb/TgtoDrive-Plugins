@@ -97,6 +97,8 @@ class TestFormElegant(unittest.TestCase):
             self.assertIn(needle, HTML, needle)
         self.assertIn("function tileHtml(", JS)
         self.assertIn("tileHtml('OpenAPI 令牌'", JS)
+        self.assertIn("sp-config-summary", JS)  # 折叠摘要行随配置更新
+        self.assertIn("sp-scope-note", JS)
         self.assertIn("if (loaded) renderStatus();", JS)  # 改字段磁贴实时联动
         self.assertIn("min-height:100dvh", CSS)
         self.assertRegex(CSS, r"@media\(min-width:760px\)\{\s*\.sp-tiles")
