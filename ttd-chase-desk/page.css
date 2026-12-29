@@ -486,3 +486,30 @@ html{scroll-padding-bottom:132px}
 .cd-switch i,.cd-switch i::after,.cd-segmented button,
 .cd-disk-name,.cd-clear-toggle span{transition:none}
 }
+
+/* v1.10.47 手机海报缩小三列：卡片文字与按钮同步收紧 */
+@media(max-width:640px){
+.cd-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.cd-card,.cd-skel-card{border-radius:14px}
+.cd-state{top:6px;left:6px;max-width:calc(100% - 12px);padding:3px 7px;
+  gap:4px;font-size:10.5px;white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis}
+.cd-state i{width:5px;height:5px;flex:none}
+.cd-type{left:8px;bottom:7px;font-size:11px}
+.cd-info{padding:8px 8px 9px}
+.cd-title{display:block;font-size:13px;line-height:1.3;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+  overflow:hidden}
+.cd-year{margin-left:5px;padding:0 5px;font-size:10.5px}
+.cd-badges{margin-top:4px;gap:3px}
+.cd-badge{font-size:11px;line-height:1.4}
+.cd-meta{margin-top:4px;font-size:11px;line-height:1.4;overflow-wrap:anywhere}
+.cd-card-actions{flex-wrap:wrap;gap:5px;padding-top:8px}
+.cd-card-actions .cd-btn{min-height:32px;padding:6px 2px;font-size:12px;
+  border-radius:9px}
+.cd-card-actions .cd-btn[data-act="check"]{flex:1 1 100%}
+.cd-card-actions .cd-btn[data-act="edit"]{flex:1 1 0}
+.cd-more-wrap{flex:none}
+.cd-more-wrap .cd-btn{width:32px;min-width:32px}
+.cd-skel-lines{padding:10px 8px}
+}

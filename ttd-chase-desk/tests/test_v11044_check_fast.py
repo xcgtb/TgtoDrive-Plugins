@@ -4,8 +4,8 @@ spec = importlib.util.spec_from_file_location('chase', root / 'plugin.py')
 mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
 
 def test_version_and_frontend():
-    assert json.loads((root/'plugin.json').read_text())['version'] == '1.10.46'
-    assert (root/'README.md').read_text().startswith('# 追更订阅 v1.10.46')
+    assert json.loads((root/'plugin.json').read_text())['version'] == '1.10.47'
+    assert (root/'README.md').read_text().startswith('# 追更订阅 v1.10.47')
     js = (root/'page.js').read_text()
     assert '秒反馈' in js and '结果看运行记录' in js
 
