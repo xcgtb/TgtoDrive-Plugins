@@ -442,7 +442,8 @@ class TestR8ShareDedupFill(RBase):
 
     def test_no_tag_season_dir_upward_item_skips_complete(self):
         self.tv_item()
-        self.make_share_eps("某剧 (2024)", (1, 2), season=1)  # 无编号+Season
+        self.make_share_eps("某剧 (2024)", (1, 2), season=1, content=("http://x/play115share/OWNCODE/rc/1/%s/1000/Show.mkv" % ("a"*40)))  # 无编号+Season
+        self.seed_ledger({"own_share_codes": {"OWNCODE": {"name": "x"}}})
         out = self.run_gate()
         self.assertEqual(FakeCtx.moves, [])
         self.assertEqual(FakeCtx.triggers, [])
@@ -458,7 +459,8 @@ class TestR8ShareDedupFill(RBase):
             "name": "某剧", "status": "Ended", "number_of_episodes": 2,
             "number_of_seasons": 1,
             "seasons": [{"season_number": 1, "episode_count": 2}]}
-        self.make_share_eps("某剧", (1, 2), season=1)
+        self.make_share_eps("某剧", (1, 2), season=1, content=("http://x/play115share/OWNCODE/rc/1/%s/1000/Show.mkv" % ("a"*40)))
+        self.seed_ledger({"own_share_codes": {"OWNCODE": {"name": "x"}}})
         self.run_gate()
         self.assertEqual(FakeCtx.moves, [])
 

@@ -1,6 +1,6 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.20"
-LOGIC_VERSION = "0.3.17-recheck5"  # 判定逻辑版本：变化时旧判定缓存失效重判
+__version__ = "0.3.21"
+LOGIC_VERSION = "0.3.21-ownshare"  # 判定逻辑版本：变化时旧判定缓存失效重判
 import copy, fcntl, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -514,7 +514,7 @@ def _attribution(videos, top_name):
 def _empty_ledger():
     return {"records":[],"released":{},"last_check":0,"last_trigger":0,
             "no_video_state":{},"cleaned_local":{},"cleaned_115":{},
-            "judge_cache":{},"pending_moves":{},"pending_deletes":{},
+            "judge_cache":{},"pending_moves":{},"pending_deletes":{},"own_share_codes":{},
             "skipped_complete":{}}
 
 def _parse_ledger(text):
@@ -2012,6 +2012,8 @@ def cleanup_old_backups(ctx, days, dry=False):
         try:
             if child.is_symlink() or not child.is_dir():
                 continue
+            if not re.match(r"^\d{14}-", child.name):
+                continue  # 只删插件自建的时间戳备份目录，别的目录不动
             if child.stat().st_mtime < cutoff:
                 if not dry:
                     shutil.rmtree(child)
@@ -2021,7 +2023,7 @@ def cleanup_old_backups(ctx, days, dry=False):
     return removed
 
 def apply_self_share_priority(ctx, name, info, before, state, local, dry,
-                              changed=None):
+                              changed=None, own_out=None):
     """自有优先：本体生成自有分享后，自有覆盖集数的旧引用（别人的分享）
     换成自有 strm，旧 strm+同名字幕/附属备份后删，新字幕/附属从网盘侧
     本地目录按集复制对齐重建；没覆盖的集数不动，分享侧原为空不管。
@@ -2055,6 +2057,8 @@ def apply_self_share_priority(ctx, name, info, before, state, local, dry,
     for f in new_files:
         codes[f["share_code"]] = codes.get(f["share_code"], 0) + 1
     own_code = max(codes, key=codes.get)
+    if own_out is not None:
+        own_out.append(own_code)  # 调用方记入自有码注册表（演练不记）
     template = next(f for f in new_files if f["share_code"] == own_code)
     # 旧引用：目标集数上仍指非自有分享的主文件
     olds = []
@@ -2172,26 +2176,69 @@ def apply_self_share_priority(ctx, name, info, before, state, local, dry,
     return True, detail
 
 
-def complete_skip_reason(name, info, state, led, fid):
-    """已完结/库里已集齐判定：候选季集已被分享库现有实际分享 strm
-    全部覆盖（或电影已在库）时返回跳过原因，不再移动、不再生成新分享，
-    防重复分享被判违规。未集齐返回空串照常放行补集。
-    R8：分享库扫描成功（roots 存在）时以当前库为准，旧 confirmed/cleaned
-    账本与当前库缺集冲突不再永久拦补集；只有生成中（moved/submitted，
-    24 小时内）仍拦防同轮重复。扫描状态不明（分享库不存在）时保留
-    旧账本拦截；扫描失败由调用方保守跳过，与确实缺集区分。"""
+def _own_code_set(led):
+    """已核实自有分享码集合：注册表 + 各放行记录记下的自有码。
+    只认守门自己生成并确认过的码（放行前快照不存在、生成后新出现），
+    不凭目录位置/文件多少/命名猜归属。"""
+    out = set((led.get("own_share_codes") or {}).keys())
+    for rec in (led.get("released") or {}).values():
+        if isinstance(rec, dict):
+            out |= {c for c in (rec.get("own_codes") or []) if c}
+    return out
+
+def _record_own_codes(led, name, info, codes):
+    """把确认过的自有分享码记入注册表（只存本机账本，不进记录文案）。"""
+    reg = led.setdefault("own_share_codes", {})
+    m = TMDB_ID_RE.search(name or "")
+    tmdb = str((info or {}).get("tmdb_id") or (m.group(1) if m else ""))
+    for c in codes or []:
+        if c and c not in reg:
+            reg[c] = {"name": name or "", "tmdb_id": tmdb, "time": now_str()}
+
+def complete_skip_reason(name, info, state, led, fid, self_priority=True):
+    """已集齐不再生成判定（自有优先口径，v0.3.21）：
+    - 自有分享（注册表核实码）已覆盖候选季集/电影：跳过，不重复生成。
+    - 只有第三方/归属未知引用哪怕全集：不算集齐，照常放行生成自有
+      分享（别人取消就播不成）；生成后自有优先换掉旧引用。
+    - 旧账本已有同片目确认生成记录（无码记录时代）：生成记录即归属
+      证明，分享库仍全集时跳过防重复违规；已记自有码但码已不在
+      分享库（自有被取消/被换）则照常重新生成。
+    - 生成中（moved/submitted，24 小时内）仍拦防同轮重复。
+    - 分享库扫描成功且确实缺集：旧记录不拦补集（R8）；扫描状态
+      不明（分享库不存在）保留旧账本拦截；该片 strm 不可读保守跳过。
+    - 关「自有分享优先」：旧口径，分享库全集（不分归属）就跳过。"""
     info = info or {}
     cand_eps = {(int(s), int(e)) for s, e in (info.get("eps") or []) if s}
+    is_movie = not cand_eps and info.get("type") != "剧集"
     entry = _share_entry_for(name, info, state)
+    total_complete = own_complete = False
+    entry_codes = set()
     if entry:
-        if cand_eps and cand_eps <= entry["eps"]:
-            seasons = sorted({s for s, _ in cand_eps})
+        own_codes = _own_code_set(led)
+        own_eps, own_movie = set(), 0
+        for f in entry.get("files") or []:
+            code = f.get("share_code") or ""
+            if code:
+                entry_codes.add(code)
+            if code and code in own_codes and f.get("cat") != "extra":
+                if f.get("cat") == "ep":
+                    own_eps |= f.get("eps") or set()
+                elif f.get("cat") == "movie":
+                    own_movie += 1
+        if cand_eps:
+            total_complete = cand_eps <= entry["eps"]
+            own_complete = cand_eps <= own_eps
+        elif is_movie:
+            total_complete = entry["movie_strm"] > 0
+            own_complete = own_movie > 0
+        seasons = sorted({s for s, _ in cand_eps})
+        scope = ("、".join("S%02d" % s for s in seasons) if cand_eps else "电影")
+        if own_complete:
+            return "自有分享已集齐（%s），不再生成新分享" % scope
+        if not self_priority and total_complete:
             return "分享库已集齐（%s，共%d集 strm 已在库），不再生成新分享" % (
-                "、".join("S%02d" % s for s in seasons), len(cand_eps))
-        if not cand_eps and info.get("type") != "剧集" and entry["movie_strm"] > 0:
-            return "分享库已有该片 strm，不再生成新分享"
+                scope, len(cand_eps) if cand_eps else 1)
         if entry.get("unreadable"):
-            # 该片目分享状态读不全：与确实缺集区分，保守不生成防重复分享
             return ("分享库该片有%d个STRM不可读，判定不确定，"
                     "保守不生成新分享，修复后下一轮重试" % entry["unreadable"])
     scan_ok = bool(state.get("roots"))
@@ -2208,20 +2255,30 @@ def complete_skip_reason(name, info, state, led, fid):
         if not tmdb_id and rec.get("name") != name \
                 and _stripped_name(rec.get("name")) != _stripped_name(name):
             continue
+        rec_eps = {(int(s), int(e)) for s, e in
+                   ((rec.get("info") or {}).get("eps") or []) if s}
+        covers = (cand_eps <= rec_eps) if cand_eps else (not rec_eps)
+        if not covers:
+            continue
         stage = rec.get("stage")
         if stage in ("moved", "submitted"):
             if time.time() - int(rec.get("ts") or 0) > 86400:
                 continue
-        elif stage in ("confirmed", "cleaned", None):
-            if scan_ok:
-                continue  # R8：当前库扫描成功且确实缺集，旧记录不拦补集
-        else:
+            return "账本已有同片目生成中记录（阶段 %s），不再生成新分享" % stage
+        if stage not in ("confirmed", "cleaned", None):
             continue
-        rec_eps = {(int(s), int(e)) for s, e in
-                   ((rec.get("info") or {}).get("eps") or []) if s}
-        if cand_eps and rec_eps and cand_eps <= rec_eps:
-            return "账本已有同片目集齐放行记录（阶段 %s），不再生成新分享" % (stage or "旧账本")
-        if not cand_eps and not rec_eps:
+        rec_codes = {c for c in (rec.get("own_codes") or []) if c}
+        if rec_codes:
+            if entry_codes & rec_codes:
+                return "账本自有分享仍在库（已确认生成），不再生成新分享"
+            if entry is not None or scan_ok:
+                continue  # 自有码已不在库：照常重新生成自有分享
+            return "账本已有同片目自有生成记录，分享库状态不明，保守不重复生成"
+        # 旧账本无码：确认生成记录即归属证明，但只在分享库仍全集
+        # 或状态不明时拦截；确实缺集/缺片照常补集（R8）。
+        if total_complete:
+            return "账本已有同片目确认生成记录且分享库已集齐，不再生成新分享"
+        if entry is None and not scan_ok:
             return "账本已有同片目放行记录（阶段 %s），不再生成新分享" % (stage or "旧账本")
     return ""
 
@@ -2421,6 +2478,20 @@ def _run_check(params, context, ctx):
     led["last_check"] = int(time.time())
     roots, roots_desc = local_strm_roots(ctx, params) if cleanup else ([], "")
     lines, moved = [staging_desc] + ([roots_desc] if cleanup else []), 0
+    if cleanup:
+        # 旧strm备份保留天数接入实际检查：0禁用、演练只报告、清理总开关管
+        try:
+            _bn = cleanup_old_backups(
+                ctx, params.get("backup_retention_days", 30), dry=dry)
+        except Exception as e:
+            _bn = 0
+            lines.append("旧strm备份清理失败：%s，下轮重试" % e)
+        if _bn:
+            _bd = ("%s旧strm备份%d份（超保留天数）"
+                   % ("[演练] 将清理" if dry else "已清理", _bn))
+            lines.append(_bd)
+            led["records"].append({"time":now_str(),"name":"旧strm备份",
+                "action":"演练清理备份" if dry else "清理备份","detail":_bd})
     if recovered:
         lines.append("账本损坏已从上一版备份恢复（%s），请核对最近记录" % recovered)
         led["records"].append({"time":now_str(),"name":"账本","action":"备份恢复",
@@ -2605,12 +2676,19 @@ def _run_check(params, context, ctx):
             if state_err is None and params.get("self_share_priority") is not False \
                     and info.get("share_before") and not info.get("self_share_done"):
                 local=local_strm_info(roots,info.get("name",""),local_index()) if roots else None
+                _own_out=[]
                 try:
                     _done,_sdesc=apply_self_share_priority(
                         ctx,info.get("name",""),info.get("info") or {},
-                        info.get("share_before"),state,local,dry,changed)
+                        info.get("share_before"),state,local,dry,changed,
+                        own_out=_own_out)
                 except Exception as e:
                     _done,_sdesc=False,"自有优先失败：%s，旧引用保留下轮重试" % e
+                if _own_out and not dry:
+                    _record_own_codes(led, info.get("name",""),
+                                      info.get("info") or {}, _own_out)
+                    info["own_codes"]=sorted(
+                        set(info.get("own_codes") or []) | set(_own_out))
                 if _sdesc:
                     lines.append("《%s》%s"%(info.get("name"),_sdesc))
                     led["records"].append({"time":now_str(),"name":info.get("path") or info.get("name"),"action":"演练自有优先" if dry else "自有优先","detail":_sdesc})
@@ -2620,6 +2698,12 @@ def _run_check(params, context, ctx):
                     _share_state[0]=None; _share_state_err[0]=None
                     state,state_err=get_share_state()
                     local=None
+                if not _done:
+                    # 自有优先未完成（清单超时/生成未完/缺集）：本地普通
+                    # strm+新字幕是重试材料，绝不按第三方覆盖提前清理，
+                    # 不写 cleaned_local，下轮先核实自有再清。
+                    pending_confirm.append(info.get("name"))
+                    continue
             if state_err is not None:
                 confirmed=False
                 confirm_desc="分享库读取失败（%s），与确实缺集区分，普通strm保留下轮重试" % state_err
@@ -2636,6 +2720,20 @@ def _run_check(params, context, ctx):
                                             "action":"分享未确认",
                                             "detail":"中转已空但%s，普通strm保留待复核（阶段：%s）" % (confirm_desc,info.get("stage") or "旧账本")})
                 continue
+            if not dry and state_err is None:
+                _entry=_share_entry_for(info.get("name",""),
+                                        info.get("info") or {}, state)
+                _before_codes={b.get("code") for b in
+                               (info.get("share_before") or []) if b.get("code")}
+                _new_codes=[f.get("share_code") for f in
+                            ((_entry or {}).get("files") or [])
+                            if f.get("share_code")
+                            and f.get("share_code") not in _before_codes]
+                if _new_codes:
+                    _record_own_codes(led, info.get("name",""),
+                                      info.get("info") or {}, _new_codes)
+                    info["own_codes"]=sorted(
+                        set(info.get("own_codes") or []) | set(_new_codes))
             if info.get("stage") in (None,"moved","submitted"):
                 info["stage"]="confirmed"; info["confirmed_at"]=now_str()
             try:
@@ -2945,7 +3043,8 @@ def _run_check(params, context, ctx):
             lines.append("《%s》放行前复查未通过：%s"%(path,detail))
             led["records"].append({"time":now_str(),"name":path,"action":"留监控目录","detail":detail})
             continue
-        # v0.3.12 已集齐不再生成：分享库已有完整 strm 的跳过移动/新分享；
+        # 已集齐不再生成：自有分享已集齐才跳过；只有第三方全集照常
+        # 生成自有（自有优先开时），分享库扫描失败保守跳过下一轮重试。
         # 分享库扫描失败判定不确定时保守跳过，下一轮重试。
         state, state_err = get_share_state()
         if state_err is not None:
@@ -2955,7 +3054,9 @@ def _run_check(params, context, ctx):
             lines.append("《%s》%s"%(path,detail2))
             led["records"].append({"time":now_str(),"name":path,"action":"保守跳过","detail":detail2})
             continue
-        skip_reason = complete_skip_reason(name, info, state, led, fid)
+        skip_reason = complete_skip_reason(
+            name, info, state, led, fid,
+            self_priority=params.get("self_share_priority") is not False)
         if skip_reason:
             stats["dup_complete"]+=1
             detail2="《%s》%s，留监控目录不移动" % (info.get("title") or name, skip_reason)

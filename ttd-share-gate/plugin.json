@@ -72,7 +72,7 @@
   },
   {
    "default": true,
-   "help": "开：自有分享覆盖集数换自有strm+字幕附属；关：保留原引用。",
+   "help": "开：只认自有分享集齐，第三方全集也生成自有并换旧引用；关：分享库全集就跳过。",
    "label": "自有分享优先",
    "name": "self_share_priority",
    "type": "boolean"
@@ -151,7 +151,7 @@
   ],
   "layout": "stack"
  },
- "version": "0.3.20",
+ "version": "0.3.21",
  "sidebar": {
   "label": "守门分享",
   "icon": "🛡️",

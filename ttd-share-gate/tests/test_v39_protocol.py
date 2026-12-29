@@ -22,10 +22,10 @@ spec.loader.exec_module(plugin)
 class ManifestV39(unittest.TestCase):
     def test_version_heartbeat_default_scheduled(self):
         m = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(m["version"], "0.3.20")
-        self.assertEqual(plugin.__version__, "0.3.20")
-        # 判定逻辑未变：缓存版本保持，升级不全库重判
-        self.assertEqual(plugin.LOGIC_VERSION, "0.3.17-recheck5")
+        self.assertEqual(m["version"], "0.3.21")
+        self.assertEqual(plugin.__version__, "0.3.21")
+        # v0.3.21 自有口径改判定：缓存版本变化，旧已集齐跳过缓存失效重判
+        self.assertEqual(plugin.LOGIC_VERSION, "0.3.21-ownshare")
         self.assertEqual(m["heartbeat"], {"cron": "*/5 * * * *"})
         action = [i for i in m["inputs"] if i["name"] == "action"][0]
         self.assertEqual(action["default"], "scheduled")

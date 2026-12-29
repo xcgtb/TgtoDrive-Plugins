@@ -13,17 +13,22 @@ from test_share_gate_g6_g7 import GateG6G7Test
 
 
 class TestCompleteSkip(GateG6G7Test):
-    def make_share_eps(self, name, eps, season=1):
+    def make_share_eps(self, name, eps, season=1, code="OWNCODE"):
         d = self.share_root / name / ("Season %d" % season)
         d.mkdir(parents=True)
         for e in eps:
             (d / ("Show.S%02dE%02d.strm" % (season, e))).write_text(
-                "http://x/play115share/%d" % e, encoding="utf-8")
+                "http://x/play115share/%s/rc/%d/%s/1000/Show.S%02dE%02d.mkv"
+                % (code, e, "a" * 40, season, e), encoding="utf-8")
         return d
+
+    def seed_own(self, code="OWNCODE"):
+        self.seed_ledger({"own_share_codes": {code: {"name": "x"}}})
 
     def test_tv_share_complete_skips_no_move_no_trigger(self):
         self.tv_item()  # S01E01-E02，该季共2集
         self.make_share_eps("某剧 (2024) {tmdb-11}", (1, 2))
+        self.seed_own()  # 自有分享已集齐才跳过（v0.3.21 自有口径）
         out = self.run_gate()
         self.assertEqual(FakeCtx.moves, [])
         self.assertEqual(FakeCtx.triggers, [])
@@ -50,7 +55,11 @@ class TestCompleteSkip(GateG6G7Test):
         FakeCtx.tree["100"].append(dir_item("某片 {tmdb-7}", "101"))
         FakeCtx.tree["101"] = [file_item("Movie.mkv", "1011")]
         FakeCtx.details[("movie", "7")] = {"title": "某片"}
-        self.make_share("某片 {tmdb-7}")
+        d = self.share_root / "某片 {tmdb-7}"; d.mkdir(parents=True)
+        (d / "Movie.strm").write_text(
+            "http://x/play115share/OWNCODE/rc/1/%s/1000/Movie.mkv"
+            % ("a" * 40), encoding="utf-8")
+        self.seed_own()
         out = self.run_gate()
         self.assertEqual(FakeCtx.moves, [])
         self.assertIn("已集齐", out["message"])
@@ -74,6 +83,7 @@ class TestCompleteSkip(GateG6G7Test):
     def test_dry_run_also_skips_complete(self):
         self.tv_item()
         self.make_share_eps("某剧 (2024) {tmdb-11}", (1, 2))
+        self.seed_own()
         out = self.run_gate(dry_run=True)
         self.assertEqual(FakeCtx.moves, [])
         self.assertNotIn("演练放行1", out["message"])
