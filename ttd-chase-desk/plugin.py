@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.53"
+__version__ = "1.10.54"
 import contextlib
 import fcntl
 import hashlib
@@ -2717,8 +2717,8 @@ def _pansou_fetch(params, context, subs, req, manual):
         except (TypeError, ValueError):
             interval = 360
         hit = cache.get(str(sid)) or {}
-        if not manual and hit.get('rows') is not None \
-                and now - int(hit.get('at') or 0) < 1800:
+        if hit.get('rows') is not None and now - int(
+                hit.get('at') or 0) < (300 if manual else 1800):
             out[sid] = {'rows': hit['rows']}
             continue
         if not manual and now - int(last_check.get(str(sid)) or 0) \
@@ -2835,8 +2835,8 @@ def _juying_fetch(params, context, subs, req, manual):
         except (TypeError, ValueError):
             interval = 360
         hit = cache.get(str(sid)) or {}
-        if not manual and hit.get('rows') is not None \
-                and now - int(hit.get('at') or 0) < 1800:
+        if hit.get('rows') is not None and now - int(
+                hit.get('at') or 0) < (300 if manual else 1800):
             out[sid] = {'rows': hit['rows']}
             continue
         if not manual and now - int(last_check.get(str(sid)) or 0) \
@@ -2945,6 +2945,7 @@ def _hdhaven_prefetch(params, context, subs, req, manual):
         state['cache'] = {}
     now = int(time.time())
     todo = []
+    _cached = {}
     for sid in sorted(subs):
         sub = subs[sid]
         if not sub.get('enabled'):
@@ -2962,9 +2963,16 @@ def _hdhaven_prefetch(params, context, subs, req, manual):
         if not manual and now - int(
                 state['last_check'].get(str(sid)) or 0) < interval * 60:
             continue
+        _ck = 'v2:%s:%s' % (sub.get('tmdb_id') or sub.get('external_id'),
+                             sub.get('media_type') or 'tv')
+        _hit = state['cache'].get(_ck) or {}
+        if manual and _hit.get('rows') is not None and now - int(
+                _hit.get('at') or 0) < 300:
+            _cached[sid] = {'rows': _hit['rows']}
+            continue
         todo.append(sid)
     if not todo:
-        return {}
+        return _cached
     # 子预算不够整批就整批不预取，交 hdhaven_chase 原路处理
     if state.get('quota_used', 0) + len(todo) > budget:
         return {}
@@ -2999,7 +3007,7 @@ def _hdhaven_prefetch(params, context, subs, req, manual):
                 err.get('error') or err.get('code') or errs)}
         return sid, {'rows': data.get('items') or []}
 
-    out = {}
+    out = dict(_cached)
     with ThreadPoolExecutor(max_workers=min(4, len(todo))) as ex:
         for sid, res in ex.map(fetch, todo):
             out[sid] = res
@@ -3037,7 +3045,7 @@ def chase_fix(params, context=None):
             data=json.dumps(data).encode() if data is not None else None,
             headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token, 'X-Toolbox-Request': '1'})
         return _check_envelope(
-            json.load(urllib.request.urlopen(r, timeout=30)))
+            json.load(urllib.request.urlopen(r, timeout=20 if ('/resources/search' in path or path.endswith('/run')) else 30)))
     # 先压本体护栏（停用+上限0）再检索：本体 auto 会按候选条目
     # 抢先转存整包、绕过插件集数去重和积分上限。护栏失败整轮
     # 停，不在本体可能自动转存时继续。
@@ -3144,9 +3152,9 @@ def chase_fix(params, context=None):
     cands = _rows(req(
         '/api/media/subscriptions/candidates?limit=300')) if any(
             s.get('enabled') for s in subs.values()) else []
-    # 来源总超时90秒：任一路卡住不拖死整轮，超时按该路失败继续
+    # 来源总超时45秒（从整轮开始算，含Re0检索）：慢路不阻塞，超时跳过该路先返回
     import time as _t2
-    _deadline = _t2.time() + 90
+    _deadline = search_started + 45
     def _fut_result(fut, label):
         try:
             return fut.result(timeout=max(1, _deadline - _t2.time()))
