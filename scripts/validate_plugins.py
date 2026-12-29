@@ -103,7 +103,7 @@ def check_page_help_consistency(root, pid, manifest):
             report("FAIL", pid, "page.js 与 plugin.json 字段说明不一致：%s" % f["name"])
 
 
-def check_toolbox(root, pid, root_readme):
+def check_toolbox(root, pid, root_readme, prepackage=False):
     d = root / pid
     name = pid
     manifest_path = d / "plugin.json"
@@ -174,7 +174,12 @@ def check_toolbox(root, pid, root_readme):
                     if n in names and (d / n).exists() and \
                             z.read(n).replace(b"\r\n", b"\n") != \
                             (d / n).read_bytes().replace(b"\r\n", b"\n"):
-                        report("FAIL", name, "zip 内 %s 与源码不一致" % n)
+                        # 打包前校验：自动打包插件的旧 zip 将被重新
+                        # 生成，同版改源码不能被旧 zip 拦住永不打包；
+                        # 打包后全量校验仍 FAIL 严查。
+                        level = "WARN" if prepackage and pid in AUTO_PLUGINS else "FAIL"
+                        report(level, name, "zip 内 %s 与源码不一致%s" % (
+                            n, "（待重新打包）" if level == "WARN" else ""))
                 for n in names:
                     if n.endswith((".py", ".js", ".json", ".md", ".html")):
                         if PLACEHOLDER.search(z.read(n).decode("utf-8", "ignore")):
@@ -262,6 +267,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--scope", choices=["all", "auto"], default="all")
     parser.add_argument("--root", default=None, help="仓库根目录（默认脚本上级）")
+    parser.add_argument("--prepackage", action="store_true",
+                        help="打包前校验：自动插件旧 zip 与源码不一致只 WARN")
     args = parser.parse_args(argv)
     root = pathlib.Path(args.root) if args.root else pathlib.Path(__file__).resolve().parent.parent
     root_readme_path = root / "README.md"
@@ -271,7 +278,7 @@ def main(argv=None):
     else:
         plugins = sorted(p.parent.name for p in root.glob("*/plugin.json"))
     for pid in plugins:
-        check_toolbox(root, pid, root_readme)
+        check_toolbox(root, pid, root_readme, prepackage=args.prepackage)
     if args.scope == "all":
         check_aptv(root, root_readme)
     check_publish_wiring(root)

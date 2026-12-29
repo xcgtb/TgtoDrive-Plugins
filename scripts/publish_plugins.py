@@ -2,13 +2,17 @@ import hashlib, json, subprocess, sys, zipfile, pathlib, time
 # ttd-chase-desk 源码不内置栖影应用凭证（占位符），完整包只在 tgto 群分发，Actions 不打包它。
 # ttd-hdhaven 源码同样占位，完整包 zip 手动传 releases/，Actions 不打包，避免占位包覆盖完整包。
 PLUGINS=["ttd-juying","ttd-wheel","ttd-share-gate","strm-incremental-sync","ttd-pansou"]
-def validate():
+def validate(prepackage=False):
     # 只校验自动打包的插件（语法/manifest/占位符/zip），结论输出、失败即停，不打包坏包。
     # 手动完整包（栖影/追更）与 APTV 由 validate-plugins 工作流单独校验，不阻塞自动打包。
-    subprocess.run([sys.executable,"scripts/validate_plugins.py","--scope","auto"],check=True)
+    # 打包前容忍自动插件旧 zip 与新源码不一致（同版改源码时旧 zip 待重新生成，
+    # 否则校验先失败永不打包）；打包后再全量严校验。
+    cmd=[sys.executable,"scripts/validate_plugins.py","--scope","auto"]
+    if prepackage: cmd.append("--prepackage")
+    subprocess.run(cmd,check=True)
 if "--validate-only" in sys.argv:
     validate(); raise SystemExit(0)
-validate()
+validate(prepackage=True)
 out=pathlib.Path("releases"); out.mkdir(exist_ok=True)
 for pid in PLUGINS:
     d=pathlib.Path(pid); meta=json.loads((d/"plugin.json").read_text())
