@@ -4,8 +4,8 @@ spec = importlib.util.spec_from_file_location('chase', root / 'plugin.py')
 mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
 
 def test_version():
-    assert json.loads((root/'plugin.json').read_text())['version'] == '1.10.44'
-    assert (root/'README.md').read_text().startswith('# 追更订阅 v1.10.44')
+    assert json.loads((root/'plugin.json').read_text())['version'] == '1.10.45'
+    assert (root/'README.md').read_text().startswith('# 追更订阅 v1.10.45')
 
 def test_run_stats():
     msg = ('追更完成：\nRe0·《广州风云》→115 网盘：来源Re0，候选17条，'
@@ -51,9 +51,9 @@ def test_cand_detail_rich():
 
 def test_frontend_merged():
     js = (root/'page.js').read_text(); css = (root/'page.css').read_text()
-    assert 'data-hist-filter' in js and '候选明细' in js
-    assert '积分消费' in js and '本体订阅检查记录' not in js
-    assert 'cd-hist-filters' in css and 'cd-cand' in css
+    assert 'data-hist-filter' in js and 'cd-table' in js
+    assert '分' in js and '本体订阅检查记录' not in js
+    assert 'cd-hist-filters' in css and 'cd-table' in css
 
 def test_due_status_hint_and_frontend():
     import tempfile, time, json as _json

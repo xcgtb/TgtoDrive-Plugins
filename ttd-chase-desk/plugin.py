@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.44"
+__version__ = "1.10.45"
 import contextlib
 import fcntl
 import hashlib
@@ -5191,43 +5191,148 @@ def _list_subs(params, context):
 
 
 def _run_stats(message):
-    """追更一轮消息拆统计：候选/转存/跳过/失败/积分消费/来源，
-    只数消息里明写的，不编。"""
+    """追更一轮消息拆成优雅记录：概览一行 + 每来源一行表格 +
+    去重备注。只数消息里明写的，不编；跳过原因里的「已转存」
+    不误计为本轮转存。"""
     import re as _re
-    msg = str(message or '')
-    segs = [x.strip() for x in _re.split(r'[；\n]', msg.replace(
-        '追更完成：', '')) if x.strip()]
-    cand = sum(int(x) for x in _re.findall(r'候选(\d+)条', msg))
-    _done = r'已(?:洗版)?(?:转存|离线提交)|已解锁转存|已复用已解锁链接转存'
-    transferred = sum(1 for seg in segs if _re.search(_done, seg))
-    failed = len(_re.findall(r'转存失败|查询失败|解锁失败', msg))
-    skipped = len(_re.findall(r'跳过', msg))
-    spent = sum(int(x) for x in _re.findall(
-        r'已(?:洗版)?(?:转存|离线提交)[^；\n]*?，(\d+)分', msg))
-    spent += sum(int(m.group(1)) for seg in segs
-                 if '已解锁转存' in seg
-                 for m in [_re.search(r'(\d+)分 分享者', seg)] if m)
-    sources = [x for x in ('Re0', '栖影', '盘搜', '聚影')
-               if x in msg]
-    kinds = []
-    for seg in segs:
-        if _re.search(_done, seg):
-            k = '转存'
-        elif '失败' in seg:
-            k = '失败'
-        elif '跳过' in seg or '无新集' in seg or '无候选' in seg \
-                or '未到检查间隔' in seg or '已暂停' in seg:
-            k = '跳过'
-        elif '候选' in seg:
-            k = '候选'
+    msg = str(message or '').replace('追更完成：', '').strip()
+
+    def _ep(t):
+        t = _re.sub(r'S(\d+)第(\d+)集',
+                    lambda m: 'S%02dE%s' % (int(m.group(1)), m.group(2)),
+                    str(t or ''))
+        t = _re.sub(r'第(\d+)集', r'E\1', t)
+        parts = []
+        for x in _re.split(r'[、,，]', t):
+            x = x.strip().replace('（季未知）', '')
+            if x and x not in parts and not any(
+                    x == y[-len(x):] and y != x for y in parts):
+                parts.append(x)
+        return '、'.join(parts)
+
+    def _reason(t):
+        t = str(t or '').strip(' ：:；。')
+        for a, b in (('已有集数高于候选且不覆盖缺口', '候选集数更低'),
+                     ('已有同集/缺口外集数，无更好版本不洗版',
+                      '同集无更好版不洗版'),
+                     ('已有同集', '同集已有'),
+                     ('本体本轮已转存，不重复转', '本体已转'),
+                     ('本体本轮已转存，不重复解锁转存', '本体已转')):
+            t = t.replace(a, b)
+        return t[:90]
+
+    rows, notes = [], []
+    for line in [x.strip() for x in msg.splitlines() if x.strip()]:
+        m = _re.match(r'^(Re0|栖影|盘搜|聚影)·《(.+?)》\s*→\s*(.+?)：(.*)$',
+                      line)
+        if not m:
+            notes.append(line)
+            continue
+        source, title, target, rest = m.groups()
+        cand_m = _re.search(r'候选(\d+)条', rest)
+        latest_m = _re.search(r'最新([^，；]+)', rest)
+        have_m = _re.search(r'已有([^，；]+(?:、[^，；]+)?)', rest)
+        # 结果段：分号后半，或栖影「上限N分 跳过：…」
+        tail = rest.split('；', 1)[1] if '；' in rest else rest
+        row = {'source': source, 'title': title,
+               'target': target.strip(),
+               'candidates': int(cand_m.group(1)) if cand_m else 0,
+               'latest': _ep(latest_m.group(1)) if latest_m else '',
+               'have': _ep(have_m.group(1)) if have_m else '',
+               'result': '', 'reason': '', 'points': 0}
+        done = _re.search(
+            r'已(洗版)?(转存|离线提交到\S+?|解锁转存|复用已解锁链接转存)'
+            r'([^，；：:]*)', tail)
+        if done and '无新集' not in tail and '跳过' not in tail.split(
+                done.group(0))[0]:
+            ep = _ep(done.group(3).strip()) or row['latest']
+            row['result'] = ('洗版 ' if done.group(1) else '转存 ') + ep
+            pts = _re.search(r'(\d+)分', tail) or _re.search(
+                r'(\d+)分 分享者', rest)
+            row['points'] = int(pts.group(1)) if pts else 0
+        elif '本体本轮已转存' in tail or '本体本轮已转存' in rest:
+            row['result'] = '本体已转'
+        elif '失败' in tail:
+            row['result'] = '失败'
+            row['reason'] = _reason(_re.sub(r'^.*?失败[：:]?', '', tail))
+        elif '无候选' in tail:
+            row['result'] = '无候选'
+        elif '无新集' in tail:
+            row['result'] = '无新集'
+            why = tail.split('跳过', 1)[1] if '跳过' in tail else ''
+            row['reason'] = _reason(why)
+        elif '跳过' in tail or '跳过' in rest:
+            row['result'] = '跳过'
+            why = _re.split(r'跳过', tail)[-1]
+            row['reason'] = _reason(why)
+        elif '先由栖影转' in tail:
+            row['result'] = '栖影优先'
         else:
-            k = '其他'
-        kinds.append({'kind': k, 'text': seg[:500]})
+            row['result'] = _reason(tail)[:24] or '已检查'
+        rows.append(row)
+
+    # 备注：短句化 + 去重，不与表格重复
+    clean_notes = []
+    for n in notes:
+        if n.startswith('手动立即追更') or n.startswith('手动'):
+            n = '手动检查'
+        elif '聚影联动已关闭' in n:
+            n = '聚影未开启'
+        elif '栖影联动已关闭' in n:
+            n = '栖影未开启'
+        else:
+            mm = _re.match(r'《(.+?)》未到检查间隔.*?约(\d+)分钟', n)
+            if mm:
+                n = '《%s》未到期 · 约%s分钟后查' % mm.groups()
+            else:
+                n = _re.sub(r'栖影联动子预算', '栖影预算', n)
+                n = _re.sub(r'栖影积分余额(\d+)', r'栖影余额 \1 分', n)
+                n = n.replace('，跳过', '').replace('，本轮未查未转', '')
+                n = n[:70]
+        if n and n not in clean_notes:
+            clean_notes.append(n)
+
+    transferred = sum(1 for r in rows
+                      if r['result'].startswith(('转存', '洗版')))
+    failed = sum(1 for r in rows if r['result'] == '失败')
+    failed += sum(1 for n in clean_notes if '失败' in n)
+    spent = sum(r['points'] for r in rows)
+    cand = sum(r['candidates'] for r in rows)
+    skipped = sum(1 for r in rows
+                  if r['result'] in ('无新集', '无候选', '跳过'))
+    skipped += sum(1 for n in clean_notes if '未开启' in n)
+    sources = [x for x in ('Re0', '栖影', '盘搜', '聚影')
+               if any(r['source'] == x for r in rows)
+               or (x == '聚影' and '聚影未开启' in clean_notes)]
+    titles = []
+    for r in rows:
+        if r['title'] not in titles:
+            titles.append(r['title'])
+    who = ('《%s》' % titles[0] + ('等%d部' % len(titles)
+           if len(titles) > 1 else '')) if titles else ''
+    if transferred:
+        done_rows = [r for r in rows
+                     if r['result'].startswith(('转存', '洗版'))]
+        summary = '%s%s · %d分' % (
+            who, '、'.join(r['result'] for r in done_rows), spent)
+    elif failed:
+        summary = '%s检查失败 · 候选%d' % (who, cand)
+    elif rows:
+        summary = '%s无新集 · 候选%d · 0分' % (who, cand)
+    elif clean_notes:
+        summary = clean_notes[0]
+    else:
+        summary = '暂无新集'
+    segs = [{'kind': ('转存' if r['result'].startswith(('转存', '洗版'))
+                      else '失败' if r['result'] == '失败'
+                      else '跳过'),
+             'text': '%s %s' % (r['source'], r['result'])} for r in rows]
     return {'candidates': cand, 'transferred': transferred,
             'failed': failed, 'skipped': skipped,
             'points_spent': spent, 'sources': sources,
-            'segments': kinds}
-
+            'rows': rows, 'notes': clean_notes,
+            'summary': summary, 'titles': titles,
+            'segments': segs}
 
 def _history_items(rows, ledger_rows, body, titles):
     """本体+追更+栖影账本合并一条倒叙时间线，分类标注。"""

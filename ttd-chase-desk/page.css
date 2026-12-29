@@ -339,3 +339,36 @@ html{scroll-padding-bottom:132px}
 .cd-poster,.cd-skel-poster{aspect-ratio:2/3;background:linear-gradient(145deg,#334155,#111827)}
 .cd-poster img{object-fit:cover}
 @media(max-width:640px){.cd-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}}
+
+/* v1.10.45 运行记录优雅精简：一行概览 + 表格明细 */
+.cd-log{padding:11px 14px}
+.cd-log-head{flex-wrap:nowrap;min-width:0}
+.cd-log-head b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cd-log-head .cd-badge{flex:none}
+.cd-log time{flex:none;margin-left:auto}
+.cd-log .cd-chev{margin-left:0;flex:none}
+.cd-log p.cd-log-one{margin:3px 0 0;font-size:13px;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;display:block;
+  -webkit-line-clamp:unset}
+.cd-log.open p.cd-log-one{overflow:hidden}
+.cd-log-detail{margin-top:10px;padding:0;background:none;border-radius:0}
+.cd-table-wrap{overflow-x:auto;border:1px solid var(--cd-line);
+  border-radius:12px}
+.cd-table{width:100%;border-collapse:collapse;font-size:13px;
+  font-variant-numeric:tabular-nums}
+.cd-table th{text-align:left;font-weight:600;color:var(--ttd-sub);
+  font-size:12px;padding:7px 10px;background:var(--cd-surface-2);
+  white-space:nowrap}
+.cd-table td{padding:7px 10px;border-top:1px solid var(--cd-line);
+  vertical-align:top;overflow-wrap:anywhere}
+.cd-table td small{display:block;color:var(--ttd-sub);font-size:12px;
+  margin-top:1px}
+.cd-res{font-weight:600;white-space:nowrap}
+.cd-res.ok{color:#4ade80}
+.cd-res.bad{color:#fbbf24}
+.cd-notes{margin-top:8px;color:var(--ttd-sub);font-size:12.5px;
+  overflow-wrap:anywhere}
+@media(max-width:640px){
+.cd-table th,.cd-table td{padding:6px 8px}
+.cd-log{padding:10px 12px}
+}
