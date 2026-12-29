@@ -4,18 +4,36 @@
     <div class="ps-input-wrap"><input id="ps-kw" placeholder="输入片名或关键词" enterkeyhint="search"><button id="ps-clear" type="button" aria-label="清除关键词" hidden>×</button></div>
     <button id="ps-go" type="button">搜索</button>
   </div>
-  <div class="ps-types-row">
-    <div class="ps-types" id="ps-types">
+  <div class="ps-filters">
+    <div class="ps-types" id="ps-types" role="group" aria-label="来源筛选">
       <button type="button" data-t="115" class="on" aria-pressed="true">115</button><button type="button" data-t="123" class="on" aria-pressed="true">123</button>
       <button type="button" data-t="guangya" class="on" aria-pressed="true">光鸭</button>
       <button type="button" data-t="magnet" class="on" aria-pressed="true">磁力</button><button type="button" data-t="ed2k" class="on" aria-pressed="true">ED2K</button>
     </div>
-    <div class="ps-type-ops"><button id="ps-all" type="button">全选</button><button id="ps-invert" type="button">反选</button></div>
-  </div>
-  <div class="ps-kind" id="ps-kind" role="group" aria-label="电影剧集筛选">
-    <button type="button" data-k="all" class="on" aria-pressed="true">全部</button><button type="button" data-k="movie" aria-pressed="false">电影</button><button type="button" data-k="tv" aria-pressed="false">剧集</button><button type="button" data-k="unknown" aria-pressed="false">未分类</button>
+    <div class="ps-kind" id="ps-kind" role="group" aria-label="电影剧集筛选">
+      <button type="button" data-k="all" class="on" aria-pressed="true">全部</button><button type="button" data-k="movie" aria-pressed="false">电影</button><button type="button" data-k="tv" aria-pressed="false">剧集</button><button type="button" data-k="unknown" aria-pressed="false">未分类</button>
+    </div>
   </div>
   <p id="ps-status" role="status">输入关键词开始搜索</p>
+  <div id="ps-home">
+    <section class="ps-card" id="ps-recent-card" hidden>
+      <div class="ps-card-head"><h2>最近搜索</h2><button id="ps-recent-clear" type="button">清空</button></div>
+      <div class="ps-chips" id="ps-recent"></div>
+    </section>
+    <section class="ps-card">
+      <div class="ps-card-head"><h2>快捷词</h2></div>
+      <div class="ps-chips" id="ps-hot"></div>
+      <p class="ps-card-note">点快捷词填入搜索框，可再加片名一起搜，如「片名 2160p 杜比」。</p>
+    </section>
+    <section class="ps-card">
+      <div class="ps-card-head"><h2>使用说明</h2></div>
+      <ol class="ps-steps">
+        <li>选来源：只留常用的，如 115 + ED2K，选择会自动记住。</li>
+        <li>搜片名：结果可按全部 / 电影 / 剧集 / 未分类筛选，同样会记住。</li>
+        <li>点转存由本体执行；复制链接可粘贴到网盘或离线下载。</li>
+      </ol>
+    </section>
+  </div>
   <div id="ps-list"></div>
   <div id="ps-empty" class="ps-empty" hidden>没搜到，换个关键词或多选几个类型试试。</div>
 </div>

@@ -14,15 +14,35 @@
   function hintIfNone() {
     if (!selectedTypes().length) status.textContent = '至少选一个类型再搜';
   }
+  // 来源/类型选择记忆：下次进来自动恢复（如只留 115+ED2K）
+  var PREF_KEY = 'ttd-pansou-prefs-v1';
+  function loadPrefs() {
+    try { return JSON.parse(localStorage.getItem(PREF_KEY) || '{}') || {}; }
+    catch (e) { return {}; }
+  }
+  function savePrefs() {
+    try {
+      localStorage.setItem(PREF_KEY, JSON.stringify({
+        types: selectedTypes(), kind: kindFilter
+      }));
+    } catch (e) { /* 存储不可用时不影响搜索 */ }
+  }
+  var savedPrefs = loadPrefs();
+  if (Array.isArray(savedPrefs.types) && savedPrefs.types.length) {
+    chips.forEach(function (b) {
+      b.classList.toggle('on', savedPrefs.types.indexOf(b.dataset.t) >= 0);
+      syncChip(b);
+    });
+    if (!selectedTypes().length) chips.forEach(function (b) { b.classList.add('on'); syncChip(b); });
+  }
   chips.forEach(function (b) {
-    b.addEventListener('click', function () { b.classList.toggle('on'); syncChip(b); hintIfNone(); });
-  });
-  root.querySelector('#ps-all').addEventListener('click', function () {
-    chips.forEach(function (b) { b.classList.add('on'); syncChip(b); });
-  });
-  root.querySelector('#ps-invert').addEventListener('click', function () {
-    chips.forEach(function (b) { b.classList.toggle('on'); syncChip(b); });
-    hintIfNone();
+    b.addEventListener('click', function () {
+      if (b.classList.contains('on') && selectedTypes().length === 1) {
+        status.textContent = '至少保留一个来源';
+        return;
+      }
+      b.classList.toggle('on'); syncChip(b); savePrefs();
+    });
   });
   function syncClear() { clear.hidden = !kw.value; }
   kw.addEventListener('input', syncClear);
@@ -39,7 +59,11 @@
     return 'unknown';
   }
   var kindBtns = Array.from(root.querySelectorAll('#ps-kind button'));
-  var kindFilter = 'all', lastItems = [], lastQuery = '';
+  var kindFilter = ['all', 'movie', 'tv', 'unknown'].indexOf(savedPrefs.kind) >= 0 ? savedPrefs.kind : 'all', lastItems = [], lastQuery = '';
+  kindBtns.forEach(function (x) {
+    x.classList.toggle('on', x.dataset.k === kindFilter);
+    x.setAttribute('aria-pressed', x.dataset.k === kindFilter ? 'true' : 'false');
+  });
   var KIND_LABEL = { movie: '电影', tv: '剧集', unknown: '未分类' };
   kindBtns.forEach(function (b) {
     b.addEventListener('click', function () {
@@ -48,6 +72,7 @@
         x.classList.toggle('on', x === b);
         x.setAttribute('aria-pressed', x === b ? 'true' : 'false');
       });
+      savePrefs();
       renderItems();
     });
   });
@@ -119,6 +144,47 @@
       list.appendChild(el);
     });
   }
+  // 首页填充：最近搜索（本地记忆）+ 快捷词，搜出结果后收起
+  var home = root.querySelector('#ps-home'),
+      recentCard = root.querySelector('#ps-recent-card'),
+      recentBox = root.querySelector('#ps-recent'),
+      hotBox = root.querySelector('#ps-hot');
+  var RECENT_KEY = 'ttd-pansou-recent-v1';
+  function loadRecent() {
+    try { var a = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]'); return Array.isArray(a) ? a.filter(Boolean).slice(0, 12) : []; }
+    catch (e) { return []; }
+  }
+  function renderRecent() {
+    var arr = loadRecent();
+    recentCard.hidden = !arr.length;
+    recentBox.innerHTML = '';
+    arr.forEach(function (q) {
+      var b = document.createElement('button'); b.type = 'button'; b.textContent = q;
+      b.addEventListener('click', function () { kw.value = q; syncClear(); search(); });
+      recentBox.appendChild(b);
+    });
+  }
+  function pushRecent(q) {
+    try {
+      var arr = loadRecent().filter(function (x) { return x !== q; });
+      arr.unshift(q);
+      localStorage.setItem(RECENT_KEY, JSON.stringify(arr.slice(0, 12)));
+    } catch (e) {}
+    renderRecent();
+  }
+  root.querySelector('#ps-recent-clear').addEventListener('click', function () {
+    try { localStorage.removeItem(RECENT_KEY); } catch (e) {}
+    renderRecent();
+  });
+  ['2160p', '4K', '杜比视界', 'HDR', '国语', '中字', '全集', '完结'].forEach(function (w) {
+    var b = document.createElement('button'); b.type = 'button'; b.textContent = w;
+    b.addEventListener('click', function () {
+      kw.value = kw.value.trim() ? kw.value.trim() + ' ' + w : w;
+      syncClear(); kw.focus();
+    });
+    hotBox.appendChild(b);
+  });
+  renderRecent();
   var searching = false;
   async function search() {
     if (searching) return;
@@ -127,17 +193,17 @@
     if (!types.length) { status.textContent = '至少选一个类型再搜'; return; }
     searching = true;
     go.disabled = true; go.classList.add('loading'); go.textContent = '搜索中…';
-    status.textContent = '搜索中…'; list.innerHTML = ''; empty.hidden = true;
+    status.textContent = '搜索中…'; list.innerHTML = ''; empty.hidden = true; home.hidden = true; pushRecent(q);
     try {
       var r = await TTD.call('search', { kw: q, types: types });
       var items = r.items || [];
       status.textContent = r.error || ('「' + q + '」共 ' + items.length + ' 条');
-      empty.hidden = !(!r.error && !items.length);
+      empty.hidden = !(!r.error && !items.length); home.hidden = items.length > 0;
       lastItems = items; lastQuery = q;
       items.forEach(function (it) { it._kind = classify(it.title); });
       updateKindCounts();
       renderItems();
-    } catch (e) { status.textContent = '搜索失败：' + e.message; }
+    } catch (e) { status.textContent = '搜索失败：' + e.message; home.hidden = false; }
     searching = false;
     go.disabled = false; go.classList.remove('loading'); go.textContent = '搜索';
   }

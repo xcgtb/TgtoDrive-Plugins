@@ -1,4 +1,4 @@
-"""盘搜侧栏交互优雅化静态断言：清除×、全选/反选、loading、空状态、
+"""盘搜侧栏交互优雅化静态断言：清除×、筛选记忆、loading、空状态、
 转存已提交锁定、复制短反馈。只读页面文件与 plugin.json，不改接口/payload。
 运行：python3 -m unittest discover -s ttd-pansou/tests
 """
@@ -25,16 +25,21 @@ class PansouSidebarPolish(unittest.TestCase):
         self.assertIn("kw.value = ''", self.js)
         self.assertIn("#ps-clear", self.css)
 
-    def test_type_ops_and_at_least_one(self):
-        self.assertIn('id="ps-all"', self.html)
-        self.assertIn('id="ps-invert"', self.html)
-        self.assertEqual(self.html.count('aria-pressed="true"'), 6)  # 5 类型 + 电影剧集筛选「全部」
-        self.assertIn("querySelector('#ps-all')", self.js)
-        self.assertIn("querySelector('#ps-invert')", self.js)
-        self.assertIn("至少选一个类型再搜", self.js)
-        # 全关时在发请求前拦下
+    def test_no_select_all_and_prefs_memory(self):
+        self.assertNotIn('id="ps-all"', self.html)
+        self.assertNotIn('id="ps-invert"', self.html)
+        self.assertNotIn("全选", self.html)
+        self.assertNotIn("反选", self.html)
+        self.assertIn("ttd-pansou-prefs-v1", self.js)
+        self.assertIn("localStorage.getItem(PREF_KEY)", self.js)
+        self.assertIn("localStorage.setItem(PREF_KEY", self.js)
+        self.assertIn("types: selectedTypes(), kind: kindFilter", self.js)
+        self.assertIn("至少保留一个来源", self.js)
         self.assertLess(self.js.index("if (!types.length)"),
                         self.js.index("TTD.call('search'"))
+        # 无格子描边分段
+        self.assertNotIn(".ps-kind button+button", self.css)
+        self.assertNotIn("ps-type-ops", self.css)
 
     def test_search_loading_no_repeat(self):
         self.assertIn("if (searching) return;", self.js)
@@ -84,7 +89,7 @@ class PansouSidebarPolish(unittest.TestCase):
                                ("enable_magnet", "switch", True),
                                ("enable_ed2k", "switch", True),
                                ("token", "password", "")])
-        self.assertEqual(self.m["version"], "0.2.17")
+        self.assertEqual(self.m["version"], "0.2.18")
         for i in self.m["inputs"]:
             self.assertLessEqual(len(i["label"]), 10, i)
             self.assertLessEqual(len(i.get("help") or ""), 12, i)
