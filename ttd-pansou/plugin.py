@@ -1,7 +1,7 @@
-import json, os, re, urllib.parse, urllib.request
+import json, os, re, urllib.error, urllib.parse, urllib.request
 from datetime import datetime
 
-VERSION = "0.2.22"
+VERSION = "0.2.23"
 DEFAULT_BASE = "https://pansou.259952.xyz"
 TYPE_LABEL = {"115": "115", "123": "123", "guangya": "光鸭", "magnet": "磁力", "ed2k": "ED2K"}
 SHARE_TYPES = ("115", "123", "guangya")
@@ -140,30 +140,56 @@ def _dedup_key(url, typ=None):
             return u
     return u
 
+_FAIL_WORDS = {"error", "fail", "failed", "failure", "denied", "rejected"}
+
 def _receipt_error(data):
-    """本体转存回执判失败（与追更 _check_envelope 同口径，失败优先）：
-    success/ok=false、非成功 code、error 字段都算失败；认不出成功
-    标志时返回待核对提示，不误报已提交。成功返回 None。"""
+    """本体转存回执判失败（与增量/聚影明确失败同口径，失败优先）：
+    外层与 data 内层的 success/ok/state=false、error 非空、
+    code/status 非成功都算失败，哪怕同时带 data/success=true；
+    认不出成功标志时返回待核对提示，不误报已提交。成功返回 None。"""
     if not isinstance(data, dict):
         return "转存回执无法确认，请到本体核对后再重试，避免重复提交"
-    msg = str(data.get("message") or data.get("error") or "").strip()
-    if data.get("success") is False or data.get("ok") is False:
-        return msg or "转存失败"
+    layers = [data]
+    if isinstance(data.get("data"), dict):
+        layers.append(data["data"])
+    for layer in layers:
+        failed = any(layer.get(k) is False
+                     for k in ("success", "ok", "state"))
+        err = layer.get("error")
+        if err:
+            failed = True
+        for k in ("code", "status"):
+            v = layer.get(k)
+            if isinstance(v, bool) or v is None:
+                continue
+            if isinstance(v, (int, float)):
+                # code 沿用本体信封口径（0/2xx 成功）；status 数字只认 >=400 失败
+                if (k == "code" and not (v == 0 or 200 <= v < 300)) \
+                        or (k == "status" and v >= 400):
+                    failed = True
+            elif isinstance(v, str):
+                s = v.strip().lower()
+                if s in _FAIL_WORDS:
+                    failed = True
+                elif s.isdigit():
+                    n = int(s)
+                    if (k == "code" and not (n == 0 or 200 <= n < 300)) \
+                            or (k == "status" and n >= 400):
+                        failed = True
+                elif k == "code" and s not in ("ok", "success", "succeeded"):
+                    failed = True
+        if failed:
+            msg = layer.get("message") or layer.get("msg") or err
+            if isinstance(msg, dict):
+                msg = msg.get("message") or json.dumps(msg, ensure_ascii=False)
+            return str(msg or "转存失败")[:200]
     code = data.get("code")
-    code_ok = code is None
-    if code is not None:
-        try:
-            n = int(str(code).strip())
-            code_ok = n == 0 or 200 <= n < 300
-        except Exception:
-            code_ok = str(code).strip().lower() in ("ok", "success")
-        if not code_ok:
-            return msg or "转存失败（code %s）" % code
-    err = data.get("error")
-    if err and data.get("data") is None:
-        return str(err) if isinstance(err, str) else (msg or "转存失败")
+    status = data.get("status")
     if (data.get("success") is True or data.get("ok") is True
-            or (code is not None and code_ok)
+            or data.get("state") is True
+            or code is not None
+            or (isinstance(status, str)
+                and status.strip().lower() in ("ok", "success", "succeeded"))
             or data.get("data") is not None):
         return None
     return "转存回执无法确认，请到本体核对后再重试，避免重复提交"
@@ -387,8 +413,24 @@ def handle_page_action(action, payload, context):
         req = urllib.request.Request(base + path, method="POST",
             data=json.dumps(body).encode(),
             headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            data = json.load(r)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                data = json.load(r)
+        except urllib.error.HTTPError as e:
+            # 不让 HTTPError 裸抛成本体 502「页面动作失败」：带上本体原话
+            msg = ""
+            try:
+                body = json.loads(e.read().decode("utf-8-sig", "replace"))
+                if isinstance(body, dict):
+                    raw = body.get("message") or body.get("msg") \
+                        or body.get("error") or ""
+                    msg = raw if isinstance(raw, str) else str(raw)
+            except Exception:
+                pass
+            return {"error": msg or "转存失败：本体返回 HTTP %s，请核对令牌后重试" % e.code}
+        except Exception:
+            # 超时/断连/非 JSON：可能已提交，结果未知，不误报成功也不盲目重试
+            return {"error": "转存回执无法确认，请到本体核对后再重试，避免重复提交"}
         err = _receipt_error(data)
         if err:
             return {"error": err}

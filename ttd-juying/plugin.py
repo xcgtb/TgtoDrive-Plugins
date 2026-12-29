@@ -247,7 +247,7 @@ def _data_dir(context):
 
 def _load_json(path, default):
     try:
-        return json.loads(Path(path).read_text(encoding="utf-8"))
+        return json.loads(Path(path).read_text(encoding="utf-8-sig"))
     except Exception:
         return default
 
@@ -1634,7 +1634,8 @@ def _page_settings_path(context):
 
 def _page_load_doc(context):
     try:
-        doc = json.loads(_page_settings_path(context).read_text(encoding="utf-8"))
+        # utf-8-sig：带 BOM 的 settings.json 也能读，防读失败当空配置整份覆盖
+        doc = json.loads(_page_settings_path(context).read_text(encoding="utf-8-sig"))
     except Exception:
         doc = {}
     return doc if isinstance(doc, dict) else {}
@@ -1652,6 +1653,10 @@ def _page_public(params):
     for name, kind, default, _extra in _PAGE_FIELDS:
         if kind == "secret":
             saved[name] = bool(str(params.get(name) or "").strip())
+        elif name in ("enable_magnet", "enable_ed2k"):
+            # 旧设置只有合一开关 enable_magnet：侧栏 ED2K 跟随它，
+            # 不按新开关默认值显示开、保存时把关掉的 ED2K 写回开
+            values[name] = _offline_enabled(params, name[len("enable_"):])
         else:
             v = params.get(name)
             values[name] = default if v is None else v
@@ -1662,11 +1667,15 @@ def _enabled_sources(params):
     """当前开启的来源文案，按开关动态生成，不写死来源清单。"""
     labels = [("enable_115", "115"), ("enable_guangya", "光鸭"),
               ("enable_magnet", "磁力"), ("enable_ed2k", "ED2K")]
-    on = [label for name, label in labels if _bool(params, name, True)]
+    # 离线开关走 _offline_enabled：旧设置无 enable_ed2k 时跟随合一开关
+    on = [label for name, label in labels
+          if (_offline_enabled(params, name[len("enable_"):])
+              if name in ("enable_magnet", "enable_ed2k")
+              else _bool(params, name, True))]
     if not on:
         return "未开启任何来源，在下方设置里打开"
     text = "、".join(on)
-    if _bool(params, "enable_magnet", True) or _bool(params, "enable_ed2k", True):
+    if _offline_enabled(params, "magnet") or _offline_enabled(params, "ed2k"):
         text += "（离线到%s）" % ("光鸭" if _offline_target(params) == "guangya"
                                   else "115")
     return text

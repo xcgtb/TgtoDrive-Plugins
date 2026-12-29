@@ -13,7 +13,7 @@ PLUGIN_MANIFEST = {
     "schema_version": 1,
     "id": "strm-incremental-sync",
     "name": "STRM 增量同步触发",
-    "version": "1.2.12",
+    "version": "1.2.13",
     "description": "触发已保存的手动增量组同步 STRM。",
     "author": "β",
     "timeout": 600,
@@ -193,7 +193,8 @@ def _request(method, path, base_url, token, payload=None):
     if not (200 <= status < 300):
         raise RuntimeError("TTD 接口调用失败：HTTP %s %s" % (status, text[:300]))
     if data is None:
-        raise RuntimeError("TTD 返回非 JSON：%s" % text[:300])
+        raise RuntimeError("TTD 返回非 JSON（空回执或格式异常）：%s"
+                           % (text[:300] or "无内容"))
     failure = _explicit_failure(data)
     if failure:
         raise RuntimeError("TTD 接口返回失败：%s" % failure)
@@ -308,7 +309,7 @@ def _load_pending(context, key):
         with _pending_lock:
             return list(_pending_memory.get(key) or [])
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc = json.loads(path.read_text(encoding="utf-8-sig"))
     except Exception:
         return []
     entry = doc.get("%s\x00%s" % key) if isinstance(doc, dict) else None
@@ -329,7 +330,7 @@ def _save_pending(context, key, group_ids):
         return
     with _pending_lock:
         try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
+            doc = json.loads(path.read_text(encoding="utf-8-sig"))
         except Exception:
             doc = {}
         if not isinstance(doc, dict):
@@ -637,8 +638,12 @@ def _page_extra(action, payload, context):
         raise ValueError("OpenAPI 令牌未填：请到实用工具填写保存。")
     base_url = (os.environ.get("TGTO_OPENAPI_BASE_URL") or "").strip() \
         or "http://127.0.0.1:12366"
-    _request("POST", "/api/toolbox/plugins/strm-incremental-sync/run",
-             base_url, token, {"params": params, "save_settings": False})
+    data = _request("POST", "/api/toolbox/plugins/strm-incremental-sync/run",
+                    base_url, token, {"params": params, "save_settings": False})
+    if not _confirmed_success(data):
+        # 空回执/仅 message 不算确认：不误报已提交，也不盲目重发
+        raise RuntimeError("本体回执无明确确认（空回执或格式异常），"
+                           "结果未知，未计已提交，请到插件运行记录核对后再重试。")
     return {"message": "已提交%s增量同步，稍后在插件运行记录看结果。"
             % _provider_label(params.get("provider") or "115"),
             "token_saved": True,
@@ -657,7 +662,8 @@ def _page_settings_path(context):
 
 def _page_load_doc(context):
     try:
-        doc = json.loads(_page_settings_path(context).read_text(encoding="utf-8"))
+        # utf-8-sig：带 BOM 的 settings.json 也能读，防读失败当空配置整份覆盖
+        doc = json.loads(_page_settings_path(context).read_text(encoding="utf-8-sig"))
     except Exception:
         doc = {}
     return doc if isinstance(doc, dict) else {}
