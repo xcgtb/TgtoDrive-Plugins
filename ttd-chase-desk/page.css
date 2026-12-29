@@ -304,7 +304,7 @@ html,body{margin:0;padding:0;width:100%;max-width:none}
 .cd-badge{font-size:12.5px}
 }
 
-/* v1.10.41 海报卡看全：卡高收、底部留白避本体导航 */
+/* v1.10.42 海报卡看全：卡高收、底部留白避本体导航 */
 html{scroll-padding-bottom:132px}
 .cd{padding-bottom:calc(118px + env(safe-area-inset-bottom,0px))}
 .cd-poster,.cd-skel-poster{aspect-ratio:3/4}
@@ -319,3 +319,23 @@ html{scroll-padding-bottom:132px}
 .cd-title{font-size:15px}
 .cd-card-actions .cd-btn{min-height:34px}
 }
+
+/* v1.10.42 运行记录合并 */
+.cd-hist-filters{display:flex;gap:8px;flex-wrap:wrap;margin:0 2px 12px}
+.cd-chip{border:1px solid var(--cd-line);background:var(--cd-surface);color:var(--ttd-sub);border-radius:999px;padding:7px 14px;font-size:13.5px;cursor:pointer}
+.cd-chip.on{color:#fff;background:var(--cd-primary,#2563eb);border-color:transparent}
+.cd-cands{display:grid;gap:8px;margin-top:4px}
+.cd-cands-t{font-weight:700;font-size:13.5px}
+.cd-cand{display:grid;gap:3px;padding:9px 11px;border:1px solid var(--cd-line);border-radius:12px}
+.cd-cand b{font-weight:500;font-size:13.5px;overflow-wrap:anywhere}
+.cd-cand small{color:var(--ttd-sub);font-size:12.5px;overflow-wrap:anywhere;white-space:pre-wrap}
+.cd-cand .cd-badge{justify-self:start}
+.cd-seg{display:flex;gap:10px;font-size:13.5px}
+.cd-seg span{color:var(--ttd-sub);flex:0 0 72px}
+.cd-seg b{font-weight:500;overflow-wrap:anywhere;white-space:pre-wrap}
+
+/* v1.10.42 海报同影视探索：2/3、cover、网格174px/15px */
+.cd-grid{grid-template-columns:repeat(auto-fill,minmax(174px,1fr));gap:15px}
+.cd-poster,.cd-skel-poster{aspect-ratio:2/3;background:linear-gradient(145deg,#334155,#111827)}
+.cd-poster img{object-fit:cover}
+@media(max-width:640px){.cd-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}}

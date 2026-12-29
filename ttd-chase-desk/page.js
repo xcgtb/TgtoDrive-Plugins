@@ -64,8 +64,13 @@ function banner(s) {
   el.hidden = false;
 }
 
-function posterSrc(u) {
-  return u ? u.replace(/\/t\/p\/(original|w\d+)\//, '/t/p/w185/') : '';
+function posterSrc(u, size) {
+  return u ? u.replace(/\/t\/p\/(original|w\d+)\//,
+    '/t/p/' + (size || 'w342') + '/') : '';
+}
+function posterImg(u) {
+  return u ? '<img loading="lazy" decoding="async" referrerpolicy="no-referrer" data-poster="' +
+    esc(u) + '" src="' + esc(u) + '" alt="">' : '';
 }
 function updateSummary() {
   const subs = (data && data.subs) || [];
@@ -97,8 +102,7 @@ function cardHtml(x) {
     '" data-sub-id="' + x.id + '">' +
     '<div class="cd-poster"><span class="cd-state' + state[1] + '"><i></i>' + state[0] + '</span>' +
     '<span class="cd-type">' + (x.media_type === 'movie' ? '电影' : '剧集') + '</span>' + esc(x.title) +
-    (x.poster_url ? '<img loading="lazy" decoding="async" fetchpriority="low" referrerpolicy="no-referrer" src="' +
-      esc(posterSrc(x.poster_url)) + '" alt="">' : '') + '</div>' +
+    posterImg(x.poster_url) + '</div>' +
     '<div class="cd-info"><div class="cd-title">' + esc(x.title) +
     (x.year ? '<span class="cd-year">' + esc(x.year) + '</span>' : '') + '</div>' +
     '<div class="cd-badges">' + badges + '</div>' + meta +
@@ -224,99 +228,150 @@ function groupConsecutive(list, pred) {
   return out;
 }
 
+let histFilter = 'all';
+function histStatsTxt(st) {
+  if (!st) return '';
+  const bits = [];
+  if (st.sources && st.sources.length) bits.push('来源 ' + st.sources.join('/'));
+  bits.push('候选 ' + (st.candidates || 0));
+  bits.push('转存 ' + (st.transferred || 0));
+  if (st.skipped) bits.push('跳过 ' + st.skipped);
+  if (st.failed) bits.push('失败 ' + st.failed);
+  bits.push('积分消费 ' + (st.points_spent || 0) + ' 分');
+  return bits.join(' · ');
+}
+function candRows(details) {
+  if (!details || !details.length) return '';
+  const order = { '已转存': 0, '转存失败': 1, '已跳过': 2 };
+  const rows = details.slice().sort((a, b) =>
+    (order[a.status] ?? 3) - (order[b.status] ?? 3));
+  return '<div class="cd-cands"><div class="cd-cands-t">候选明细（' +
+    rows.length + ' 条）</div>' + rows.map((d) =>
+    '<div class="cd-cand"><span class="cd-badge' +
+    (d.status === '已转存' ? ' on' : d.status === '转存失败' ? ' warn' : '') +
+    '"><i></i>' + esc(d.status) + '</span><b>' +
+    esc([d.source, d.episode, d.points,
+      DISKS[d.target] || d.target || '', d.quality || '', d.size || '']
+      .filter(Boolean).join(' · ')) + '</b>' +
+    (d.title || d.sharer || d.remark || d.reason
+      ? '<small>' + esc([d.title, d.sharer ? '分享者 ' + d.sharer : '',
+          d.reason ? '原因：' + d.reason : '', d.remark]
+          .filter(Boolean).join(' · ')) + '</small>' : '') +
+    '</div>').join('') + '</div>';
+}
+function segRows(segments) {
+  if (!segments || !segments.length) return '';
+  const groups = {};
+  segments.forEach((x) => { (groups[x.kind] = groups[x.kind] || []).push(x.text); });
+  return ['转存', '失败', '候选', '跳过', '其他'].filter((k) => groups[k])
+    .map((k) => '<div class="cd-seg"><span>' + k + '（' + groups[k].length +
+      '）</span><b>' + esc(groups[k].join('\n')) + '</b></div>').join('');
+}
 function renderHistory(h) {
-  const runs = (h.runs || []).slice(0, 20), ledger = (h.ledger || []).slice(0, 20), body = (h.body || []).slice(0, 20);
   const chev = '<span class="cd-chev">›</span>';
   const detail = (rows) => '<div class="cd-log-detail" hidden>' + rows.filter(Boolean).map((r) =>
     '<div><span>' + esc(r[0]) + '</span><b>' + esc(r[1]) + '</b></div>').join('') + '</div>';
-  let html = '<div class="cd-sec">追更运行记录</div>';
-  if (!runs.length) {
-    html += '<div class="cd-empty">还没有插件运行记录，定时心跳或手动运行后会出现在这里。</div>';
-  } else {
-    html += '<div class="cd-logs">' + groupConsecutive(runs, isNoNewRun).map((g) => {
-      if (g.items.length > 1) {
-        const latest = g.items[0], earliest = g.items[g.items.length - 1];
-        const places = g.items.reduce((a, r) => a + summarizeRun(r).noNew, 0);
-        return '<div class="cd-log merged" data-expand><div class="cd-log-head"><b>' +
-          '暂无新集 · 连续 ' + g.items.length + ' 轮</b>' +
-          '<span class="cd-badge"><i></i>已合并</span><time>' +
-          esc(fmtTime(latest.at)) + '</time>' + chev + '</div><p>' +
-          esc(fmtTime(earliest.at) + ' – ' + fmtTime(latest.at) + ' 共 ' +
-            g.items.length + ' 轮检查均无新集' +
-            (places > g.items.length ? '（共 ' + places + ' 处）' : '') +
-            '，点开看每轮原文') + '</p>' +
-          detail(g.items.map((r) => [fmtTime(r.at), r.message || ''])) + '</div>';
-      }
-      const r = g.items[0];
-      return '<div class="cd-log" data-expand><div class="cd-log-head"><b>' +
-        (r.drill ? '演练' : '追更检查') + '</b><time>' + esc(fmtTime(r.at)) +
-        '</time>' + chev + '</div><p>' + esc(summarizeRun(r).summary) + '</p>' +
-        detail([['时间', fmtTime(r.at)], ['类型', r.drill ? '演练' : '追更检查'],
-          ['完整结果', r.message || '']]) + '</div>';
-    }).join('') + '</div>';
+  // 后端合并时间线优先；旧后端兜底本地拼
+  let items = h.items || [];
+  if (!items.length && (h.runs || h.body || h.ledger)) {
+    items = [].concat(
+      (h.runs || []).map((r) => ({ kind: 'chase', category: '追更检查',
+        at: r.at, title: '追更检查', message: r.message,
+        changed: !isNoNewRun(r) })),
+      (h.body || []).map((b) => ({ kind: 'body', category: '本体检查',
+        at: b.started_at, title: b.title || '到期检查', status: b.status,
+        message: b.message, details: b.details,
+        changed: !isNoNewBody(b) })),
+      (h.ledger || []).map((e) => ({ kind: 'ledger', category: '栖影解锁',
+        at: e.at, title: '订阅', ledger: e, changed: true })))
+      .sort((a, b) => (new Date(b.at) || b.at || 0) - (new Date(a.at) || a.at || 0));
   }
-  if (ledger.length) {
+  const filters = [['all', '全部'], ['changed', '有转存/失败'],
+    ['quiet', '无新集'], ['ledger', '栖影账本']];
+  const shown = items.filter((it) => histFilter === 'all' ? true
+    : histFilter === 'changed' ? it.changed && it.kind !== 'ledger'
+    : histFilter === 'quiet' ? !it.changed
+    : it.kind === 'ledger');
+  let html = '<div class="cd-sec">运行记录</div>' +
+    '<div class="cd-hist-filters">' + filters.map((f) =>
+      '<button type="button" class="cd-chip' +
+      (histFilter === f[0] ? ' on' : '') + '" data-hist-filter="' + f[0] +
+      '">' + f[1] + '</button>').join('') + '</div>';
+  if (!shown.length) {
+    html += '<div class="cd-empty">还没有运行记录，定时心跳或手动运行后会出现在这里。</div>';
+  } else {
     const titles = {}, types = {};
     ((data && data.subs) || []).forEach((x) => { titles[x.id] = x.title; types[x.id] = x.media_type; });
-    html += '<div class="cd-sec">栖影解锁账本</div><div class="cd-logs">' +
-      ledger.map((e) => { const isMovie = e.movie || types[e.subscription_id] === 'movie';
-        const epTxt = isMovie ? '正片' : e.complete_unknown ? '全集（集数未知）' : e.episode > 0
-          ? (e.season ? 'S' + String(e.season).padStart(2, '0') + 'E' + e.episode : '第 ' + e.episode + ' 集') : '集数未知';
-        return '<div class="cd-log" data-expand><div class="cd-log-head"><b>' +
-        esc(titles[e.subscription_id] || '订阅') + '</b>' +
-        '<span class="cd-badge' + (e.transferred ? ' on' : ' warn') + '"><i></i>' +
-        (e.transferred ? '已转存' : '待转存') + '</span><time>' +
-        esc(fmtTime(e.at)) + '</time>' + chev + '</div><p>' +
-        esc(DISKS[e.target] || e.target || '') + ' ' + epTxt +
-        (isMovie ? ' · ' : ' 集 · ') + (e.points || 0) + ' 分</p>' +
-        detail([['时间', fmtTime(e.at)], ['网盘', DISKS[e.target] || e.target || ''],
-          [isMovie ? '内容' : '集数', isMovie ? '正片' : e.complete_unknown ? '全集（集数未知）' : e.episode > 0 ? (e.season ? 'S' + String(e.season).padStart(2, '0') + 'E' + e.episode : '第 ' + e.episode + ' 集') : '未知'],
-          ['积分', (e.points || 0) + ' 分'],
-          ['状态', e.transferred ? '已转存' : '待转存']]) + '</div>'; }).join('') + '</div>';
-  }
-  if (body.length) {
-    html += '<div class="cd-sec">本体订阅检查记录</div><div class="cd-logs">' +
-      groupConsecutive(body, isNoNewBody).map((g) => {
-        if (g.items.length > 1) {
-          const latest = g.items[0], earliest = g.items[g.items.length - 1];
-          const titles = [...new Set(g.items.map((b) => b.title).filter(Boolean))];
-          return '<div class="cd-log merged" data-expand><div class="cd-log-head"><b>' +
-            '暂无更新 · 连续 ' + g.items.length + ' 次</b>' +
-            '<span class="cd-badge"><i></i>已合并</span><time>' +
-            esc(fmtTime(latest.started_at)) + '</time>' + chev + '</div><p>' +
-            esc(fmtTime(earliest.started_at) + ' – ' + fmtTime(latest.started_at) +
-              ' 共 ' + g.items.length + ' 次检查暂无更新' +
-              (titles.length ? '：' + titles.slice(0, 4).join('、') +
-                (titles.length > 4 ? ' 等 ' + titles.length + ' 部' : '') : '')) +
-            '</p>' + detail(g.items.map((b) => [
-              fmtTime(b.started_at),
-              [b.title || '到期检查', STATUS[b.status] || b.status || '',
-               b.message || ''].filter(Boolean).join(' · ')])) + '</div>';
-        }
-        const b = g.items[0];
-        return '<div class="cd-log" data-expand><div class="cd-log-head"><b>' +
-          esc(b.title || '到期检查') + '</b><span class="cd-badge">' +
-          esc(STATUS[b.status] || b.status || '') + '</span><time>' +
-          esc(fmtTime(b.started_at)) + '</time>' + chev + '</div><p>' +
-          esc([b.trigger_type === 'scheduled' ? '定时' : '手动',
-            '候选 ' + (b.selected_count == null ? 0 : b.selected_count),
-            '转存 ' + (b.transferred_count == null ? 0 : b.transferred_count),
-            b.message || ''].filter(Boolean).join(' · ')) +
-          '</p>' + detail([['时间', fmtTime(b.started_at)],
-            ['状态', STATUS[b.status] || b.status || ''],
-            ['触发', b.trigger_type === 'scheduled' ? '定时' : '手动'],
-            ['候选', String(b.selected_count == null ? 0 : b.selected_count)],
-            ['转存', String(b.transferred_count == null ? 0 : b.transferred_count)],
-            ['明细', (b.details || []).map((d) =>
-              [d.status, d.source, d.episode, d.points,
-               DISKS[d.target] || d.target || '',
-               d.sharer ? '分享者 ' + d.sharer : '',
-               d.remark || ''].filter(Boolean).join(' · ')).join('\n') ||
-              '无候选明细（本体未给来源/集数/积分）'],
-            ['完整结果', b.message || '']]) + '</div>';
-      }).join('') + '</div>';
+    const itemHtml = (it) => {
+      const st = it.stats || {};
+      let head = esc(it.title || it.category), sub = histStatsTxt(st), rows = [];
+      if (it.kind === 'ledger') {
+        const e = it.ledger || {};
+        const isMovie = e.movie || types[e.subscription_id] === 'movie';
+        const epTxt = isMovie ? '正片' : e.complete_unknown ? '全集（集数未知）'
+          : e.episode > 0 ? (e.season ? 'S' + String(e.season).padStart(2, '0') + 'E' + e.episode
+            : '第 ' + e.episode + ' 集') : '集数未知';
+        head = esc(titles[e.subscription_id] || it.title || '订阅');
+        sub = [DISKS[e.target] || e.target || '', epTxt,
+          '积分消费 ' + (e.points || 0) + ' 分',
+          e.transferred ? '已转存' : '待转存'].filter(Boolean).join(' · ');
+        rows = [['分类', '栖影解锁账本'], ['时间', fmtTime(it.at)],
+          ['网盘', DISKS[e.target] || e.target || ''],
+          [isMovie ? '内容' : '集数', epTxt],
+          ['积分消费', (e.points || 0) + ' 分'],
+          ['状态', e.transferred ? '已转存' : '待转存']];
+      } else if (it.kind === 'body') {
+        sub = [it.trigger_type === 'scheduled' ? '定时' : '手动',
+          STATUS[it.status] || it.status || '', histStatsTxt(st)]
+          .filter(Boolean).join(' · ');
+        rows = [['分类', '本体订阅检查'], ['时间', fmtTime(it.at)],
+          ['状态', STATUS[it.status] || it.status || ''],
+          ['触发', it.trigger_type === 'scheduled' ? '定时' : '手动'],
+          ['统计', histStatsTxt(st)], ['完整结果', it.message || '']];
+      } else {
+        const sm = summarizeRun(it);
+        sub = [sm.summary, histStatsTxt(st)].filter(Boolean).join(' · ');
+        rows = [['分类', it.category || '追更检查'], ['时间', fmtTime(it.at)],
+          ['统计', histStatsTxt(st)]];
+      }
+      const extra = (it.kind === 'body' ? candRows(it.details)
+        : it.kind === 'chase' ? segRows(st.segments) : '');
+      const det = extra
+        ? '<div class="cd-log-detail" hidden>' + rows.filter(Boolean).map((r) =>
+            '<div><span>' + esc(r[0]) + '</span><b>' + esc(r[1]) + '</b></div>').join('') +
+          extra + (it.kind === 'chase'
+            ? '<div><span>完整结果</span><b>' + esc(it.message || '') + '</b></div>' : '') + '</div>'
+        : detail(rows);
+      return '<div class="cd-log" data-expand><div class="cd-log-head"><b>' + head +
+        '</b><span class="cd-badge' + (st.transferred ? ' on' : st.failed ? ' warn' : '') +
+        '"><i></i>' + esc(it.category) + '</span><time>' + esc(fmtTime(it.at)) +
+        '</time>' + chev + '</div><p>' + esc(sub) + '</p>' + det + '</div>';
+    };
+    html += '<div class="cd-logs">' + groupConsecutive(shown,
+      (it) => !it.changed).map((g) => {
+      if (g.items.length > 1) {
+        const latest = g.items[0], earliest = g.items[g.items.length - 1];
+        const cats = [...new Set(g.items.map((x) => x.category))].join('/');
+        return '<div class="cd-log merged" data-expand><div class="cd-log-head"><b>' +
+          '暂无新集 · 连续 ' + g.items.length + ' 条</b>' +
+          '<span class="cd-badge"><i></i>' + esc(cats) + '已合并</span><time>' +
+          esc(fmtTime(latest.at)) + '</time>' + chev + '</div><p>' +
+          esc(fmtTime(earliest.at) + ' – ' + fmtTime(latest.at) + ' 共 ' +
+            g.items.length + ' 条均无新集，点开看每条分类明细') + '</p>' +
+          detail(g.items.map((it) => [fmtTime(it.at),
+            '[' + it.category + '] ' + (it.title || '') + ' ' +
+            (histStatsTxt(it.stats) || '') + '\n' + (it.message || '')])) + '</div>';
+      }
+      return itemHtml(g.items[0]);
+    }).join('') + '</div>';
   }
   $('#cd-main').innerHTML = html;
+  root.querySelectorAll('[data-hist-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      histFilter = btn.dataset.histFilter;
+      if (historyData) renderHistory(historyData);
+    });
+  });
   root.querySelectorAll('.cd-log[data-expand]').forEach((el) => {
     el.addEventListener('click', () => {
       const d = el.querySelector('.cd-log-detail');
@@ -667,7 +722,7 @@ async function openAdd(prefill) {
       const items = r.items || [];
       box.innerHTML = items.length ? items.map((it, i) =>
         '<button type="button" class="cd-result" data-pick="' + i + '">' +
-        (it.poster_url ? '<img loading="lazy" decoding="async" src="' + esc(posterSrc(it.poster_url)) + '" alt="">' : '') +
+        posterImg(it.poster_url) +
         '<span><b>' + esc(it.title) + '</b><small>' +
         esc([it.year, it.media_type === 'movie' ? '电影' : '剧集']
           .filter(Boolean).join(' · ')) + '</small></span></button>').join('')
@@ -854,11 +909,25 @@ $('#cd-refresh').addEventListener('click', async () => {
 });
 $('#cd-add').addEventListener('click', openAdd);
 $('#cd-run').addEventListener('click', async () => {
+  const btn = $('#cd-run');
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '检查中…';
   try {
     const r = await call('run_now');
     TTD.notify(r.message, 'success');
-    setTimeout(() => refreshSubs(), 8000);
-  } catch (e) { TTD.notify(e.message || '操作失败', 'error'); }
+    refreshSubs();
+    if (tab === 'history') refreshHistory({ force: true });
+  } catch (e) {
+    const msg = String((e && e.message) || e || '');
+    TTD.notify(/网络|超时|timeout|fetch|failed/i.test(msg)
+      ? '检查请求超时，可能仍在处理，请稍后看运行记录'
+      : msg || '操作失败', 'error');
+    if (tab === 'history') refreshHistory({ force: true });
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
 });
 // 自动刷新：每 45 秒只刷订阅列表局部；编辑弹窗/输入中/菜单开着/页面隐藏时跳过
 const autoTimer = setInterval(() => {
@@ -866,7 +935,15 @@ const autoTimer = setInterval(() => {
   if (tab === 'subs') refreshSubs();
 }, AUTO_REFRESH_MS);
 root.addEventListener('error', (e) => {
-  if (e.target && e.target.tagName === 'IMG') e.target.remove();
+  const img = e.target;
+  if (!img || img.tagName !== 'IMG') return;
+  // 海报同影视探索用原图，失败逐级重试 w500 -> w342，仍失败才移除露标题
+  const orig = img.dataset.poster || '';
+  const step = Number(img.dataset.retry || 0);
+  if (orig && step < 2) {
+    img.dataset.retry = step + 1;
+    img.src = posterSrc(orig, step === 0 ? 'w500' : 'w342');
+  } else img.remove();
 }, true);
 
 

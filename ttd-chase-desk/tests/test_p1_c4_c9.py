@@ -526,10 +526,12 @@ class TestC8Heartbeat(unittest.TestCase):
             seen = {}
             def fake(p, c):
                 seen.update(p); return '追更完成：手动'
-            with mock.patch.object(plugin, 'chase_fix', fake):
+            with mock.patch.object(plugin, 'chase_fix', fake), \
+                    mock.patch.object(plugin, '_due_status',
+                                      return_value=(1, '')):
                 out = plugin.handle_page_action('run_now', {}, ctx)
             self.assertIn('追更完成', out['message'])
-            self.assertTrue(seen.get('manual_force'))
+            self.assertFalse(seen.get('manual_force'))
             self.assertFalse((Path(td) / 'manual_force.json').exists())
 
 

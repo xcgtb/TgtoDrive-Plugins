@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.41"
+__version__ = "1.10.42"
 import contextlib
 import fcntl
 import hashlib
@@ -2654,8 +2654,8 @@ def run(params, context):
     msg = chase_fix(params, context)
     if changed and note:
         msg = msg + '\n' + note
-    if not manual:
-        # 只有定时运行写心跳，手动立即追更不冒充定时自检
+    if not manual and not params.get('_due_check'):
+        # 只有定时运行写心跳，手动/检查到期不冒充定时自检
         _write_heartbeat(context)
     _record_history(context, msg)
     return {"message": msg, "ui": [{"type": "alert", "text": msg, "style": {"tone": "success"}}]}
@@ -3128,7 +3128,7 @@ def chase_fix(params, context=None):
             # 检索失败不吞：下面只是已有候选，不冒充本轮已检索
             run_due_err = exc
     cands = _rows(req(
-        '/api/media/subscriptions/candidates?limit=200')) if any(
+        '/api/media/subscriptions/candidates?limit=300')) if any(
             s.get('enabled') for s in subs.values()) else []
     try:
         pansou_rows = _pansou_fut.result()
@@ -4992,7 +4992,7 @@ def _list_subs(params, context):
     def _cands():
         try:
             return _rows(_page_req(
-                params, '/api/media/subscriptions/candidates?limit=200'))
+                params, '/api/media/subscriptions/candidates?limit=300'))
         except Exception:
             return []
     with ThreadPoolExecutor(max_workers=2) as ex:
@@ -5190,6 +5190,100 @@ def _list_subs(params, context):
     }
 
 
+def _run_stats(message):
+    """追更一轮消息拆统计：候选/转存/跳过/失败/积分消费/来源，
+    只数消息里明写的，不编。"""
+    import re as _re
+    msg = str(message or '')
+    segs = [x.strip() for x in _re.split(r'[；\n]', msg.replace(
+        '追更完成：', '')) if x.strip()]
+    cand = sum(int(x) for x in _re.findall(r'候选(\d+)条', msg))
+    _done = r'已(?:洗版)?(?:转存|离线提交)|已解锁转存|已复用已解锁链接转存'
+    transferred = sum(1 for seg in segs if _re.search(_done, seg))
+    failed = len(_re.findall(r'转存失败|查询失败|解锁失败', msg))
+    skipped = len(_re.findall(r'跳过', msg))
+    spent = sum(int(x) for x in _re.findall(
+        r'已(?:洗版)?(?:转存|离线提交)[^；\n]*?，(\d+)分', msg))
+    spent += sum(int(m.group(1)) for seg in segs
+                 if '已解锁转存' in seg
+                 for m in [_re.search(r'(\d+)分 分享者', seg)] if m)
+    sources = [x for x in ('Re0', '栖影', '盘搜', '聚影')
+               if x in msg]
+    kinds = []
+    for seg in segs:
+        if _re.search(_done, seg):
+            k = '转存'
+        elif '失败' in seg:
+            k = '失败'
+        elif '跳过' in seg or '无新集' in seg or '无候选' in seg \
+                or '未到检查间隔' in seg or '已暂停' in seg:
+            k = '跳过'
+        elif '候选' in seg:
+            k = '候选'
+        else:
+            k = '其他'
+        kinds.append({'kind': k, 'text': seg[:500]})
+    return {'candidates': cand, 'transferred': transferred,
+            'failed': failed, 'skipped': skipped,
+            'points_spent': spent, 'sources': sources,
+            'segments': kinds}
+
+
+def _history_items(rows, ledger_rows, body, titles):
+    """本体+追更+栖影账本合并一条倒叙时间线，分类标注。"""
+    items = []
+    for r in rows or []:
+        st = _run_stats(r.get('message'))
+        items.append({
+            'kind': 'chase', 'category': '演练' if r.get('drill')
+            else '追更检查', 'at': r.get('at'),
+            'title': '追更检查', 'message': r.get('message') or '',
+            'stats': st,
+            'changed': bool(st['transferred'] or st['failed']
+                            or st['points_spent'])})
+    for b in body or []:
+        details = b.get('details') or []
+        spent = sum(d.get('points_num') or 0 for d in details
+                    if d.get('status_raw') == 'transferred')
+        items.append({
+            'kind': 'body', 'category': '本体检查',
+            'at': _parse_at(b.get('started_at')),
+            'started_at': b.get('started_at'),
+            'title': b.get('title') or '到期检查',
+            'status': b.get('status'), 'message': b.get('message') or '',
+            'trigger_type': b.get('trigger_type'),
+            'details': details,
+            'stats': {
+                'candidates': b.get('selected_count')
+                if b.get('selected_count') is not None
+                else len(details),
+                'transferred': b.get('transferred_count') or 0,
+                'failed': sum(1 for d in details
+                              if d.get('status_raw') == 'failed'),
+                'skipped': sum(1 for d in details
+                               if d.get('status_raw') == 'skipped'),
+                'points_spent': spent,
+                'sources': sorted({d.get('source') for d in details
+                                   if d.get('source')})},
+            'changed': bool(b.get('transferred_count')
+                            or b.get('status') == 'failed')})
+    for e in ledger_rows or []:
+        items.append({
+            'kind': 'ledger', 'category': '栖影解锁',
+            'at': e.get('at'),
+            'title': titles.get(e.get('subscription_id')) or '订阅',
+            'ledger': e,
+            'stats': {'candidates': 1,
+                      'transferred': 1 if e.get('transferred') else 0,
+                      'failed': 0,
+                      'skipped': 0 if e.get('transferred') else 1,
+                      'points_spent': e.get('points') or 0,
+                      'sources': ['栖影']},
+            'changed': True})
+    items.sort(key=lambda x: x.get('at') or 0, reverse=True)
+    return items[:60]
+
+
 def _history(params, context):
     import json
     data_dir = Path((context or {}).get('data_dir') or '.')
@@ -5200,13 +5294,14 @@ def _history(params, context):
         rows = []
     if not isinstance(rows, list):
         rows = []
-    movie_ids = {}
+    movie_ids, titles = {}, {}
     try:
         for _s in _rows(_page_req(params, '/api/media/subscriptions')):
+            titles[_s.get('id')] = _s.get('title')
             if _is_movie_sub(_s):
                 movie_ids[_s.get('id')] = True
     except Exception:
-        movie_ids = {}
+        movie_ids, titles = {}, {}
     ledger_rows = []
     try:
         ledger = json.loads(
@@ -5236,14 +5331,14 @@ def _history(params, context):
     body = []
     try:
         hist = _rows(_page_req(
-            params, '/api/media/subscriptions/history?limit=20'))
+            params, '/api/media/subscriptions/history?limit=30'))
         # 本体检查记录只有计数和一句 message，来源/集数/积分在
         # 候选记录里，按 run_id=history id 拼回逐条明细
         by_run = {}
         try:
             for c in _rows(_page_req(
                     params,
-                    '/api/media/subscriptions/candidates?limit=200')):
+                    '/api/media/subscriptions/candidates?limit=300')):
                 if c.get('run_id') is not None:
                     by_run.setdefault(c['run_id'], []).append(c)
         except Exception:
@@ -5265,7 +5360,10 @@ def _history(params, context):
                 'details': details})
     except Exception:
         pass
-    return {'runs': rows[:30], 'ledger': ledger_rows[:30], 'body': body}
+    return {'runs': rows[:30], 'ledger': ledger_rows[:30],
+            'body': body,
+            'items': _history_items(rows[:30], ledger_rows[:30],
+                                    body, titles)}
 
 
 def _source_label(source):
@@ -5307,14 +5405,35 @@ def _cand_detail(c, movie=False):
     status = {'transferred': '已转存', 'skipped': '已跳过',
               'failed': '转存失败'}.get(c.get('status'),
                                         str(c.get('status') or '未知'))
+    attrs = _quality_attrs(cand)
+    qbits = [attrs.get('resolution') if attrs.get('resolution') != 'other' else '',
+             {'dovi_p7': '杜比视界P7', 'dovi_p5': '杜比视界P5',
+              'dovi_p8': '杜比视界P8', 'dovi': '杜比视界',
+              'hdr10_plus': 'HDR10+', 'hdr_vivid': 'HDR Vivid',
+              'hdr10': 'HDR10', 'hdr': 'HDR'}.get(
+                  attrs.get('dynamic_range'), ''),
+             str(cand.get('source_type') or '').upper()
+             if cand.get('source_type') else '']
+    size = attrs.get('file_size') or 0
+    size_txt = ('%.2fGB' % (size / 1e9) if size >= 1e9 else
+                '%.0fMB' % (size / 1e6) if size >= 1e6 else '')
+    reason = str(c.get('skip_reason') or c.get('reason')
+                 or cand.get('skip_reason') or c.get('error')
+                 or '').replace('\n', ' ')[:160]
     return {
-        'status': status,
+        'status': status, 'status_raw': str(c.get('status') or ''),
         'source': _source_label(cand.get('source') or c.get('source')),
-        'episode': ep, 'points': points,
+        'episode': ep, 'points': points, 'points_num': cost,
+        'owned': bool(owned),
         'target': cand.get('target_provider')
         or c.get('target_provider') or '',
+        'provider': str(cand.get('provider') or c.get('provider') or ''),
+        'link_type': str(cand.get('link_type') or c.get('link_type') or ''),
+        'quality': ' '.join(x for x in qbits if x),
+        'size': size_txt, 'reason': reason,
+        'title': str(cand.get('title') or '')[:80],
         'sharer': str(cand.get('sharer') or '')[:40],
-        'remark': str(cand.get('remark') or '').replace('\n', ' ')[:80]}
+        'remark': str(cand.get('remark') or '').replace('\n', ' ')[:120]}
 
 
 def _heartbeat_at(context):
@@ -5720,12 +5839,79 @@ def _pending_add(payload, context):
     return {'pending': None}
 
 
-def _submit_manual(params, context, only_sub=None):
-    """立即追更/立即检查：页面动作已占插件锁，嵌套提交 /run 必
-    PLUGIN_BUSY，改为本进程同步直跑 run()（手动强制、单部限定），
-    结果直接返回页面，不再异步假提交。"""
+def _due_status(params, context):
+    """检查到期预判：只读订阅+上次检查账本，不检索不转存。
+    返回 (到期订阅数, 没到期提示或 '')。本体订阅被护栏停用，
+    enabled 以 guard intended 为准。"""
+    import json, time
+    raw = _rows(_page_req(params, '/api/media/subscriptions'))
+    subs = _enforce_guard(
+        raw,
+        lambda sid, body: _page_req(
+            params, '/api/media/subscriptions/%d' % sid,
+            method='PATCH', data=body),
+        context)
+    stopped = _load_stopped(context)
+    auto_stop = _complete_auto_stop(params)
+    try:
+        state = json.loads(
+            (Path((context or {}).get('data_dir') or '.')
+             / 'chase_state.json').read_text(encoding='utf-8'))
+    except Exception:
+        state = {}
+    last = state.get('last_check') if isinstance(
+        state.get('last_check'), dict) else {}
+    now = time.time()
+    due, waiting, active = 0, [], 0
+    for sub in subs:
+        if not sub.get('enabled'):
+            continue
+        if auto_stop and _stop_whole(sub, stopped):
+            continue
+        active += 1
+        try:
+            iv = max(30, min(int(
+                sub.get('interval_minutes') or 360), 10080))
+        except (TypeError, ValueError):
+            iv = 360
+        own = int(last.get(str(sub.get('id'))) or 0)
+        if own:
+            left = iv * 60 - (now - own)
+        else:
+            nxt = _parse_at(sub.get('next_check_at'))
+            left = (nxt - now) if nxt else 0
+        if left <= 0:
+            due += 1
+        else:
+            waiting.append((left, sub.get('title') or '未命名', iv))
+    if due or not active:
+        return due, ('' if due else
+                     '暂无追更中的订阅，未查未转'
+                     '（已暂停/已完结停止的不查）')
+    waiting.sort()
+    left, title, iv = waiting[0]
+    mins = max(1, int(left // 60) + (1 if left % 60 else 0))
+    when = ('约%d分钟后' % mins if mins < 120
+            else '约%.1f小时后' % (mins / 60))
+    return 0, ('暂无到期订阅，未查未转：《%s》%s到期'
+               '（每%d分钟查），共%d部未到期；'
+               '想马上查点卡片「立即检查」'
+               % (title, when, iv, len(waiting)))
+
+
+def _submit_manual(params, context, only_sub=None, due_only=False):
+    """立即检查同步直跑；检查到期只查到期订阅，没到期秒回
+    提示不跑全轮，避免页面请求超时报网络失败。"""
     job_params = dict(params or {})
-    job_params['manual_force'] = True
+    if due_only:
+        due, hint = _due_status(params, context)
+        if not due:
+            _record_history(context, hint)
+            return hint
+        job_params['manual_force'] = False
+        job_params['_due_check'] = True
+    else:
+        job_params['manual_force'] = True
     job_params['_manual_flag_consumed'] = True
     if only_sub is not None:
         job_params['_only_sub'] = only_sub
@@ -5837,7 +6023,7 @@ def handle_page_action(action, payload, context):
         if not _plugin_enabled(params):
             return {'message': '追更总开关已关闭，未查未转'
                                '（到追更页「设置」打开总开关）'}
-        msg = _submit_manual(params, context)
+        msg = _submit_manual(params, context, due_only=True)
         return {'message': msg}
     if action == 'history':
         return _history(params, context)

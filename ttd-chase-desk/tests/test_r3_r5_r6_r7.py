@@ -64,7 +64,9 @@ class PriceAndQuota(chase.HavenCase):
                'params': {'token': 'demo', 'hdhaven_enabled': False}}
         # v1.10.37 run_now 同步直跑手动轮，不写标记、不冒充心跳
         with mock.patch.object(plugin, 'chase_fix',
-                               lambda p, c: '追更完成：手动'):
+                               lambda p, c: '追更完成：手动'), \
+                mock.patch.object(plugin, '_due_status',
+                                  return_value=(1, '')):
             plugin.handle_page_action('run_now', {}, ctx)
         self.assertFalse((self.data_dir / 'manual_force.json').exists())
         self.assertFalse((self.data_dir / 'heartbeat.json').exists())
@@ -572,7 +574,7 @@ class EnabledSwitch(chase.HavenCase):
 
     def test_default_on_and_settings_roundtrip(self):
         manifest = json.loads((ROOT / 'plugin.json').read_text())
-        self.assertEqual(manifest['version'], '1.10.41')
+        self.assertEqual(manifest['version'], '1.10.42')
         enabled = [i for i in manifest['inputs']
                    if i['name'] == 'enabled'][0]
         self.assertIs(enabled['default'], True)
