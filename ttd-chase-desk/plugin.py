@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.35"
+__version__ = "1.10.36"
 import contextlib
 import fcntl
 import hashlib
@@ -3134,6 +3134,8 @@ def chase_fix(params, context=None):
                            cand0.get('target_provider')
                            or c.get('target_provider') or '115'))
     params['_body_done'] = ['%s|%s' % kv for kv in body_done]
+    _round_done = set()
+    params['_round_done'] = _round_done
     disk_label = {'115': '115 网盘', 'guangya': '光鸭云盘', '123': '123 云盘'}
     def cand_target(c, sub):
         cand = c.get('candidate') or {}
@@ -3798,6 +3800,7 @@ def chase_fix(params, context=None):
             if _whole_now:
                 result += '；已完结，自动停止追更'
             results.append(result)
+            _round_done.add((sid, target))
             if _whole_now:
                 break
         out = results + (['顺位兜底，前选失败：%s' % '；'.join(fails)]
@@ -3924,7 +3927,17 @@ def chase_fix(params, context=None):
                        episodes, sid, target, have, e['qual'],
                        quality, complete, stopped=stopped,
                        auto_stop=auto_stop,
-                       sub=subs.get(sid))[0] != 'skip']
+                       sub=subs.get(sid))[0] != 'skip'
+                   and not (bkey in _round_done
+                            and _classify_segments(
+                                e['info'],
+                                _candidate_text(e.get('cand')
+                                                or e.get('row') or {}),
+                                episodes, sid, target, have,
+                                e['qual'], quality, complete,
+                                stopped=stopped,
+                                auto_stop=auto_stop,
+                                sub=subs.get(sid))[0] == 'wash')]
         if entries:
             result = transfer_pool(bkey, entries)
             if result:
@@ -4082,6 +4095,9 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             return
         ent['transferred'] = True
         ent['transfer_state'] = 'transferred'
+        _rd = params.get('_round_done')
+        if isinstance(_rd, set):
+            _rd.add((sid, target))
         ent.pop('next_retry_at', None)
         # 同资源同订阅/网盘/集数的归属不明旧条目已被当前账号
         # 确认并转存，标记 superseded，免得每轮重复报暂停复用
@@ -4567,7 +4583,13 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 offline=_haven_offline_row(x[4]),
                 movie=bool(x[5].get('movie'))))
             def _is_new(c):
-                return _kind_of(c) != 'skip'
+                _k = _kind_of(c)
+                # 同轮已转一份（盘搜/Re0/聚影先转）：栖影不再叠加洗版
+                if _k == 'wash' and isinstance(
+                        params.get('_round_done'), set) and \
+                        (sid, target) in params['_round_done']:
+                    return False
+                return _k != 'skip'
             new = [c for c in cands if _is_new(c)]
             have_txt = _have_text(have, sid, target, complete)
             if not new:
@@ -5673,33 +5695,16 @@ def _pending_add(payload, context):
 
 
 def _submit_manual(params, context, only_sub=None):
-    """提交插件手动任务异步跑（立即追更/立即检查共用统一路径，
-    不直接调本体 run 触发自动转存）。"""
-    import json, time
-    flag = _manual_flag_path(context)
-    try:
-        flag.parent.mkdir(parents=True, exist_ok=True)
-        atomic(flag, json.dumps(
-            {'at': int(time.time())}).encode(), 0o600)
-    except Exception:
-        pass
-    job_params = dict(params)
+    """立即追更/立即检查：页面动作已占插件锁，嵌套提交 /run 必
+    PLUGIN_BUSY，改为本进程同步直跑 run()（手动强制、单部限定），
+    结果直接返回页面，不再异步假提交。"""
+    job_params = dict(params or {})
+    job_params['manual_force'] = True
+    job_params['_manual_flag_consumed'] = True
     if only_sub is not None:
         job_params['_only_sub'] = only_sub
-    try:
-        r = _page_req(params, '/api/toolbox/plugins/ttd-chase-desk/run',
-                      method='POST',
-                      data={'params': job_params,
-                            'save_settings': False},
-                      timeout=14)
-    except Exception:
-        try:
-            flag.unlink()
-        except Exception:
-            pass
-        raise
-    job = (r.get('data') or {}).get('job') or r.get('job') or {}
-    return job.get('status')
+    r = run(job_params, context)
+    return (r or {}).get('message') or '已完成'
 
 
 def handle_page_action(action, payload, context):
@@ -5790,9 +5795,8 @@ def handle_page_action(action, payload, context):
             return {'message': '这部已完结已停止，未查未转'
                                '（关掉完结自动停止或点继续追更'
                                '手动恢复才继续）'}
-        status = _submit_manual(params, context, only_sub=sid)
-        return {'message': '已提交检查，稍后在运行记录看结果',
-                'job_status': status}
+        msg = _submit_manual(params, context, only_sub=sid)
+        return {'message': msg}
     if action == 'search_media':
         return _search_media(params, payload)
     if action == 'providers':
@@ -5807,9 +5811,8 @@ def handle_page_action(action, payload, context):
         if not _plugin_enabled(params):
             return {'message': '追更总开关已关闭，未查未转'
                                '（到追更页「设置」打开总开关）'}
-        status = _submit_manual(params, context)
-        return {'message': '已提交追更，稍后在运行记录看结果',
-                'job_status': status}
+        msg = _submit_manual(params, context)
+        return {'message': msg}
     if action == 'history':
         return _history(params, context)
     raise ValueError('未知页面动作：%s' % action)

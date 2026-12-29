@@ -520,18 +520,16 @@ class TestC8Heartbeat(unittest.TestCase):
             self.assertTrue((Path(td) / 'heartbeat.json').exists())
 
     def test_run_now_writes_flag_and_clears_on_failure(self):
+        # v1.10.36 同步直跑：页面占锁嵌套 /run 必忙，不再写标记异步提交
         with tempfile.TemporaryDirectory() as td:
             ctx = {'data_dir': td, 'params': {'token': 't'}}
-            with mock.patch.object(
-                    plugin, '_page_req',
-                    return_value={'data': {'job': {'status': 'queued'}}}):
+            seen = {}
+            def fake(p, c):
+                seen.update(p); return '追更完成：手动'
+            with mock.patch.object(plugin, 'chase_fix', fake):
                 out = plugin.handle_page_action('run_now', {}, ctx)
-            self.assertIn('已提交', out['message'])
-            self.assertTrue((Path(td) / 'manual_force.json').exists())
-            with mock.patch.object(plugin, '_page_req',
-                                   side_effect=RuntimeError('炸了')):
-                with self.assertRaises(RuntimeError):
-                    plugin.handle_page_action('run_now', {}, ctx)
+            self.assertIn('追更完成', out['message'])
+            self.assertTrue(seen.get('manual_force'))
             self.assertFalse((Path(td) / 'manual_force.json').exists())
 
 

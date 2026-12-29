@@ -62,10 +62,14 @@ class PriceAndQuota(chase.HavenCase):
     def test_manual_flag_is_consumed_once(self):
         ctx = {'data_dir': str(self.data_dir),
                'params': {'token': 'demo', 'hdhaven_enabled': False}}
-        with mock.patch.object(plugin, '_page_req',
-                               return_value={'data': {}}):
+        # v1.10.36 run_now 同步直跑手动轮，不写标记、不冒充心跳
+        with mock.patch.object(plugin, 'chase_fix',
+                               lambda p, c: '追更完成：手动'):
             plugin.handle_page_action('run_now', {}, ctx)
-        self.assertTrue((self.data_dir / 'manual_force.json').exists())
+        self.assertFalse((self.data_dir / 'manual_force.json').exists())
+        self.assertFalse((self.data_dir / 'heartbeat.json').exists())
+        (self.data_dir / 'manual_force.json').write_text(
+            '{"at": %d}' % __import__('time').time())
 
         def fake_http(req, **kwargs):
             data = b'{}' if '/subscriptions/' in req.full_url and '/candidates' not in req.full_url else b'[]'
@@ -568,7 +572,7 @@ class EnabledSwitch(chase.HavenCase):
 
     def test_default_on_and_settings_roundtrip(self):
         manifest = json.loads((ROOT / 'plugin.json').read_text())
-        self.assertEqual(manifest['version'], '1.10.35')
+        self.assertEqual(manifest['version'], '1.10.36')
         enabled = [i for i in manifest['inputs']
                    if i['name'] == 'enabled'][0]
         self.assertIs(enabled['default'], True)
