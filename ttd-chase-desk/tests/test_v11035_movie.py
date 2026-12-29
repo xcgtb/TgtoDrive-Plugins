@@ -1,0 +1,49 @@
+import importlib.util, json, pathlib, tempfile
+spec=importlib.util.spec_from_file_location("chase", pathlib.Path(__file__).parents[1]/"plugin.py")
+m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+SUB={"id":29,"media_type":"movie","title":"沙丘2"}
+def info():
+    return m._movie_info({"season":None,"start":None,"end":0,"is_complete":False,"siblings":[]},SUB)
+def qual(res,tag=0,size=0):
+    return {"res":res,"tag":tag,"size":size,"rank":(res,tag,0,0,0,0,0,size)}
+def test_version():
+    j=json.loads((pathlib.Path(__file__).parents[1]/"plugin.json").read_text())
+    assert j["version"]=="1.10.35" and m.__version__=="1.10.35"
+def test_movie_new_then_skip_then_wash():
+    i=info(); assert i["end"]==1 and not i["is_complete"] and i["segments"]
+    eps,have,prog,comp,quality={},{},{},{},{}
+    kind,cand,_=m._classify_segments(i,"",eps,29,"115",have,qual(2160),quality,comp,sub=SUB)
+    assert kind=="new"
+    with tempfile.TemporaryDirectory() as d:
+        ctx={"data_dir":d}
+        m._record_segments(ctx,eps,have,prog,comp,quality,29,"115",i,"",cand,qual=qual(2160),source="栖影")
+        assert have[(29,"115",None)]==1 and not comp
+        kind,_,_=m._classify_segments(i,"",eps,29,"115",have,qual(2160),quality,comp,sub=SUB)
+        assert kind=="skip"  # 同画质不重复
+        kind,_,_=m._classify_segments(i,"",eps,29,"115",have,qual(2160,tag=5),quality,comp,sub=SUB)
+        assert kind=="wash"  # 更好洗版
+        kind,_,_=m._classify_segments(i,"",eps,29,"115",have,qual(1080),quality,comp,sub=SUB)
+        assert kind=="skip"
+def test_movie_unknown_quality_then_wash():
+    i=info(); eps,have,prog,comp,quality={},{},{},{},{}
+    with tempfile.TemporaryDirectory() as d:
+        m._record_segments({"data_dir":d},eps,have,prog,comp,quality,29,"115",i,"",{None:{1}},qual=qual(0),source="盘搜")
+        kind,_,_=m._classify_segments(i,"",eps,29,"115",have,qual(2160),quality,comp,sub=SUB)
+        assert kind=="wash"
+def test_movie_zero_first_quality():
+    i=info()
+    zero_hd=m._pool_key(None,i,0,qual(1080),movie=True)
+    paid_4k=m._pool_key(None,i,5,qual(2160),movie=True)
+    zero_4k=m._pool_key(None,i,0,qual(2160),movie=True)
+    paid_4k_cheap=m._pool_key(None,i,1,qual(2160),movie=True)
+    assert zero_hd<paid_4k and zero_4k<zero_hd and paid_4k_cheap<paid_4k
+    # 离线零分不压分享付费
+    assert m._pool_key(None,i,5,qual(2160),movie=True)<m._pool_key(None,i,0,qual(2160),movie=True,offline=True)
+def test_tv_unchanged():
+    i=m._movie_info({"season":None,"start":None,"end":0,"is_complete":False},{"media_type":"tv"})
+    assert i["end"]==0 and not i.get("movie")
+    kind,_,_=m._classify_segments(i,"",{},1,"115",{},qual(2160),{},{},sub={"media_type":"tv"})
+    assert kind=="skip"
+def test_movie_complete_unknown_not_stop():
+    i=m._movie_info({"season":None,"start":None,"end":999,"is_complete":True},SUB)
+    assert i["end"]==1 and not i["is_complete"]

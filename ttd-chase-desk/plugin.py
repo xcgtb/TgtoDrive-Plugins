@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.34"
+__version__ = "1.10.35"
 import contextlib
 import fcntl
 import hashlib
@@ -142,6 +142,28 @@ def _row_episode(row):
         'season': None, 'start': None, 'end': 0,
         'is_complete': False, 'structured': False, 'siblings': []}
     return _merge_segments(info, _candidate_text(row))
+
+
+def _is_movie_sub(sub):
+    return str((sub or {}).get('media_type')
+               or (sub or {}).get('entity_type') or '').lower() == 'movie'
+
+
+def _movie_info(info, sub):
+    """电影无集数：合成单段正片（end=1、非完结）复用记账/洗版，
+    不标完结免得自动停止挡后续更好版本洗版。"""
+    info = dict(info or {})
+    if not _is_movie_sub(sub):
+        return info
+    info['movie'] = True
+    if info.get('segments') and not _is_complete_unknown(info):
+        return info
+    if info.get('end') and not _is_complete_unknown(info):
+        return info
+    info.update({'season': None, 'start': 1, 'end': 1,
+                 'is_complete': False,
+                 'segments': [_seg(None, 1, 1)]})
+    return info
 
 
 def _season_mismatch(sub, season):
@@ -531,8 +553,11 @@ def _quality_better(new, old):
     if not isinstance(new, dict) or not isinstance(old, dict):
         return False
     if not old.get('res') and not old.get('tag') and not old.get('size') \
-            and not old.get('rank'):
-        return False
+            and not any(old.get('rank') or []):
+        # 旧账画质全未知但记了 rank（电影首转识别不出）：
+        # 新版能识别即洗；无 rank 旧账维持不洗
+        return bool(old.get('rank') and (new.get('res')
+                    or new.get('tag') or any(new.get('rank') or [])))
     if new.get('rank') and old.get('rank'):
         nr, orr = tuple(new['rank']), tuple(old['rank'])
         # 末位可能是体积：规格部分先比，规格同再看体积倍数
@@ -610,7 +635,7 @@ def _record_quality(context, quality, key, ep, qual, source,
         pass
 
 
-def _pool_key(season, info, pts, qual, pref_rank=0, gap=False, offline=False):
+def _pool_key(season, info, pts, qual, pref_rank=0, gap=False, offline=False, movie=False):
     """三路统一排序：补缺口优先于追新、集数优先于画质（高画质
     落后集数不选）；同集数按本体洗版画质阶梯（分辨率→动态
     范围杜比/HDR→帧率→色深→音频→编码→体积），再比积分。
@@ -619,6 +644,14 @@ def _pool_key(season, info, pts, qual, pref_rank=0, gap=False, offline=False):
     s = _season_key(season)
     rank = (qual or {}).get('rank') or (
         (qual or {}).get('res', 0), (qual or {}).get('tag', 0))
+    if movie:
+        # 电影：分享优先于离线，零分优先，零分内比画质；
+        # 无零分上限内比画质，同画质低分优先
+        return (1 if offline else 0,
+                0 if pts == 0 else 1,
+                pref_rank,
+                tuple(-x for x in rank),
+                pts if pts is not None else 10 ** 9)
     return (0 if gap else 1,
             -(-1 if s is None else s),
             1 if _is_complete_unknown(info) else 0,
@@ -1409,7 +1442,7 @@ def _record_segments(context, episodes, have, progress, complete,
             cand_by_season.get(season) or set(),
             stock_floor=before)
         if qual and (qual.get('res') or qual.get('tag')
-                     or qual.get('size')):
+                     or qual.get('size') or info.get('movie')):
             _record_quality(
                 context, quality, key,
                 (_effective_have(have, sid, target, season)
@@ -3120,8 +3153,8 @@ def chase_fix(params, context=None):
     complete_dirty = False
     for c in cands:
         if c['status'] == 'transferred' and c['subscription_id'] in subs:
-            info = _cand_episode(c)
             _sub_c = subs[c['subscription_id']]
+            info = _movie_info(_cand_episode(c), _sub_c)
             _tgt_c = cand_target(c, _sub_c)
             _txt_c = _candidate_text(c.get('candidate') or {})
             if _all_segments_blocked(info, _txt_c, _sub_c,
@@ -3278,7 +3311,7 @@ def chase_fix(params, context=None):
         if sid not in subs or not subs[sid].get('enabled'):
             continue
         cand = c.get('candidate') or {}
-        info = _cand_episode(c)
+        info = _movie_info(_cand_episode(c), subs[sid])
         e = info['end']
         _price, _owned, pts = _price_of(cand)
         for rule in _rules_of(subs[sid]):
@@ -3359,7 +3392,8 @@ def chase_fix(params, context=None):
                 'kind': 're0', 'source_label': 'Re0',
                 'key': _pool_key(_season, info, pts, _qual,
                                  _pref_rank(cand, pref),
-                                 gap=_kind == 'gap'),
+                                 gap=_kind == 'gap',
+                                 movie=bool(info.get('movie'))),
                 'c': c, 'cand': cand, 'e': e, 'pts': pts,
                 'season': _season, 'gap': _kind == 'gap',
                 'cand_eps': _cand_eps,
@@ -3414,7 +3448,7 @@ def chase_fix(params, context=None):
                             row.get('title')):
                         _reason(st, '剧名不符')
                         continue
-                    info = _row_episode(row)
+                    info = _movie_info(_row_episode(row), sub)
                     e = info['end']
                     _season = _season_key(info['season'])
                     if _is_complete_unknown(info):
@@ -3464,7 +3498,8 @@ def chase_fix(params, context=None):
                         'kind': 'pansou', 'source_label': '盘搜',
                         'key': _pool_key(_season, info, 0, _qual,
                                          _pref_rank(row, pref),
-                                         gap=_kind == 'gap', offline=_off),
+                                         gap=_kind == 'gap', offline=_off,
+                                         movie=bool(info.get('movie'))),
                         'row': row, 'url': url, 'e': e, 'pts': 0, 'offline': _off,
                         'season': _season, 'gap': _kind == 'gap',
                         'cand_eps': _cand_eps,
@@ -3517,7 +3552,7 @@ def chase_fix(params, context=None):
                             row.get('title')):
                         _reason(st, '剧名不符')
                         continue
-                    info = _row_episode(row)
+                    info = _movie_info(_row_episode(row), sub)
                     e = info['end']
                     _season = _season_key(info['season'])
                     if _is_complete_unknown(info):
@@ -3567,7 +3602,8 @@ def chase_fix(params, context=None):
                         'kind': 'juying', 'source_label': '聚影',
                         'key': _pool_key(_season, info, 0, _qual,
                                          _pref_rank(row, pref),
-                                         gap=_kind == 'gap', offline=_off),
+                                         gap=_kind == 'gap', offline=_off,
+                                         movie=bool(info.get('movie'))),
                         'row': row, 'url': url, 'e': e, 'pts': 0, 'offline': _off,
                         'season': _season, 'gap': _kind == 'gap',
                         'cand_eps': _cand_eps,
@@ -3601,7 +3637,7 @@ def chase_fix(params, context=None):
                         continue
                 elif (row.get('provider') or '').strip() != target:
                     continue
-                info = _row_episode(row)
+                info = _movie_info(_row_episode(row), sub)
                 if _all_segments_blocked(info, _candidate_text(row),
                                          sub, stopped, auto_stop):
                     continue
@@ -3618,7 +3654,8 @@ def chase_fix(params, context=None):
                 _hpref = {**_pref_dict(sub), **_pref_dict(rule)}
                 cand_key = _pool_key(info['season'], info, cost,
                                      _qual, _pref_rank(row, _hpref),
-                                     gap=_kind == 'gap', offline=_off)
+                                     gap=_kind == 'gap', offline=_off,
+                                     movie=bool(info.get('movie')))
                 bkey = (sid, target)
                 if bkey not in haven_best or \
                         cand_key < haven_best[bkey][0]:
@@ -3665,8 +3702,8 @@ def chase_fix(params, context=None):
                 continue  # 本轮已补缺口/追新，不再叠加洗版花分
             ent = {**ent, 'gap': _kind == 'gap',
                    'wash': _kind == 'wash', 'cand_eps': _eps}
-            ep_txt = _ep_text(ent['season'], ent['e'],
-                              ent['comp_unknown'])
+            ep_txt = '正片' if ent['info'].get('movie') else _ep_text(
+                ent['season'], ent['e'], ent['comp_unknown'])
             if ent['gap'] and _eps:
                 _miss = sorted(_flatten_eps(_eps) & _gaps)
                 if _miss:
@@ -4115,7 +4152,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             continue  # 未到期整轮不判不转，待转存等到期/手动
         _pend_info = {'season': _season, 'start': None,
                       'end': _ep, 'is_complete': _ep_unknown,
-                      'segments': _ent.get('segments') or []}
+                      'segments': _ent.get('segments') or [],
+                          'movie': _is_movie_sub(_sub)}
         if _all_segments_blocked(_pend_info, '', _sub, stopped,
                                  auto_stop):
             continue  # 全部分段已完结停止，待转存不再转
@@ -4498,7 +4536,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 text = ' '.join(str(row.get(k) or '') for k in
                                 ('title', 'remark'))
                 # 只读本体结构化集数；订阅指定季且季号不符跳过
-                info = _row_episode(row)
+                info = _movie_info(_row_episode(row), sub)
                 if _all_segments_blocked(info, _candidate_text(row),
                                          sub, stopped, auto_stop):
                     continue
@@ -4526,7 +4564,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             cands.sort(key=lambda x: _pool_key(
                 x[0], x[5], x[8], _quality_of(x[4], _wash_strategy(params, target)), x[2],
                 gap=_kind_of(x) == 'gap',
-                offline=_haven_offline_row(x[4])))
+                offline=_haven_offline_row(x[4]),
+                movie=bool(x[5].get('movie'))))
             def _is_new(c):
                 return _kind_of(c) != 'skip'
             new = [c for c in cands if _is_new(c)]
@@ -4546,8 +4585,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             detail_checks = 0
             for cand in new:
                 season, e, _qr, _sc, row, info, price, owned, cost = cand
-                ep_txt = _ep_text(season, e,
-                                  _is_complete_unknown(info))
+                ep_txt = '正片' if info.get('movie') else _ep_text(
+                    season, e, _is_complete_unknown(info))
                 slug = str(row.get('slug') or '')
                 ent_key, ent, foreign, foreign_scope = \
                     _find_ledger(ledger, scope, slug) if slug \
@@ -4628,7 +4667,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 continue
             (season, e, _qr, _sc, row, info, price, owned, cost), \
                 slug, ent_key, ent, unknown_retry = chosen
-            ep_txt = _ep_text(season, e, _is_complete_unknown(info))
+            ep_txt = '正片' if info.get('movie') else _ep_text(
+                season, e, _is_complete_unknown(info))
             desc = ('栖影·《%s》→%s：来源栖影，候选%d条，最新%s（%s）'
                     '%s %s分 分享者%s 已有%s 上限%s分'
                     % (sub.get('title'), label, len(cands), ep_txt,
@@ -4952,7 +4992,7 @@ def _list_subs(params, context):
         target = (cand.get('target_provider') or c.get('target_provider')
                   or cand.get('provider') or c.get('provider') or '115')
         if c.get('status') == 'transferred':
-            info = _cand_episode(c)
+            info = _movie_info(_cand_episode(c), sub_by_id.get(sid) or {})
             _txt_l = _candidate_text(cand)
             if _all_segments_blocked(info, _txt_l,
                                      sub_by_id.get(sid) or {},
