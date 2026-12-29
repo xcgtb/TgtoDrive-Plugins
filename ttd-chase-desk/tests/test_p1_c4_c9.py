@@ -533,8 +533,9 @@ class TestC8Heartbeat(unittest.TestCase):
                     mock.patch.object(plugin, '_enforce_guard',
                                       lambda raw, patch, c: raw):
                 out = plugin.handle_page_action('run_now', {}, ctx)
-                plugin._ALL_CHECK_LOCK.acquire()
-                plugin._ALL_CHECK_LOCK.release()
+                for _ in range(100):
+                    if seen: break
+                    time.sleep(0.05)
             self.assertIn('1部追更中', out['message'])
             self.assertTrue(seen.get('manual_force'))
             self.assertFalse((Path(td) / 'manual_force.json').exists())

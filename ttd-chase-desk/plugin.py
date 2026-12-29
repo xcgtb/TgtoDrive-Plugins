@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.55"
+__version__ = "1.10.56"
 import contextlib
 import fcntl
 import hashlib
@@ -2737,7 +2737,7 @@ def _pansou_fetch(params, context, subs, req, manual):
             interval = 360
         hit = cache.get(str(sid)) or {}
         if hit.get('rows') is not None and now - int(
-                hit.get('at') or 0) < (300 if manual else 1800):
+                hit.get('at') or 0) < (900 if manual else 1800):
             out[sid] = {'rows': hit['rows']}
             continue
         if not manual and now - int(last_check.get(str(sid)) or 0) \
@@ -2855,7 +2855,7 @@ def _juying_fetch(params, context, subs, req, manual):
             interval = 360
         hit = cache.get(str(sid)) or {}
         if hit.get('rows') is not None and now - int(
-                hit.get('at') or 0) < (300 if manual else 1800):
+                hit.get('at') or 0) < (900 if manual else 1800):
             out[sid] = {'rows': hit['rows']}
             continue
         if not manual and now - int(last_check.get(str(sid)) or 0) \
@@ -2986,7 +2986,7 @@ def _hdhaven_prefetch(params, context, subs, req, manual):
                              sub.get('media_type') or 'tv')
         _hit = state['cache'].get(_ck) or {}
         if manual and _hit.get('rows') is not None and now - int(
-                _hit.get('at') or 0) < 300:
+                _hit.get('at') or 0) < 900:
             _cached[sid] = {'rows': _hit['rows']}
             continue
         todo.append(sid)
@@ -3064,7 +3064,7 @@ def chase_fix(params, context=None):
             data=json.dumps(data).encode() if data is not None else None,
             headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token, 'X-Toolbox-Request': '1'})
         return _check_envelope(
-            json.load(urllib.request.urlopen(r, timeout=20 if ('/resources/search' in path or path.endswith('/run')) else 30)))
+            json.load(urllib.request.urlopen(r, timeout=15 if ('/resources/search' in path or path.endswith('/run')) else 20)))
     # 先压本体护栏（停用+上限0）再检索：本体 auto 会按候选条目
     # 抢先转存整包、绕过插件集数去重和积分上限。护栏失败整轮
     # 停，不在本体可能自动转存时继续。
@@ -3171,9 +3171,9 @@ def chase_fix(params, context=None):
     cands = _rows(req(
         '/api/media/subscriptions/candidates?limit=300')) if any(
             s.get('enabled') for s in subs.values()) else []
-    # 来源总超时45秒（从整轮开始算，含Re0检索）：慢路不阻塞，超时跳过该路先返回
+    # 来源总超时30秒（从整轮开始算，含Re0检索）：慢路不阻塞，超时跳过该路先返回
     import time as _t2
-    _deadline = search_started + 45
+    _deadline = search_started + 30
     def _fut_result(fut, label):
         try:
             return fut.result(timeout=max(1, _deadline - _t2.time()))
@@ -6180,6 +6180,57 @@ _ALL_CHECK_LOCK = None
 _ALL_CHECK_STARTED = 0
 
 
+
+def _has_recent_running(context, within=300):
+    """跨进程防重复：页面动作在子进程里跑，进程内锁跨轮次无效，
+    以历史里未过期的 running 记录为准。"""
+    import json, time
+    try:
+        path = Path((context or {}).get('data_dir') or '.') / 'chase_history.json'
+        rows = json.loads(path.read_text(encoding='utf-8'))
+        now = int(time.time())
+        return any(isinstance(r, dict) and r.get('status') == 'running'
+                   and now - int(r.get('at') or 0) <= within
+                   for r in rows if isinstance(rows, list))
+    except Exception:
+        return False
+
+
+def _spawn_detached(job_params, context, fail_label):
+    """检查改独立子进程跑：页面动作 runner 返回后子进程退出，
+    进程内 daemon 线程会被杀（23:41 实测零检索请求卡检查中）。
+    脱离会话 spawn，runner 退出不影响；失败写回同一条记录。"""
+    import json, os, subprocess, sys
+    data_dir = Path((context or {}).get('data_dir') or '.')
+    data_dir.mkdir(parents=True, exist_ok=True)
+    rid = job_params.get('_history_run_id') or 'job'
+    job_path = data_dir / ('chase_job_%s.json' % rid)
+    ctx = {k: (context or {}).get(k) for k in ('data_dir', 'plugin_dir')}
+    atomic(job_path, json.dumps(
+        {'params': job_params, 'context': ctx, 'fail_label': fail_label},
+        ensure_ascii=False).encode(), 0o600)
+    plugin_py = Path((context or {}).get('plugin_dir') or '/nonexistent') / 'plugin.py'
+    if not plugin_py.is_file():
+        raise RuntimeError('插件目录无 plugin.py，回退线程')
+    boot = (
+        "import importlib.util, json, sys, pathlib\n"
+        "job_path = pathlib.Path(sys.argv[2])\n"
+        "job = json.loads(job_path.read_text(encoding='utf-8'))\n"
+        "spec = importlib.util.spec_from_file_location('chase_plugin', sys.argv[1])\n"
+        "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)\n"
+        "try:\n"
+        "    mod.run(job['params'], job['context'])\n"
+        "except Exception as exc:\n"
+        "    mod._record_history(job['context'], job['fail_label'] + '：%s' % exc,"
+        " run_id=job['params'].get('_history_run_id'))\n"
+        "finally:\n"
+        "    job_path.unlink(missing_ok=True)\n")
+    subprocess.Popen(
+        [sys.executable, '-c', boot, str(plugin_py), str(job_path)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+
+
 def _submit_all(params, context):
     """全部检查：所有追更中订阅（暂停/完结停止不查）后台
     线程跑，页面秒回防请求超时；结果写追更记录。重复点击
@@ -6187,6 +6238,8 @@ def _submit_all(params, context):
     global _ALL_CHECK_LOCK, _ALL_CHECK_STARTED
     import threading, time
     _expire_stale_history(context)
+    if _has_recent_running(context):
+        return '全部检查正在运行，请稍后看追更记录（不会重复跑）'
     if _ALL_CHECK_LOCK is None:
         _ALL_CHECK_LOCK = threading.Lock()
     if not _ALL_CHECK_LOCK.acquire(blocking=False):
@@ -6226,17 +6279,18 @@ def _submit_all(params, context):
         context, '全部检查中：%s，%s' % (titles, _checking_text(params)),
         status='running')
 
-    def _bg():
-        try:
-            run(job_params, context)
-        except Exception as exc:
-            _record_history(context, '全部检查失败：%s' % exc,
-                            run_id=job_params.get('_history_run_id'))
-        finally:
-            _all_lock.release()
-
-    threading.Thread(target=_bg, daemon=True,
-                     name='chase-all-check').start()
+    try:
+        _spawn_detached(job_params, context, '全部检查失败')
+    except Exception:
+        def _bg():
+            try:
+                run(job_params, context)
+            except Exception as exc:
+                _record_history(context, '全部检查失败：%s' % exc,
+                                run_id=job_params.get('_history_run_id'))
+        threading.Thread(target=_bg, daemon=True,
+                         name='chase-all-check').start()
+    _all_lock.release()
     return ('已开始全部检查：%d部追更中（暂停/完结停止不查），'
             '后台运行中，结果看追更记录' % len(active))
 
@@ -6253,6 +6307,8 @@ def _submit_manual(params, context, only_sub=None, title=''):
     global _CHECK_LOCKS_GUARD
     import threading, time
     _expire_stale_history(context)
+    if _has_recent_running(context):
+        return '检查正在运行，结果看追更记录（不会重复跑）'
     if _CHECK_LOCKS_GUARD is None:
         _CHECK_LOCKS_GUARD = threading.Lock()
     with _CHECK_LOCKS_GUARD:
@@ -6274,17 +6330,18 @@ def _submit_manual(params, context, only_sub=None, title=''):
     job_params['_history_run_id'] = _record_history(
         context, '%s检查中，%s' % (name, _checking_text(params)), status='running')
 
-    def _bg():
-        try:
-            run(job_params, context)
-        except Exception as exc:
-            _record_history(context, '立即检查%s失败：%s' % (name, exc),
-                            run_id=job_params.get('_history_run_id'))
-        finally:
-            lock.release()
-
-    threading.Thread(target=_bg, daemon=True,
-                     name='chase-check-%s' % only_sub).start()
+    try:
+        _spawn_detached(job_params, context, '立即检查%s失败' % name)
+    except Exception:
+        def _bg():
+            try:
+                run(job_params, context)
+            except Exception as exc:
+                _record_history(context, '立即检查%s失败：%s' % (name, exc),
+                                run_id=job_params.get('_history_run_id'))
+        threading.Thread(target=_bg, daemon=True,
+                         name='chase-check-%s' % only_sub).start()
+    lock.release()
     return '已开始检查%s，后台运行中，结果看追更记录' % name
 
 
