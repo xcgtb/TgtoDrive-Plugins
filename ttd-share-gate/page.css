@@ -62,3 +62,32 @@ border:1px solid var(--sp-line);border-radius:14px;font-size:14px;white-space:pr
 .sp-once{grid-column:1/-1;padding:12px 0}
 .sp-once summary{font-weight:600;font-size:14.5px;cursor:pointer}
 .sp-once .sp-field:last-child{border-bottom:0;padding-bottom:0}
+
+/* 表单优雅交互：iOS toggle / sticky 操作条 / 焦点环，与本体原生字号间距一致 */
+.sp-field input:focus-visible,.sp-field select:focus-visible,.sp-btn:focus-visible,
+.sp-once summary:focus-visible{outline:2px solid var(--sp-primary);outline-offset:1px}
+.sp-field label.sp-toggle{display:block;margin:0}
+.sp-toggle{position:relative;flex:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.sp-toggle input{position:absolute;opacity:0;width:1px;height:1px;margin:0}
+.sp-track{display:block;width:51px;height:31px;border-radius:999px;
+background:color-mix(in srgb,var(--ttd-text,#e2e8f0) 18%,transparent);
+transition:background .2s ease}
+.sp-thumb{display:block;width:27px;height:27px;margin:2px;border-radius:50%;background:#fff;
+box-shadow:0 1px 3px rgba(0,0,0,.3);transition:transform .2s ease}
+.sp-toggle input:checked + .sp-track{background:#34c759}
+.sp-toggle input:checked + .sp-track .sp-thumb{transform:translateX(20px)}
+.sp-toggle input:focus-visible + .sp-track{outline:2px solid var(--sp-primary);outline-offset:2px}
+.sp-pill{display:inline-block;padding:1px 10px;border-radius:999px;font-size:13px;font-weight:600;
+background:color-mix(in srgb,#f59e0b 14%,transparent);
+border:1px solid color-mix(in srgb,#f59e0b 35%,transparent)}
+.sp-pill.ok{background:color-mix(in srgb,#22c55e 14%,transparent);
+border-color:color-mix(in srgb,#22c55e 35%,transparent)}
+.sp-btns{position:sticky;bottom:12px;z-index:20;align-items:center;
+padding:10px 12px;border:1px solid var(--sp-line);border-radius:16px;
+background:color-mix(in srgb,var(--ttd-bg,#0b1220) 86%,transparent);
+backdrop-filter:blur(14px) saturate(1.4);-webkit-backdrop-filter:blur(14px) saturate(1.4);
+box-shadow:0 8px 24px rgba(0,0,0,.25)}
+.sp-btn{transition:opacity .15s ease,background .15s ease}
+.sp-btn:disabled{cursor:default}
+@media(prefers-reduced-motion:reduce){
+.sp-track,.sp-thumb,.sp-btn{transition:none}}

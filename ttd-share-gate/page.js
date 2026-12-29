@@ -35,7 +35,8 @@ function fieldHtml(f, values) {
   if (f.type === 'boolean') {
     return '<div class="sp-field sp-switch"><div><label>' + esc(f.label) + '</label>' +
       (f.help ? '<div class="help">' + esc(f.help) + '</div>' : '') + '</div>' +
-      '<input type="checkbox" id="f-' + f.name + '"' + (v ? ' checked' : '') + '></div>';
+      '<label class="sp-toggle"><input type="checkbox" id="f-' + f.name + '"' +
+      (v ? ' checked' : '') + '><span class="sp-track"><span class="sp-thumb"></span></span></label></div>';
   }
   let input;
   if (f.type === 'select') {
@@ -89,7 +90,8 @@ async function load() {
     const open = onceOpen || !String(values.staging_folder_id || '').trim();
     $('#sp-form').innerHTML =
       '<div class="sp-field sp-token"><label>OpenAPI令牌</label><div>' +
-      (saved.token ? '已保存' : '未填') +
+      '<span class="sp-pill' + (saved.token ? ' ok' : '') + '">' +
+      (saved.token ? '已保存' : '未填') + '</span>' +
       '<span class="help">只在实用工具填，侧栏不改。</span></div></div>' +
       main.map((f) => fieldHtml(f, values)).join('') +
       '<details class="sp-once" id="sp-once"' + (open ? ' open' : '') +
