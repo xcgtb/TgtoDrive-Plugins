@@ -1,5 +1,5 @@
 'use strict';
-const CONFIG = {"fields": [{"name": "api_key", "label": "聚影个人 API Key（X-API-Key）", "type": "password", "help": "聚影个人首页验证邮箱后查看，只存本机，勿分享。", "secret": true}, {"name": "enable_115", "label": "启用 115 资源", "type": "boolean"}, {"name": "enable_guangya", "label": "启用光鸭资源", "type": "boolean"}, {"name": "enable_magnet", "label": "启用磁力 / 电驴资源（离线转存）", "type": "boolean", "help": "磁力/电驴交给本体离线转存。"}, {"name": "auto_checkin", "label": "每日自动签到", "type": "boolean", "help": "到签到时间自动签，没建心跳时用插件顺带补签。"}, {"name": "checkin_time", "label": "签到时间（北京时间）", "type": "text", "help": "HH:MM，心跳计划 */5 * * * *。"}, {"name": "notify_checkin", "label": "签到机器人通知", "type": "boolean", "help": "签到后机器人推送，需填下方令牌。"}, {"name": "ttd_token", "label": "TTD OpenAPI 令牌（仅签到通知用，可选）", "type": "password", "help": "仅签到通知用，勿分享。", "secret": true}], "buttons": [{"action": "test", "label": "测试连接", "saveFirst": true}, {"action": "checkin", "label": "立即签到", "saveFirst": true}, {"action": "notify_test", "label": "通知测试", "saveFirst": true}]};
+const CONFIG = {"fields": [{"name": "api_key", "label": "聚影个人 API Key（X-API-Key）", "type": "password", "help": "聚影个人首页验证邮箱后查看，只存本机，勿分享。", "secret": true}, {"name": "enable_115", "label": "启用 115 资源", "type": "boolean"}, {"name": "enable_guangya", "label": "启用光鸭资源", "type": "boolean"}, {"name": "enable_magnet", "label": "启用磁力资源（离线转存）", "type": "boolean", "help": "磁力离线到下方目标网盘（频道指定时可到 123）。"}, {"name": "enable_ed2k", "label": "启用 ED2K 资源（离线转存）", "type": "boolean", "help": "ED2K 离线到下方目标网盘（115/光鸭）。"}, {"name": "ed2k_target", "label": "ED2K/磁力 离线到", "type": "select", "help": "探索/机器人搜片离线到的网盘；频道监控按频道目标网盘。", "options": [{"label": "115", "value": "115"}, {"label": "光鸭", "value": "guangya"}]}, {"name": "auto_checkin", "label": "每日自动签到", "type": "boolean", "help": "启用插件后心跳每 5 分钟自动触发，到点签、当天已签跳过，不用建定时计划。"}, {"name": "checkin_time", "label": "签到时间（北京时间）", "type": "text", "help": "HH:MM（北京时间），自动心跳 */5 * * * *。"}, {"name": "notify_checkin", "label": "签到机器人通知", "type": "boolean", "help": "签到后机器人推送，需填下方令牌。"}, {"name": "ttd_token", "label": "TTD OpenAPI 令牌（仅签到通知用，可选）", "type": "password", "help": "仅签到通知用，勿分享。", "secret": true}], "buttons": [{"action": "test", "label": "测试连接", "saveFirst": true}, {"action": "checkin", "label": "立即签到", "saveFirst": true}, {"action": "notify_test", "label": "通知测试", "saveFirst": true}]};
 const root = TTD.root;
 const $ = (s) => root.querySelector(s);
 const esc = (x) => String(x == null ? '' : x).replace(/[&<>"']/g, (k) =>
@@ -132,14 +132,3 @@ CONFIG.buttons.forEach((b) => {
 });
 load();
 
-$('#sp-copy-cron').addEventListener('click', async (ev) => {
-  const btn = ev.currentTarget;
-  try { await navigator.clipboard.writeText('*/5 * * * *'); }
-  catch (e) {
-    const t = document.createElement('textarea');
-    t.value = '*/5 * * * *'; document.body.appendChild(t);
-    t.select(); document.execCommand('copy'); t.remove();
-  }
-  btn.textContent = '已复制 ✓';
-  setTimeout(() => { btn.textContent = '复制'; }, 2000);
-});

@@ -5,10 +5,16 @@
 - 影视探索只读检索：/api/read/v1/movies/ + /api/read/v1/movie/<id>/resources/，
   映射 115 / 光鸭分享链接及磁力 / 电驴离线链接，绝不执行上传、发布等写入。
 - 转发识别：jying.top/movie/<id> 链接命中后按目标网盘识别公开资源。
-- 机器人命令：/juying 片名 只读检索返回条目，点选后本体才转存。
+- 机器人命令：/juying 片名 只读检索返回待解析条目（link_type=resolve
+  + slug + provider + points_known/unlock_points=0/is_unlocked，磁力/ED2K
+  provider 填离线目标，夸克/百度不进命令），点选后本体回调顶层同步
+  resolve_resource 解 slug 回查直链/离线条目再转存；manifest 声明
+  media_sources resolve、heartbeat */5 与基础配置设置卡（同一份设置，
+  API Key 不进卡），message_patterns 为完整小写域名+路径末尾 *。
 - 每日签到与机器人通知：/api/key/v1/checkin/stats/、POST /api/key/v1/checkin/do/。
 公开接口文档：https://jying.top/api-developer-guide
 """
+import base64
 import contextlib
 import fcntl
 import hashlib
@@ -474,6 +480,113 @@ def _share_provider(item, url):
     return pan[1] if pan and pan[0] == "share" else ""
 
 
+def _bool(params, name, default=True):
+    v = (params or {}).get(name, default)
+    if isinstance(v, str):
+        return v.strip().lower() in ("true", "1", "yes", "on")
+    return default if v is None else bool(v)
+
+
+def _offline_target(params, override=None):
+    """离线目标网盘：指定（频道/检索）优先，否则设置 ed2k_target。"""
+    override = _canonical_provider(override)
+    if override in ("115", "guangya", "123"):
+        return override
+    t = _canonical_provider((params or {}).get("ed2k_target"))
+    return t if t in ("115", "guangya") else "115"
+
+
+def _offline_enabled(params, kind):
+    # enable_ed2k 为 v1.1.9 新增分开开关；旧设置只有 enable_magnet
+    # （原「磁力/电驴」合一）时 ED2K 跟随它，不擅自重新开启。
+    if kind == "ed2k" and "enable_ed2k" not in (params or {}):
+        return _bool(params, "enable_magnet", True)
+    return _bool(params, "enable_" + kind, True)
+
+
+def _slug_cache_path(params, context):
+    return _scoped_path(context, "slug_cache.json", params=params)
+
+
+def _make_slug(movie_id, resource_id, link, code, params, context):
+    """待解析条目 slug（1-160 字符，自包含定位信息）。
+
+    有影片+资源 ID 编码 ID（j1.），resolve 回查资源列表还原直链；
+    无 ID 短直链 base64 编码进 slug（j0.），长直链落本地缓存（j2.，
+    按 Key 隔离）slug 只带哈希。"""
+    if movie_id not in (None, "") and resource_id not in (None, ""):
+        slug = "j1.%s.%s" % (movie_id, resource_id)
+        if len(slug) <= 160:
+            return slug
+    raw = json.dumps({"l": link, "c": code or ""},
+                     ensure_ascii=False).encode("utf-8")
+    slug = "j0." + base64.urlsafe_b64encode(raw).decode().rstrip("=")
+    if len(slug) <= 160:
+        return slug
+    key = hashlib.sha256(link.encode("utf-8")).hexdigest()[:24]
+    if not (context or {}).get("data_dir"):
+        return "j2." + key  # 无数据目录不落缓存，resolve 回退条目直链
+    try:
+        def _put(cache):
+            if not isinstance(cache, dict):
+                cache = {}
+            cache[key] = {"l": link, "c": code or ""}
+            if len(cache) > 500:
+                for k in list(cache)[:100]:
+                    cache.pop(k, None)
+            return cache
+        _update_json(_slug_cache_path(params, context), {}, _put)
+    except Exception:
+        pass
+    return "j2." + key
+
+
+def _decode_slug(slug, params, context):
+    """slug -> (link, code)；解不出返回 ("", "")，由调用方回退条目直链。
+
+    j1. 回查影片资源列表按资源 ID 还原（走 _retry_api，冷静期/429
+    不重试的保护照常）；j0. 本地解码；j2. 读本地缓存。"""
+    slug = str(slug or "").strip()
+    try:
+        if slug.startswith("j0."):
+            body = slug[3:]
+            body += "=" * (-len(body) % 4)
+            data = json.loads(base64.urlsafe_b64decode(body))
+            return str(data.get("l") or ""), str(data.get("c") or "")
+        if slug.startswith("j2."):
+            if not (context or {}).get("data_dir"):
+                return "", ""
+            cache = _load_json(_slug_cache_path(params, context), {})
+            data = (cache.get(slug[3:]) or {}) if isinstance(cache, dict) else {}
+            return str(data.get("l") or ""), str(data.get("c") or "")
+        if slug.startswith("j1."):
+            _, movie_id, resource_id = slug.split(".", 2)
+            key = _api_key(params, context)
+            if not key:
+                return "", ""
+            res = _retry_api(
+                "GET", READ_MOVIE_RESOURCES % urllib.parse.quote(movie_id),
+                key, timeout=7, context=context)
+            resources, failure = _extract_list(
+                res, "resources", "results", "items")
+            if failure:
+                return "", ""
+            for r in resources:
+                if not isinstance(r, dict):
+                    continue
+                if str(_pick(r, "id", "resource_id", "pk") or "") != resource_id:
+                    continue
+                link = str(_pick(r, "share_link", "link", "url",
+                                 "share_url") or "").strip()
+                code = _clean_text(_pick(
+                    r, "extract_code", "extraction_code", "access_code",
+                    "code", "password"), 40)
+                return link, code
+    except Exception:
+        return "", ""
+    return "", ""
+
+
 def _clean_text(v, limit=240):
     return str(v or "").strip().replace("\r", " ").replace("\n", " ")[:limit]
 
@@ -694,25 +807,36 @@ def _resource_title(movie_title, r, spec=None):
     return " ".join(parts)[:500] or "聚影资源"
 
 
-def _map_resource(r, movie_title, params, require_provider=False):
-    """返回 (item, provider)；分享条目写规范 provider，光鸭裸链接+password。"""
+def _map_resource(r, movie_title, params, require_provider=False,
+                  movie_id=None, context=None, want_provider=""):
+    """返回 (item, provider)；分享条目写规范 provider，光鸭裸链接+password。
+
+    离线条目 provider 返回空（类型字段标 magnet/ed2k），离线目标写
+    target_provider：指定网盘（频道/检索）优先，否则 ed2k_target 设置；
+    ED2K 不落 123。夸克/百度等 _pan_of 认不出直接过滤，不进任何结果。
+    item 带 slug 供机器人命令待解析形态用，影视探索返回前剥掉。"""
     pan = _pan_of(r)
     if not pan:
         return None
     kind, provider, _pan_label = pan
+    link = str(_pick(r, "share_link", "link", "url", "share_url") or "").strip()
+    want = _canonical_provider(want_provider)
     if kind == "offline":
-        if not params.get("enable_magnet", True):
+        typ = "ed2k" if ED2K_RE.match(link.lower()) else "magnet"
+        if not _offline_enabled(params, typ):
+            return None
+        if typ == "ed2k" and want == "123":
             return None
     else:
-        if provider == "115" and not params.get("enable_115", True):
+        if provider == "115" and not _bool(params, "enable_115", True):
             return None
-        if provider == "guangya" and not params.get("enable_guangya", True):
+        if provider == "guangya" and not _bool(params, "enable_guangya", True):
             return None
     if require_provider and not provider:
         return None
-    link = str(_pick(r, "share_link", "link", "url", "share_url") or "").strip()
     spec = _extract_specs(r)
-    code = _clean_text(_pick(r, "extraction_code", "access_code", "code"), 40)
+    code = _clean_text(_pick(r, "extract_code", "extraction_code",
+                             "access_code", "code"), 40)
     if kind == "share":
         link, code = _normalize_share(link, provider, code)
     item = {"title": _resource_title(movie_title, r, spec), "url": link}
@@ -730,7 +854,10 @@ def _map_resource(r, movie_title, params, require_provider=False):
         item["link_type"] = "offline"
         item["resource_type"] = typ
         item["pan_type"] = typ
-        item["target_provider"] = "115"
+        item["target_provider"] = _offline_target(params, want or None)
+    item["slug"] = _make_slug(
+        movie_id, _pick(r, "id", "resource_id", "pk"), link,
+        code if kind == "share" else "", params, context)
     if code:
         item["password"] = code
     size = _clean_text(_pick(r, "file_size", "size"), 40)
@@ -841,12 +968,14 @@ def _conflict_filtered(rows, query):
 
 
 def _mode_of(params):
-    return ("115" if params.get("enable_115", True) else "") + \
-           ("gy" if params.get("enable_guangya", True) else "") + \
-           ("off" if params.get("enable_magnet", True) else "")
+    return ("115" if _bool(params, "enable_115", True) else "") + \
+           ("gy" if _bool(params, "enable_guangya", True) else "") + \
+           ("mag" if _offline_enabled(params, "magnet") else "") + \
+           ("ed2k" if _offline_enabled(params, "ed2k") else "") + \
+           _offline_target(params)
 
 
-def search_resources(query, params, context):
+def search_resources(query, params, context, keep_slug=False):
     """只读检索：先搜影片，再取有效资源列表；不执行任何写入或解锁。
 
     缓存键含片名/年份/类型/别名/网盘/开关并按 Key 隔离；正常缓存
@@ -861,14 +990,27 @@ def search_resources(query, params, context):
     title = str(query.get("title") or "").strip()
     if not title:
         return {"items": []}
-    if not (params.get("enable_115", True) or params.get("enable_guangya", True)
-            or params.get("enable_magnet", True)):
+    if not (_bool(params, "enable_115", True)
+            or _bool(params, "enable_guangya", True)
+            or _offline_enabled(params, "magnet")
+            or _offline_enabled(params, "ed2k")):
         return {"items": []}
     provider = _canonical_provider(query.get("provider"))
-    if provider == "115" and not params.get("enable_115", True):
+    if provider == "115" and not _bool(params, "enable_115", True) \
+            and not (_offline_enabled(params, "magnet")
+                     or _offline_enabled(params, "ed2k")):
         return {"items": []}
-    if provider == "guangya" and not params.get("enable_guangya", True):
+    if provider == "guangya" and not _bool(params, "enable_guangya", True) \
+            and not (_offline_enabled(params, "magnet")
+                     or _offline_enabled(params, "ed2k")):
         return {"items": []}
+
+    def _out(items, **extra):
+        # slug 只给机器人命令待解析形态；影视探索条目保持直链形态
+        if not keep_slug:
+            items = [{k: v for k, v in i.items() if k != "slug"}
+                     if isinstance(i, dict) else i for i in items]
+        return {"items": items, **extra}
     deadline = time.time() + SEARCH_BUDGET
     _maybe_checkin(params, context, deadline=deadline)
 
@@ -887,14 +1029,14 @@ def search_resources(query, params, context):
         hit = {}
     hit_age = time.time() - hit.get("at", 0)
     if hit.get("items") is not None and hit_age < CACHE_TTL:
-        return {"items": hit["items"]}
+        return _out(hit["items"])
     stale = hit.get("items") if hit.get("items") is not None \
         and hit_age < STALE_TTL else None
     try:
         _check_cooldown(context, key)
     except JuyingError:
         if stale is not None:
-            return {"items": stale, "stale": True}  # 冷静期只读缓存不发请求
+            return _out(stale, stale=True)  # 冷静期只读缓存不发请求
         raise
 
     try:
@@ -902,14 +1044,14 @@ def search_resources(query, params, context):
                           key, timeout=7, context=context, deadline=deadline)
     except JuyingError:
         if stale is not None:
-            return {"items": stale, "stale": True}
+            return _out(stale, stale=True)
         raise
     rows, failure = _extract_list(data, "results", "items")
     if failure:
         # R9：业务失败/缺字段不是可信空结果，不写负缓存；
         # 有旧缓存兜底，否则按接口失败抛出，下次重搜能恢复。
         if stale is not None:
-            return {"items": stale, "stale": True}
+            return _out(stale, stale=True)
         raise JuyingError("business_error",
                           "聚影影片列表返回失败：%s" % failure)
     rows = _conflict_filtered(rows, query)
@@ -935,9 +1077,9 @@ def search_resources(query, params, context):
             if e.code == "api_key_cooldown" or "429" in str(e.code):
                 # 限流/冷静期立即停止发请求；已有结果照常返回不缓存
                 if items:
-                    return {"items": items[:100]}
+                    return _out(items[:100])
                 if stale is not None:
-                    return {"items": stale, "stale": True}
+                    return _out(stale, stale=True)
                 raise
             failures += 1  # 单部失败不影响剩余候选，但结果不完整
             continue
@@ -950,12 +1092,14 @@ def search_resources(query, params, context):
         for r in resources:
             if not isinstance(r, dict):
                 continue
-            mapped = _map_resource(r, mtitle, params,
-                                   require_provider=bool(provider))
+            mapped = _map_resource(r, mtitle, params, movie_id=mid,
+                                   context=context,
+                                   want_provider=provider)
             if not mapped:
                 continue
             item, item_provider = mapped
-            if provider and item_provider != provider:
+            effective = item_provider or item.get("target_provider") or ""
+            if provider and effective != provider:
                 continue
             sig = (item["url"], item.get("password") or "")
             if sig in seen:
@@ -971,9 +1115,9 @@ def search_resources(query, params, context):
         # 部分成功/全部失败不写缓存：空列表不是可信空结果，
         # 下次重搜能恢复；有旧缓存优先兜底并标注 stale。
         if items:
-            return {"items": items}
+            return _out(items)
         if stale is not None:
-            return {"items": stale, "stale": True}
+            return _out(stale, stale=True)
         return {"items": []}
     def _put(cache):
         if not isinstance(cache, dict):
@@ -987,7 +1131,7 @@ def search_resources(query, params, context):
         _update_json(cache_path, {}, _put)
     except OSError:
         pass
-    return {"items": items}
+    return _out(items)
 
 
 def _cooldown_left(context, api_key):
@@ -1003,8 +1147,9 @@ def _cooldown_left(context, api_key):
 def handle_command(command, args, context):
     """机器人 /juying 片名 只读检索（对齐栖影 /hdhaven）。
 
-    context 带 read_only=True、max_points=0：只返回公开资源条目
-    （聚影无积分解锁，unlock_points=0），绝不转存、不顺带补签；
+    context 带 read_only=True、max_points=0：只返回待解析资源条目
+    （link_type=resolve+slug+provider，聚影无积分解锁，
+    points_known/unlock_points=0/is_unlocked），绝不转存、不顺带补签；
     用户在机器人点选后本体才按条目链接转存/离线。没填 Key 回
     unauthorized+明确提示；冷静期/限流回 rate_limited+retry_after
     不发请求、不重试，现有缓存/间隔/单轮上限保护照常生效。
@@ -1029,7 +1174,7 @@ def handle_command(command, args, context):
              "title": title, "aliases": [], "tmdb_id": None,
              "media_type": "", "year": "", "season": None,
              "episode": None, "provider": ""},
-            params, context)
+            params, context, keep_slug=True)
     except JuyingError as e:
         code = str(e.code or "")
         if code in ("invalid_api_key", "api_key_disabled",
@@ -1052,32 +1197,56 @@ def handle_command(command, args, context):
         return result
     items = []
     for it in ((result or {}).get("items") or [])[:100]:
-        if isinstance(it, dict):
-            # 复制条目再标价，缓存里的原条目不污染；link_type=resolve
-            # 让本体点选时回调 resolve_resource 统一转存/回执
-            pan = _pan_of(it)
-            provider = _share_provider(it, it.get("url")) or (
-                pan[1] if pan else "") or (
-                "115" if params.get("enable_115", True) else "guangya")
-            items.append({**it, "link_type": "resolve",
-                          "provider": provider,
-                          "unlock_points": 0, "points_known": True})
+        if not isinstance(it, dict):
+            continue
+        # 待解析资源形态（本体命令校验 slug 1-160 + provider 为
+        # 115/123/guangya）：分享 provider 为分享网盘，磁力/ED2K
+        # provider 填离线目标；夸克/百度等认不出目标的不进命令结果。
+        # 复制条目再标价，缓存里的原条目不污染。
+        url = str(it.get("url") or "")
+        if MAGNET_RE.match(url) or ED2K_RE.match(url):
+            provider = _canonical_provider(
+                it.get("target_provider") or it.get("provider"))
+            if provider not in ("115", "guangya", "123") or (
+                    ED2K_RE.match(url) and provider == "123"):
+                provider = _offline_target(params)
+        else:
+            provider = _share_provider(it, url)
+        if provider not in ("115", "guangya", "123"):
+            continue
+        slug = str(it.get("slug") or "")
+        if not 1 <= len(slug) <= 160:
+            slug = _make_slug(None, None, url,
+                              it.get("password") or "", params, context)
+        items.append({**it, "link_type": "resolve", "slug": slug,
+                      "provider": provider, "target_provider": provider,
+                      "unlock_points": 0, "points_known": True,
+                      "is_unlocked": True})
     return {"items": items}
 
 
 def resolve_resource(item, action, context):
-    """点选确认后回公开链接：聚影无积分解锁，检索已拿到链接，
-    不再打接口（不吃额度、不触发限流），points_spent 恒 0。
-    磁力/电驴按离线协议交本体提交，复制只回链接。"""
+    """顶层同步 resolve（manifest media_sources resolve:true）。
+
+    点选确认后解 slug 回查直链/离线条目（j1. 回查资源列表、j0./j2.
+    本地还原，解不出回退条目自带直链）；聚影无积分解锁，
+    points_spent 恒 0。磁力/电驴按离线协议交本体提交（provider 为
+    离线目标，ED2K 不落 123），复制只回链接；分享回 share_url，
+    光鸭裸链接+password 本体拼 code=。"""
     item = item or {}
-    url = str(item.get("url") or item.get("share_url")
-              or item.get("link") or "").strip()
+    params = _ctx_params(None, context or {})
+    url, slug_code = _decode_slug(item.get("slug"), params, context)
+    if not url:
+        url = str(item.get("url") or item.get("share_url")
+                  or item.get("link") or "").strip()
     if not url:
         raise RuntimeError("资源链接缺失，重新检索再转存。")
     if MAGNET_RE.match(url) or ED2K_RE.match(url):
-        provider = _canonical_provider(item.get("provider"))
-        if provider not in ("115", "guangya"):
-            provider = "115"
+        provider = _canonical_provider(
+            item.get("provider") or item.get("target_provider"))
+        if provider not in ("115", "guangya", "123") or (
+                ED2K_RE.match(url) and provider == "123"):
+            provider = _offline_target(params)
         if action == "copy_link":
             return {"share_url": url, "link_type": "offline",
                     "points_spent": 0}
@@ -1085,8 +1254,9 @@ def resolve_resource(item, action, context):
                 "link": url, "points_spent": 0}
     # 分享回传规范 provider；光鸭裸链接+password，本体拼 code=
     provider = _share_provider(item, url)
-    code = str(item.get("password") or item.get("access_code")
-               or item.get("extraction_code") or "").strip()
+    code = slug_code or str(item.get("password") or item.get("access_code")
+                            or item.get("extraction_code")
+                            or item.get("extract_code") or "").strip()
     url, code = _normalize_share(url, provider, code)
     out = {"share_url": url, "points_spent": 0}
     if provider:
@@ -1129,26 +1299,47 @@ def handle_message(message, context):
         return {"claimed": True,
                 "summary": "已识别聚影影片链接，查询资源失败（%s），未转存。"
                            % failure}
+    chosen = None  # (rank, item, effective_provider) 分享优先于离线
     for r in resources:
         if not isinstance(r, dict):
             continue
-        mapped = _map_resource(r, "", params, require_provider=True)
+        mapped = _map_resource(r, "", params, movie_id=m.group(1),
+                               context=context, want_provider=want)
         if not mapped:
             continue
         item, provider = mapped
-        if want and provider != want:
+        effective = provider or item.get("target_provider") or ""
+        if want and effective != want:
             continue
-        # 公开资源直接给出 provider + share_url，无需解锁；
-        # 光鸭裸链接+password，本体拼 code=
-        share_url, share_code = _normalize_share(
-            item["url"], provider, item.get("password") or "")
-        out = {"provider": provider, "share_url": share_url,
-               "title": item["title"],
-               "resource_type": item.get("resource_type") or provider,
-               "pan_type": item.get("pan_type") or provider,
-               "target_provider": provider}
-        if share_code:
-            out["password"] = share_code
+        if effective not in ("115", "guangya", "123"):
+            continue
+        rank = 0 if provider else 1
+        if chosen is None or rank < chosen[0]:
+            chosen = (rank, item, effective)
+            if rank == 0:
+                break
+    if chosen is not None:
+        _rank, item, provider = chosen
+        if item.get("link_type") == "offline":
+            # 磁力/ED2K 交本体离线提交到目标网盘，统一回执
+            out = {"provider": provider, "link_type": "offline",
+                   "link": item["url"], "share_url": item["url"],
+                   "title": item["title"],
+                   "resource_type": item.get("resource_type") or "",
+                   "pan_type": item.get("pan_type") or "",
+                   "target_provider": provider, "points_spent": 0}
+        else:
+            # 公开资源直接给出 provider + share_url，无需解锁；
+            # 光鸭裸链接+password，本体拼 code=
+            share_url, share_code = _normalize_share(
+                item["url"], provider, item.get("password") or "")
+            out = {"provider": provider, "share_url": share_url,
+                   "title": item["title"],
+                   "resource_type": item.get("resource_type") or provider,
+                   "pan_type": item.get("pan_type") or provider,
+                   "target_provider": provider}
+            if share_code:
+                out["password"] = share_code
         if item.get("size"):
             out["size"] = item["size"]
         if item.get("remark"):
@@ -1308,8 +1499,8 @@ def _remember_checkin_today(context, total_days=None, api_key=None,
 
 
 def _maybe_checkin(params, context, deadline=None):
-    """补签兜底：没建心跳计划时，到签到时间后检索/转发顺带自动补签；
-    当天完全没用插件则不签，要准点签仍建心跳。失败静默不挡主流程，
+    """补签兜底：心跳未跑时，到签到时间后检索/转发顺带自动补签。
+    失败静默不挡主流程，
     30 分钟内不重试，冷静期内不发请求，并发入口靠本地记录抢占只签一次。"""
     try:
         params = _ctx_params(params, context)
@@ -1388,7 +1579,7 @@ def _notify_test(params, context):
 
 def run(params, context):
     params = params or {}
-    action = params.get("action") or "test"
+    action = params.get("action") or "scheduled"  # 心跳无 action 按定时签到
     tone = "success"
     try:
         if action == "checkin":
@@ -1428,6 +1619,8 @@ _PAGE_FIELDS = [
     ('enable_115', 'boolean', True, None),
     ('enable_guangya', 'boolean', True, None),
     ('enable_magnet', 'boolean', True, None),
+    ('enable_ed2k', 'boolean', True, None),
+    ('ed2k_target', 'select', '115', ['115', 'guangya']),
     ('auto_checkin', 'boolean', True, None),
     ('checkin_time', 'text', '00:05', None),
     ('notify_checkin', 'boolean', True, None),
@@ -1482,13 +1675,13 @@ def _page_status(params, context):
     hb = _load_json(_data_dir(context) / "heartbeat.json", {})
     at = hb.get("at") if isinstance(hb, dict) else None
     if at and time.time() - at < 660:
-        lines.append("定时自检 ③心跳计划：正常 ✓（%d 分钟前跑过）"
+        lines.append("定时自检 ③自动心跳：正常 ✓（%d 分钟前跑过）"
                      % max(0, int((time.time() - at) // 60)))
     elif at:
-        lines.append("定时自检 ③心跳计划：%d 分钟没跑 ✗ 检查本体「定时执行」计划是否启用"
+        lines.append("定时自检 ③自动心跳：%d 分钟没跑 ✗ 确认插件已启用"
                      % int((time.time() - at) // 60))
     else:
-        lines.append("定时自检 ③心跳计划：还没建 ✗ 按下方三步建（没建也能用插件时补签）")
+        lines.append("定时自检 ③自动心跳：还没跑，启用插件后等一个心跳周期复看")
     return lines
 
 

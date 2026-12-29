@@ -486,12 +486,12 @@ class TestVersion(unittest.TestCase):
     def test_version_and_cache_doc_aligned(self):
         manifest = json.loads((ROOT / "plugin.json").read_text(
             encoding="utf-8"))
-        self.assertEqual(manifest["version"], "1.1.8")
+        self.assertEqual(manifest["version"], "1.1.9")
         self.assertIn("G od", manifest["author"])
         self.assertIn("执风", manifest["author"])
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("v1.1.8", readme)
-        self.assertIn("ttd-juying-v1.1.8.zip", readme)
+        self.assertIn("v1.1.9", readme)
+        self.assertIn("ttd-juying-v1.1.9.zip", readme)
         self.assertIn("5 分钟缓存", readme)
         self.assertIn("15 分钟", readme)
         self.assertNotIn("2 分钟缓存", readme)
