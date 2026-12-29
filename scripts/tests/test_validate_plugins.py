@@ -77,5 +77,46 @@ class ValidateTest(unittest.TestCase):
             self.assertIn("引用的文件缺失", r.stdout)
 
 
+class MarketIndexPendingTest(unittest.TestCase):
+    """源码升版 zip 未打包时索引滞后只 WARN；zip 已在而索引错仍 FAIL。"""
+
+    def _root_with_index(self, td, with_zip):
+        root = pathlib.Path(td)
+        (root / "releases").mkdir()
+        d = root / "ttd-wheel"
+        d.mkdir()
+        (d / "plugin.json").write_text(json.dumps(
+            {"id": "ttd-wheel", "version": "0.7.11"}))
+        if with_zip:
+            (root / "releases" / "ttd-wheel-v0.7.11.zip").write_bytes(b"zip")
+        (root / "plugins.json").write_text(json.dumps({
+            "schema_version": 1,
+            "plugins": [{
+                "id": "ttd-wheel", "version": "0.7.10",
+                "download_url": "https://github.com/xcgtb/TgtoDrive-Plugins"
+                                "/releases/download/ttd-wheel-v0.7.10"
+                                "/ttd-wheel-v0.7.10.zip",
+                "size": 3, "sha256": "0" * 64}]}))
+        return root
+
+    def _check(self, root):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import validate_plugins
+        validate_plugins.results.clear()
+        validate_plugins.check_market_index(root)
+        return list(validate_plugins.results)
+
+    def test_pending_zip_index_lag_warns_not_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            results = self._check(self._root_with_index(td, with_zip=False))
+            self.assertFalse([r for r in results if r[0] == "FAIL"], results)
+            self.assertTrue([r for r in results if r[0] == "WARN"], results)
+
+    def test_zip_present_index_mismatch_fails(self):
+        with tempfile.TemporaryDirectory() as td:
+            results = self._check(self._root_with_index(td, with_zip=True))
+            self.assertTrue([r for r in results if r[0] == "FAIL"], results)
+
+
 if __name__ == "__main__":
     unittest.main()

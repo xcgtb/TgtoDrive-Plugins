@@ -268,6 +268,10 @@ def check_market_index(root, prepackage=False):
 
     索引缺失是 FAIL（本体缓存过索引后删掉会报错、不走扫描）；版本/sha256/
     download_url 对不上是 FAIL——市场会按索引校验，错了装不上也看不到更新。
+    例外：源码刚升版、当前版本 zip 还没打包/上传时索引必然滞后一版，
+    此时只 WARN（待打包，publish bot 或手动上传后同轮更新索引再严查），
+    否则每次升版提交 validate 必红、红叉失去信号意义。zip 已在 releases
+    而索引对不上仍 FAIL。
     """
     name = "market-index"
     index_path = root / "plugins.json"
@@ -291,15 +295,20 @@ def check_market_index(root, prepackage=False):
         if entry is None:
             report("FAIL", name, "%s 未进市场索引" % pid)
             continue
-        if str(entry.get("version")) != version:
-            report("FAIL", name, "%s 索引版本 %s 与源码 %s 不一致"
-                   % (pid, entry.get("version"), version))
         zname = "%s-v%s.zip" % (pid, version)
+        zpath = root / "releases" / zname
+        # 待打包：当前版本 zip 还不在 releases，索引滞后只 WARN
+        pending = not zpath.exists()
+        level = "WARN" if pending else "FAIL"
+        suffix = "（待打包/待手动上传后更新索引）" if pending else ""
+        if str(entry.get("version")) != version:
+            report(level, name, "%s 索引版本 %s 与源码 %s 不一致%s"
+                   % (pid, entry.get("version"), version, suffix))
         expected_url = ("https://github.com/xcgtb/TgtoDrive-Plugins"
                         "/releases/download/%s-v%s/%s" % (pid, version, zname))
         if entry.get("download_url") != expected_url:
-            report("FAIL", name, "%s download_url 不是固定 tag Release 附件" % pid)
-        zpath = root / "releases" / zname
+            report(level, name, "%s download_url 不是固定 tag Release 附件%s"
+                   % (pid, suffix))
         if zpath.exists():
             data = zpath.read_bytes()
             if entry.get("size") != len(data) or \
@@ -318,8 +327,11 @@ def check_market_index(root, prepackage=False):
             report("WARN" if prepackage else "FAIL", name,
                    "%s releases 有 %d 个包只许留最新：%s" % (pid, len(names), ", ".join(names)))
     if not any(l == "FAIL" and n == name for l, n, _ in results):
-        report("OK", name, "plugins.json 与 %d 个插件当前版本对齐，releases 共 %d 包只留最新"
-               % (len(entries), sum(len(v) for v in by.values())))
+        pending_warn = any(l == "WARN" and n == name for l, n, _ in results)
+        report("OK", name, "plugins.json %s，releases 共 %d 包只留最新"
+               % ("有插件待打包后更新索引" if pending_warn
+                  else "与 %d 个插件当前版本对齐" % len(entries),
+                  sum(len(v) for v in by.values())))
 
 def main(argv=None):
     parser = argparse.ArgumentParser()
