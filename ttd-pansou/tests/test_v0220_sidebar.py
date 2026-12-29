@@ -75,3 +75,9 @@ def test_token_and_base_unchanged():
     assert "_resolve_base" in (ROOT / "plugin.py").read_text()
     st = m.handle_page_action("status", {}, {"params": {"enable_magnet": False}})
     assert "magnet" not in st["enabled_types"] and st["base"]
+
+
+def test_root_readme_synced():
+    root_readme = (ROOT.parent / "README.md").read_text(encoding="utf-8")
+    assert "v0.2.20" in root_readme
+    assert "releases/ttd-pansou-v0.2.20.zip" in root_readme
