@@ -13,15 +13,10 @@ PLUGIN_MANIFEST = {
     "schema_version": 1,
     "id": "strm-incremental-sync",
     "name": "STRM 增量同步触发",
-    "version": "1.2.7",
+    "version": "1.2.11",
     "description": "触发已保存的手动增量组同步 STRM。",
     "author": "β",
     "timeout": 600,
-    "sidebar": {
-        "label": "增量同步", "icon": "🔄", "group": "影视发现", "order": 14,
-        "page_js": "page.js", "page_html": "page.html", "page_css": "page.css",
-        "actions": ["get_settings", "save_settings", "run_now"],
-    },
     "inputs": [
         {
             "name": "provider",
@@ -29,33 +24,91 @@ PLUGIN_MANIFEST = {
             "type": "select",
             "default": "115",
             "options": [
-                {"label": "115 网盘", "value": "115"},
-                {"label": "123 云盘", "value": "123"},
-                {"label": "光鸭云盘", "value": "guangya"},
-            ],
+                {
+                    "label": "115",
+                    "value": "115"
+                },
+                {
+                    "label": "123",
+                    "value": "123"
+                },
+                {
+                    "label": "光鸭",
+                    "value": "guangya"
+                }
+            ]
         },
         {
             "name": "only",
-            "label": "只同步这个目录（可留空）",
+            "label": "只同步目录（可留空）",
             "type": "text",
             "default": "",
-            "help": "空=全部组，填关键词只同步匹配组。",
+            "help": "空=全部，填关键词只同步匹配组。"
         },
         {
             "name": "token",
             "label": "OpenAPI 令牌（必填）",
             "type": "password",
             "default": "",
-            "help": "必填。实用工具 → OpenAPI 创建后填这里。",
+            "help": "实用工具 → OpenAPI 创建。"
         },
         {
             "name": "wait_seconds",
-            "label": "等待同网盘任务结束上限（秒）",
+            "label": "等待上限（秒）",
             "type": "number",
             "default": 300,
-            "help": "整轮共用：同网盘有任务时最多等几秒，0=不等待，上限420。",
-        },
+            "help": "同网盘任务最多等几秒，0=不等待。"
+        }
     ],
+    "entry": "plugin.py",
+    "ui": {
+        "layout": "stack",
+        "components": [
+            {
+                "type": "alert",
+                "style": {
+                    "tone": "warning"
+                },
+                "text": "令牌只在这里填，侧边栏只看已保存/未填状态。"
+            },
+            {
+                "type": "grid",
+                "columns": 2,
+                "children": [
+                    {
+                        "type": "field",
+                        "name": "provider"
+                    },
+                    {
+                        "type": "field",
+                        "name": "only"
+                    },
+                    {
+                        "type": "field",
+                        "name": "token"
+                    },
+                    {
+                        "type": "field",
+                        "name": "wait_seconds"
+                    }
+                ]
+            }
+        ]
+    },
+    "sidebar": {
+        "label": "增量同步",
+        "icon": "🔄",
+        "group": "影视发现",
+        "order": 14,
+        "page_js": "page.js",
+        "page_html": "page.html",
+        "page_css": "page.css",
+        "actions": [
+            "get_settings",
+            "save_settings",
+            "run_now"
+        ]
+    }
 }
 
 POLL_INTERVAL = 3
@@ -435,7 +488,7 @@ def _run_once(params, context, budget_deadline=None, wait_deadline=None,
               skip_unknown=None):
     token = (params.get("token") or "").strip()
     if not token:
-        raise ValueError("OpenAPI 令牌必填：请在插件设置里填写并保存。")
+        raise ValueError("OpenAPI 令牌未填：请到实用工具填写保存。")
 
     provider = (params.get("provider") or "115").strip()
     only = (params.get("only") or "").strip()
@@ -454,7 +507,7 @@ def _run_once(params, context, budget_deadline=None, wait_deadline=None,
     if not groups:
         return {
             "success": False,
-            "message": "当前网盘(%s)没有已保存的「手动增量同步」目录，请先到 TTD「STRM 生成 → 手动增量同步」里添加。" % provider,
+            "message": "当前网盘（%s）没有已保存的「手动增量同步」目录，请先到 TTD「STRM 生成 → 手动增量同步」里添加。" % _provider_label(provider),
         }
 
     # 2) 可选：按目录名 / 源目录 ID / STRM 路径关键词过滤
@@ -553,10 +606,26 @@ def _run_once(params, context, budget_deadline=None, wait_deadline=None,
     return out
 
 
+def _provider_label(provider):
+    """网盘文案按 manifest 选项动态取，不写死来源名。"""
+    for field in PLUGIN_MANIFEST["inputs"]:
+        if field.get("name") == "provider":
+            for opt in field.get("options") or []:
+                if opt.get("value") == provider:
+                    return opt.get("label") or provider
+    return provider or "115"
+
+
+def _token_saved(params):
+    return bool(str((params or {}).get("token") or "").strip())
+
+
 def _page_status(params, context):
-    has = bool((params.get("token") or "").strip())
-    return ["网盘 %s · 令牌%s" % (params.get("provider") or "115",
-                                   "已配置" if has else "未配置")]
+    # 令牌只在实用工具配，侧栏只显性标注已保存/未填，不回显值
+    return ["网盘 %s · 令牌%s" % (
+        _provider_label(params.get("provider") or "115"),
+        "已保存 ✓" if _token_saved(params)
+        else "未填 ✗，到实用工具填写")]
 
 
 def _page_extra(action, payload, context):
@@ -565,16 +634,21 @@ def _page_extra(action, payload, context):
     params = _page_params(context)
     token = str(params.get("token") or "").strip()
     if not token:
-        raise ValueError("先填 OpenAPI 令牌并保存。")
+        raise ValueError("OpenAPI 令牌未填：请到实用工具填写保存。")
     base_url = (os.environ.get("TGTO_OPENAPI_BASE_URL") or "").strip() \
         or "http://127.0.0.1:12366"
     _request("POST", "/api/toolbox/plugins/strm-incremental-sync/run",
              base_url, token, {"params": params, "save_settings": False})
-    return {"message": "已提交增量同步，稍后在插件运行记录看结果。"}
+    return {"message": "已提交%s增量同步，稍后在插件运行记录看结果。"
+            % _provider_label(params.get("provider") or "115"),
+            "token_saved": True,
+            "status": _page_status(params, context)}
 
 
 # ---------- 侧边栏设置页（与插件表单同一份 settings.json） ----------
-_PAGE_FIELDS = [('provider', 'select', '115', ['115', '123', 'guangya']), ('only', 'text', '', None), ('token', 'secret', '', None), ('wait_seconds', 'number', 300, (0, 420))]
+# 令牌不在侧栏重复映射：只在实用工具配（password+default 空+无
+# placeholder，本体回显小眼睛），侧栏保存不接受 token/clear_token。
+_PAGE_FIELDS = [('provider', 'select', '115', ['115', '123', 'guangya']), ('only', 'text', '', None), ('wait_seconds', 'number', 300, (0, 420))]
 
 
 def _page_settings_path(context):
@@ -597,14 +671,11 @@ def _page_params(context):
 
 
 def _page_public(params):
-    values, saved = {}, {}
-    for name, kind, default, _extra in _PAGE_FIELDS:
-        if kind == "secret":
-            saved[name] = bool(str(params.get(name) or "").strip())
-        else:
-            v = params.get(name)
-            values[name] = default if v is None else v
-    return values, saved
+    values = {}
+    for name, _kind, default, _extra in _PAGE_FIELDS:
+        v = params.get(name)
+        values[name] = default if v is None else v
+    return values
 
 
 def _page_status_lines(params, context):
@@ -619,8 +690,8 @@ def _page_status_lines(params, context):
 
 def _page_get(context):
     params = _page_params(context)
-    values, saved = _page_public(params)
-    return {"values": values, "secret_saved": saved,
+    return {"values": _page_public(params),
+            "token_saved": _token_saved(params),
             "status": _page_status_lines(params, context)}
 
 
@@ -630,13 +701,8 @@ def _page_save(payload, context):
     new = dict(doc.get("params") or {})
     for k, v in ((context or {}).get("params") or {}).items():
         new.setdefault(k, v)
+    # payload 里的 token/clear_token 一律忽略，保留实用工具已保存值
     for name, kind, default, extra in _PAGE_FIELDS:
-        if kind == "secret":
-            if payload.get("clear_" + name):
-                new[name] = ""
-            elif str(payload.get(name) or "").strip():
-                new[name] = str(payload[name]).strip()
-            continue
         if name not in payload:
             continue
         v = payload[name]
@@ -658,13 +724,8 @@ def _page_save(payload, context):
                 raise ValueError("%s 取值无效。" % name)
             new[name] = v
         else:
-            v = str(v or "").strip()
-            if name == "checkin_time" and not re.match(
-                    r"^([01]?\d|2[0-3]):[0-5]\d$", v):
-                raise ValueError("签到时间填 HH:MM，如 00:05。")
-            new[name] = v
-    if not str(new.get("token") or "").strip():
-        raise ValueError("OpenAPI 令牌必填，请先填写并保存。")
+            new[name] = str(v or "").strip()
+    # 未填令牌也可先存网盘等配置；真正同步时 run/run_now 再拦
     doc["params"] = new
     doc["saved_at"] = int(time.time())
     path = _page_settings_path(context)
@@ -673,8 +734,8 @@ def _page_save(payload, context):
     tmp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)
-    values, saved = _page_public(new)
-    return {"message": "设置已保存", "values": values, "secret_saved": saved,
+    return {"message": "设置已保存", "values": _page_public(new),
+            "token_saved": _token_saved(new),
             "status": _page_status_lines(new, context)}
 
 

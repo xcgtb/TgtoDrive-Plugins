@@ -25,7 +25,7 @@ border:1px solid var(--sp-line);border-radius:18px}
 .sp-field:last-child{border-bottom:0}
 .sp-field label{display:block;font-weight:600;font-size:14.5px;margin-bottom:6px}
 .sp-field .help{color:var(--ttd-sub);font-size:13px;margin-top:5px}
-.sp-field input[type=text],.sp-field input[type=password],.sp-field input[type=number],.sp-field select{
+.sp-field input[type=text],.sp-field input[type=number],.sp-field select{
 width:100%;padding:10px 12px;border-radius:12px;border:1px solid var(--sp-line);
 background:var(--sp-surface-2);color:var(--ttd-text);font-size:15px;min-height:42px}
 .sp-switch{display:flex;align-items:center;justify-content:space-between;gap:12px}
@@ -50,13 +50,13 @@ border:1px solid var(--sp-line);border-radius:14px;font-size:14px;white-space:pr
 @media(min-width:900px){
  .sp-card{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:28px}
  .sp-field{border-bottom:1px solid var(--sp-line)}
- .sp-status,.sp-timer{max-width:none}
+ .sp-status{max-width:none}
 }
 @media(min-width:1400px){.sp-card{grid-template-columns:repeat(3,minmax(0,1fr))}}
 
 /* 表单优雅交互：iOS toggle / segmented / 密码显示 / sticky 保存条 */
 .sp-field input:focus-visible,.sp-field select:focus-visible,.sp-btn:focus-visible,
-.sp-seg-btn:focus-visible,.sp-eye:focus-visible{
+.sp-seg-btn:focus-visible,.sp-config summary:focus-visible{
 outline:2px solid var(--sp-primary);outline-offset:1px}
 .sp-field label.sp-toggle{display:block;margin:0}
 .sp-toggle{position:relative;flex:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
@@ -75,29 +75,11 @@ border:1px solid var(--sp-line)}
 padding:8px 6px;font-size:14.5px;font-weight:600;cursor:pointer;min-height:38px;
 transition:background .15s ease,color .15s ease;-webkit-tap-highlight-color:transparent}
 .sp-seg-btn.active{background:var(--sp-primary);color:#fff}
-.sp-pw{position:relative}
-.sp-pw input{padding-right:64px}
-.sp-eye{position:absolute;right:6px;top:50%;transform:translateY(-50%);border:0;
-background:transparent;color:var(--sp-primary);font-size:13px;font-weight:600;
-padding:6px 8px;cursor:pointer;border-radius:8px;-webkit-tap-highlight-color:transparent}
-.sp-clear-row{margin-top:8px}
-.sp-field label.sp-clear{display:inline-flex;margin:0}
-.sp-clear{display:inline-flex;align-items:center;gap:7px;color:var(--ttd-sub);
-font-size:12.5px;cursor:pointer;-webkit-tap-highlight-color:transparent}
-.sp-clear input{position:absolute;opacity:0;width:1px;height:1px;margin:0}
-.sp-clear-track{display:block;width:34px;height:20px;border-radius:999px;flex:none;
-background:color-mix(in srgb,var(--ttd-text,#e2e8f0) 18%,transparent);
-transition:background .2s ease}
-.sp-clear-thumb{display:block;width:16px;height:16px;margin:2px;border-radius:50%;background:#fff;
-box-shadow:0 1px 3px rgba(0,0,0,.3);transition:transform .2s ease}
-.sp-clear input:checked + .sp-clear-track{background:#ef4444}
-.sp-clear input:checked + .sp-clear-track .sp-clear-thumb{transform:translateX(14px)}
-.sp-clear input:focus-visible + .sp-clear-track{outline:2px solid var(--sp-primary);outline-offset:2px}
 .sp-error{color:#f87171;font-size:13px;margin-top:5px}
 .sp-field.invalid input[type=text],.sp-field.invalid input[type=password],
 .sp-field.invalid input[type=number],.sp-field.invalid select{border-color:#ef4444}
 .sp-field.invalid .sp-seg{border-color:#ef4444}
-.sp-btns{position:sticky;bottom:12px;z-index:20;align-items:center;
+.sp-btns{position:sticky;top:12px;z-index:20;align-items:center;
 padding:10px 12px;border:1px solid var(--sp-line);border-radius:16px;
 background:color-mix(in srgb,var(--ttd-bg,#0b1220) 86%,transparent);
 backdrop-filter:blur(14px) saturate(1.4);-webkit-backdrop-filter:blur(14px) saturate(1.4);
@@ -110,4 +92,13 @@ box-shadow:0 8px 24px rgba(0,0,0,.25)}
 .sp-btn:disabled{cursor:default}
 @media(max-width:560px){.sp-save-hint{flex-basis:100%}}
 @media(prefers-reduced-motion:reduce){
-.sp-track,.sp-thumb,.sp-clear-track,.sp-clear-thumb,.sp-seg-btn{transition:none}}
+.sp-track,.sp-thumb,.sp-seg-btn{transition:none}}
+
+/* 一次配置折叠置底，默认收起 */
+.sp-config{margin-top:14px;padding:12px 14px;background:var(--sp-surface);
+border:1px solid var(--sp-line);border-radius:14px}
+.sp-config summary{cursor:pointer;font-weight:600;font-size:14.5px;
+list-style-position:outside}
+.sp-config summary span{display:block;color:var(--ttd-sub);
+font-size:13px;font-weight:400;margin-top:2px}
+.sp-config .sp-card{margin-top:10px}

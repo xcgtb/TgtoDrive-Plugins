@@ -39,22 +39,25 @@ class TestFormElegant(unittest.TestCase):
                          ["115", "123", "guangya"])
 
     def test_sticky_save_bar_dirty_only(self):
-        self.assertRegex(CSS, r"\.sp-btns\{position:sticky;bottom:12px")
+        self.assertRegex(CSS, r"\.sp-btns\{position:sticky;top:12px")
         self.assertIn("'已保存'", JS)
         self.assertIn("'保存改动'", JS)
         self.assertIn("btn.disabled = busyFlag || !loaded || loadFailed", JS)
         self.assertIn("banner(r.message || '设置已保存', 'ok', true)", JS)  # 短提示
 
-    def test_password_eye_and_clear_switch(self):
-        self.assertIn('data-eye="', JS)
-        self.assertIn("'隐藏' : '显示'", JS)
-        self.assertIn('class="sp-clear"><input type="checkbox" id="c-', JS)
-        self.assertIn("out['clear_' + f.name] = true", JS)
-        self.assertIn(".sp-clear input:checked + .sp-clear-track{background:#ef4444}", CSS)
+    def test_no_token_field_in_sidebar(self):
+        # 令牌只在实用工具配，侧栏不重复映射、无假掩码
+        self.assertNotIn("token", [f["name"] for f in CONFIG["fields"]])
+        self.assertNotIn("data-eye", JS)
+        self.assertNotIn("••••", JS)
+        token = [i for i in MANIFEST["inputs"] if i["name"] == "token"][0]
+        self.assertEqual(token["type"], "password")
+        self.assertEqual(token["default"], "")
+        self.assertNotIn("placeholder", token)
 
     def test_inline_validation(self):
         fields = {f["name"]: f for f in CONFIG["fields"]}
-        self.assertTrue(fields["token"]["required"])
+        self.assertNotIn("token", fields)
         self.assertEqual((fields["wait_seconds"]["min"],
                           fields["wait_seconds"]["max"]), (0, 420))
         self.assertIn("n < f.min || n > f.max", JS)
@@ -62,7 +65,7 @@ class TestFormElegant(unittest.TestCase):
         self.assertIn("e.isValidation = true", JS)
 
     def test_manifest_ui_grid_no_action(self):
-        self.assertEqual(MANIFEST["version"], "1.2.10")  # 不改版本号
+        self.assertEqual(MANIFEST["version"], "1.2.11")
         comps = ui_components()
         field_names = [c["name"] for c in comps if c.get("type") == "field"]
         self.assertEqual(field_names,

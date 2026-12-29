@@ -27,15 +27,6 @@ const CONFIG = {
       "help": "空=全部，填关键词只同步匹配组。"
     },
     {
-      "name": "token",
-      "label": "OpenAPI 令牌（必填）",
-      "type": "password",
-      "help": "实用工具 → OpenAPI 创建。",
-      "secret": true,
-      "required": true,
-      "requiredMsg": "请先填写 OpenAPI 令牌"
-    },
-    {
       "name": "wait_seconds",
       "label": "等待上限（秒）",
       "type": "number",
@@ -58,7 +49,9 @@ const $ = (s) => root.querySelector(s);
 const esc = (x) => String(x == null ? '' : x).replace(/[&<>"']/g, (k) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[k]));
 let chain = Promise.resolve();
-let secretSaved = {};
+let tokenSaved = false;
+let configOpen = false;
+let lastLoadKey = null;
 let baseline = null;
 let loaded = false;
 let loadFailed = false;
@@ -93,11 +86,7 @@ function banner(msg, cls, autoHide) {
   el.className = 'sp-banner' + (cls ? ' ' + cls : '');
   if (msg && autoHide) bannerTimer = setTimeout(() => { el.hidden = true; }, 2600);
 }
-function secretPlaceholder(f) {
-  return secretSaved[f.name] ? '已保存，留空不改'
-    : (f.required ? '必填，未填写' : '未填写');
-}
-function fieldHtml(f, values, saved) {
+function fieldHtml(f, values) {
   const v = values[f.name];
   const help = f.help ? '<div class="help">' + esc(f.help) + '</div>' : '';
   const error = '<div class="sp-error" id="err-' + f.name + '" hidden></div>';
@@ -122,18 +111,6 @@ function fieldHtml(f, values, saved) {
     input = '<select id="f-' + f.name + '">' + f.options.map((o) =>
       '<option value="' + esc(o.value) + '"' + (String(v) === String(o.value) ? ' selected' : '') +
       '>' + esc(o.label) + '</option>').join('') + '</select>';
-  } else if (f.secret) {
-    input = '<div class="sp-pw"><input type="password" id="f-' + f.name +
-      '" autocomplete="off" placeholder="' + secretPlaceholder(f) + '">' +
-      '<button type="button" class="sp-eye" data-eye="' + f.name +
-      '" aria-pressed="false" aria-label="显示或隐藏' + esc(f.label) + '">显示</button></div>' +
-      ((f.clearable || !f.required)
-        ? '<div class="sp-clear-row" data-clear-row="' + f.name + '"' +
-          (saved[f.name] ? '' : ' hidden') +
-          '><label class="sp-clear"><input type="checkbox" id="c-' + f.name +
-          '"><span class="sp-clear-track"><span class="sp-clear-thumb"></span></span>' +
-          '<span>清除已保存</span></label></div>'
-        : '');
   } else {
     const attrs = f.type === 'number'
       ? ' min="' + f.min + '" max="' + f.max + '" step="1" inputmode="numeric"' : '';
@@ -152,8 +129,6 @@ function collect() {
     if (f.type === 'boolean') out[f.name] = el.checked;
     else if (f.type === 'number') out[f.name] = el.value === '' ? '' : Number(el.value);
     else out[f.name] = el.value;
-    const c = $('#c-' + f.name);
-    if (c && c.checked) out['clear_' + f.name] = true;
   }
   return out;
 }
@@ -163,10 +138,6 @@ function fieldError(f) {
   const el = $('#f-' + f.name);
   if (!el || f.type === 'boolean') return '';
   const raw = el.value == null ? '' : String(el.value);
-  if (f.secret) {
-    return (f.required && !raw.trim() && !secretSaved[f.name])
-      ? (f.requiredMsg || (f.label + '必填，请先填写')) : '';
-  }
   if (f.required && !raw.trim()) return f.requiredMsg || (f.label + '必填，请先填写');
   if (f.validate === 'hhmm' && !/^([01]?\d|2[0-3]):[0-5]\d$/.test(raw.trim())) {
     return '签到时间填 HH:MM，如 00:05';
@@ -201,8 +172,9 @@ function renderErrors() {
   }
 }
 function focusField(name) {
-  const c = $('#c-' + name);
-  let el = (c && c.checked) ? c : $('#f-' + name);
+  const cfgEl = $('#sp-config');
+  if (cfgEl) { cfgEl.open = true; configOpen = true; }
+  let el = $('#f-' + name);
   if (el && el.type === 'hidden') el = root.querySelector('[data-seg="' + name + '"]');
   if (!el) return;
   try { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { /* 忽略 */ }
@@ -237,10 +209,17 @@ function refreshSaveBar() {
   hint.textContent = hintText;
   hint.className = 'sp-save-hint' + hintCls;
 }
-function renderStatus(lines) {
+function providerLabel(value) {
+  const f = CONFIG.fields.find((x) => x.name === 'provider');
+  const opt = f && (f.options || []).find((o) => String(o.value) === String(value));
+  return opt ? opt.label : (value || '115');
+}
+function renderStatus() {
   const el = $('#sp-status');
-  if (!lines || !lines.length) { el.hidden = true; return; }
-  el.innerHTML = lines.map((s) => '<div>' + esc(s) + '</div>').join('');
+  const cur = $('#f-provider');
+  const provider = cur ? cur.value : '115';
+  el.textContent = '网盘 ' + providerLabel(provider) + ' · 令牌' +
+    (tokenSaved ? '已保存 ✓' : '未填 ✗，到实用工具填写');
   el.hidden = false;
 }
 function showResult(r) {
@@ -257,36 +236,29 @@ function showResult(r) {
   el.innerHTML = html; el.hidden = !html;
 }
 async function load() {
-  loaded = false; loadFailed = false; refreshSaveBar();
-  banner('正在加载设置…');
+  const first = !loaded;
+  if (first) { refreshSaveBar(); banner('正在加载设置…'); }
   try {
     const r = await call('get_settings');
-    secretSaved = r.secret_saved || {};
+    tokenSaved = !!r.token_saved;
+    const key = JSON.stringify([r.values || {}, tokenSaved]);
+    if (!first && key === lastLoadKey) { renderStatus(); return; }
+    if (!first && isDirty()) { renderStatus(); return; }
+    lastLoadKey = key;
+    const cfgEl = $('#sp-config');
+    if (cfgEl) configOpen = cfgEl.open;
     $('#sp-form').innerHTML = CONFIG.fields.map((f) =>
-      fieldHtml(f, r.values || {}, secretSaved)).join('');
+      fieldHtml(f, r.values || {})).join('');
+    if (cfgEl) cfgEl.open = configOpen;
     baseline = snapshot(); touched.clear(); attempted = false; loaded = true;
-    renderStatus(r.status);
+    loadFailed = false;
+    renderStatus();
     banner('');
     refreshSaveBar();
   } catch (e) {
-    loadFailed = true; refreshSaveBar();
-    banner('加载失败：' + ((e && e.message) || e), 'err');
-  }
-}
-function normalizeSecrets() {
-  for (const f of CONFIG.fields) {
-    if (!f.secret) continue;
-    const el = $('#f-' + f.name);
-    if (!el) continue;
-    el.value = ''; el.type = 'password'; el.disabled = false;
-    el.placeholder = secretPlaceholder(f);
-    const eye = root.querySelector('[data-eye="' + f.name + '"]');
-    if (eye) { eye.textContent = '显示'; eye.setAttribute('aria-pressed', 'false'); }
-    const row = root.querySelector('[data-clear-row="' + f.name + '"]');
-    if (row) {
-      row.hidden = !(secretSaved[f.name] && (f.clearable || !f.required));
-      const c = $('#c-' + f.name);
-      if (c) c.checked = false;
+    if (first) {
+      loadFailed = true; refreshSaveBar();
+      banner('加载失败：' + ((e && e.message) || e), 'err');
     }
   }
 }
@@ -296,10 +268,10 @@ async function save() {
     const e = new Error(err.msg); e.isValidation = true; throw e;
   }
   const r = await call('save_settings', collect());
-  secretSaved = r.secret_saved || secretSaved;
-  normalizeSecrets();
+  tokenSaved = !!r.token_saved;
+  lastLoadKey = JSON.stringify([r.values || {}, tokenSaved]);
   baseline = snapshot(); attempted = false;
-  renderStatus(r.status);
+  renderStatus();
   banner(r.message || '设置已保存', 'ok', true);
   refreshSaveBar();
   return r;
@@ -323,33 +295,19 @@ function selectSegment(name, value, focusBtn) {
     b.setAttribute('aria-checked', on ? 'true' : 'false');
     if (on && focusBtn) b.focus();
   });
+  renderStatus();
   refreshSaveBar();
 }
 const form = $('#sp-form');
 function onFieldEvent(ev) {
   const wrap = ev.target.closest && ev.target.closest('[data-field]');
   if (wrap) touched.add(wrap.dataset.field);
-  if (ev.target.id && ev.target.id.indexOf('c-') === 0) {
-    const el = $('#f-' + ev.target.id.slice(2));
-    if (el) el.disabled = ev.target.checked;
-  }
   refreshSaveBar();
 }
 form.addEventListener('input', onFieldEvent);
 form.addEventListener('change', onFieldEvent);
 form.addEventListener('focusout', onFieldEvent);
 form.addEventListener('click', (ev) => {
-  const eye = ev.target.closest && ev.target.closest('[data-eye]');
-  if (eye) {
-    const el = $('#f-' + eye.dataset.eye);
-    if (el) {
-      const show = el.type === 'password';
-      el.type = show ? 'text' : 'password';
-      eye.textContent = show ? '隐藏' : '显示';
-      eye.setAttribute('aria-pressed', show ? 'true' : 'false');
-    }
-    return;
-  }
   const seg = ev.target.closest && ev.target.closest('[data-seg]');
   if (seg) selectSegment(seg.dataset.seg, seg.dataset.value, true);
 });
@@ -362,8 +320,10 @@ form.addEventListener('keydown', (ev) => {
   const next = btns[(btns.indexOf(seg) + step + btns.length) % btns.length];
   selectSegment(seg.dataset.seg, next.dataset.value, true);
 });
-const timer = root.querySelector('.sp-timer');
-if (timer) timer.innerHTML = '<b>定时签到</b> · 自动心跳每 5 分钟，不用建定时计划。';
+const cfgDetails = $('#sp-config');
+if (cfgDetails) cfgDetails.addEventListener('toggle', () => {
+  configOpen = cfgDetails.open;
+});
 $('#sp-btns').classList.add('sp-savebar');
 $('#sp-save').addEventListener('click', async (ev) => {
   busy(ev.currentTarget, true);
@@ -378,13 +338,18 @@ CONFIG.buttons.forEach((b) => {
   btn.textContent = b.label;
   btn.addEventListener('click', async () => {
     if (b.confirm && !confirm(b.confirm)) return;
+    if (!tokenSaved) {
+      banner('OpenAPI 令牌未填：请到实用工具填写保存。', 'err');
+      return;
+    }
     const payload = collect();
     busy(btn, true); banner(''); showResult(null);
     try {
       if (b.saveFirst) await save();
       const r = await call(b.action, payload);
       showResult(r);
-      if (r && r.status) renderStatus(r.status);
+      if (r && typeof r.token_saved === 'boolean') tokenSaved = r.token_saved;
+      renderStatus();
       banner((r && r.message) || '完成', 'ok');
       if (b.reload) await load();
     } catch (e) {
