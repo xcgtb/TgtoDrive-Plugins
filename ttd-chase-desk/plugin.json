@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "ttd-chase-desk",
   "name": "追更订阅",
-  "version": "1.10.33",
+  "version": "1.10.34",
   "entry": "plugin.py",
   "timeout": 300,
   "description": "四路追新有新集自动转存到所选网盘。",
@@ -53,14 +53,14 @@
       "label": "盘搜联动",
       "type": "boolean",
       "default": true,
-      "help": "同时查盘搜 115/123 分享，免费无积分。"
+      "help": "同时查盘搜 115/123/光鸭分享，免费无积分。"
     },
     {
       "name": "juying_enabled",
       "label": "聚影联动",
       "type": "boolean",
       "default": false,
-      "help": "默认不勾选；有聚影号并已填 Key 的，自己勾选开启（115/光鸭，免费）。"
+      "help": "默认不勾选；有聚影号并已填 Key 的，自己勾选开启（115/123/光鸭，免费）。"
     },
     {
       "name": "complete_auto_stop",

@@ -86,12 +86,15 @@ class Juying(Case):
             self.assertEqual(1, len(tr), msg)
             self.assertEqual('guangya', tr[0]['provider'])
 
-    def test_123_sub_skipped_no_search(self):
+    def test_123_sub_searched_share_transfers(self):
+        # v1.10.34：123 统一接入，聚影 123 分享有资源就转
         with tempfile.TemporaryDirectory() as td:
-            msg, tr, searches = self.run_chase(td, [jy(20)], target='123')
-            self.assertEqual([], tr, msg)
-            self.assertFalse(any('juying' in s for s in searches), searches)
-            self.assertIn('聚影只查 115/光鸭', msg)
+            row = jy(20, provider='123',
+                     url='https://www.123pan.com/s/jy20.html?pwd=ab12')
+            msg, tr, searches = self.run_chase(td, [row], target='123')
+            self.assertTrue(any('juying' in s for s in searches), searches)
+            self.assertEqual(1, len(tr), msg)
+            self.assertEqual('123', tr[0]['provider'])
 
     def test_magnet_ed2k_skipped(self):
         with tempfile.TemporaryDirectory() as td:
@@ -152,7 +155,7 @@ class Juying(Case):
         meta = json.loads((ROOT / 'plugin.json').read_text())
         inp = [i for i in meta['inputs'] if i['name'] == 'juying_enabled']
         self.assertEqual(1, len(inp)); self.assertFalse(inp[0]['default'])
-        self.assertEqual('1.10.33', meta['version'])
+        self.assertEqual('1.10.34', meta['version'])
 
 if __name__ == '__main__':
     unittest.main()

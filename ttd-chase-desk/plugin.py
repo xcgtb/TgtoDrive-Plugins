@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.33"
+__version__ = "1.10.34"
 import contextlib
 import fcntl
 import hashlib
@@ -689,6 +689,42 @@ def _offline_target_ok(url, target):
     if low.startswith('ed2k:'):
         return target in ('115', 'guangya')
     return False
+
+
+def _haven_offline_kind(row):
+    """栖影离线条目类型：magnet/ed2k，认不出返回空。
+    本体归一化会剥 resource_type/pan_type，备注「ED2K离线到115」
+    「磁力离线到115」是主要判据，字段在时优先。"""
+    row = row if isinstance(row, dict) else {}
+    for k in ('resource_type', 'pan_type', 'link_type', 'provider'):
+        v = str(row.get(k) or '').strip().lower()
+        if v in ('magnet', 'ed2k'):
+            return v
+    remark = str(row.get('remark') or '')
+    if '离线到' in remark:
+        low = remark.lower()
+        if 'ed2k' in low:
+            return 'ed2k'
+        if '磁力' in remark or 'magnet' in low:
+            return 'magnet'
+    return ''
+
+
+def _haven_offline_row(row):
+    row = row if isinstance(row, dict) else {}
+    return bool(_haven_offline_kind(row)) or '离线到' in (row.get('remark') or '')
+
+
+def _haven_offline_target_ok(row, target):
+    """栖影离线可进目标：磁力 115/123/光鸭、ED2K 115/光鸭
+    （本体 preview 实测 supported_targets）；类型认不出时只放
+    115/光鸭，123 不赌（可能是 ED2K），解锁后按真实链接校验。"""
+    kind = _haven_offline_kind(row)
+    if kind == 'magnet':
+        return target in ('115', '123', 'guangya')
+    if kind == 'ed2k':
+        return target in ('115', 'guangya')
+    return target in ('115', 'guangya')
 
 
 def _url_ledger_key(sid, target, url):
@@ -2670,7 +2706,7 @@ def _pansou_fetch(params, context, subs, req, manual):
 
 def _juying_provider(row):
     """聚影条目网盘：本体补齐的 provider 优先，否则按链接域名判
-    115/光鸭；磁力/电驴返回 offline，认不出返回空。"""
+    115/123/光鸭；磁力/电驴返回 offline，认不出返回空。"""
     row = row if isinstance(row, dict) else {}
     url = str(row.get('share_url') or row.get('url')
               or row.get('link') or '').strip()
@@ -2679,13 +2715,17 @@ def _juying_provider(row):
         return 'offline', url
     prov = str(row.get('provider') or row.get('target_provider')
                or '').strip().lower()
-    if prov in ('115', 'guangya'):
+    if prov in ('115', '123', 'guangya'):
         return prov, url
     host = low.split('/')[2] if '://' in low else ''
     if '115.com' in host or '115cdn' in host:
         return '115', url
     if 'guangyapan.com' in host or 'guangya' in host:
         return 'guangya', url
+    if any(d in host for d in ('123pan.com', '123pan.cn',
+                               '123865.com', '123912.com',
+                               '123952.com')):
+        return '123', url
     return '', url
 
 
@@ -2694,7 +2734,7 @@ def _juying_fetch(params, context, subs, req, manual):
     plugin:ttd-juying:juying，串行单并发防限流（聚影规范
     同时最多 1 请求）；按订阅间隔到期才查、30 分钟缓存，
     手动强制。没填 Key（未配置/unauthorized）记跳过不刷屏，
-    报错只记该部，不影响其他来源。只接 115/光鸭。"""
+    报错只记该部，不影响其他来源。接 115/123/光鸭。"""
     import json, time
     if params.get('juying_enabled') is not True:
         return {}
@@ -2716,9 +2756,9 @@ def _juying_fetch(params, context, subs, req, manual):
         sub = subs[sid]
         if not sub.get('enabled'):
             continue
-        if not any(r['target_provider'] in ('115', 'guangya')
+        if not any(r['target_provider'] in ('115', '123', 'guangya')
                    for r in _rules_of(sub)):
-            out[sid] = {'rows': [], 'skipped': '聚影只查 115/光鸭，'
+            out[sid] = {'rows': [], 'skipped': '聚影只查 115/123/光鸭，'
                         '本订阅网盘不在内'}
             continue
         try:
@@ -2843,7 +2883,7 @@ def _hdhaven_prefetch(params, context, subs, req, manual):
             continue
         if not (sub.get('tmdb_id') or sub.get('external_id')):
             continue
-        if not any(r['target_provider'] in ('115', 'guangya')
+        if not any(r['target_provider'] in ('115', '123', 'guangya')
                    for r in _rules_of(sub)):
             continue
         try:
@@ -3430,7 +3470,8 @@ def chase_fix(params, context=None):
                         'cand_eps': _cand_eps,
                         'comp_unknown': _is_complete_unknown(info),
                         'wash': _wash, 'qual': _qual, 'info': info})
-    # ---- 聚影候选入池（只接 115/光鸭分享，磁力/电驴跳过）----
+    # ---- 聚影候选入池（115/123/光鸭分享；离线兜底开时磁力
+    # 可离线到三网盘、ED2K 仅 115/光鸭）----
     juying_detail = {}
     if params.get('juying_enabled') is not True:
         juying_lines = ['聚影联动已关闭，跳过']
@@ -3454,7 +3495,7 @@ def chase_fix(params, context=None):
             rows = got.get('rows') or []
             for rule in _rules_of(sub):
                 target = rule['target_provider']
-                if target not in ('115', 'guangya'):
+                if target not in ('115', '123', 'guangya'):
                     continue
                 st = {'count': 0, 'latest': (-1, 0), 'reasons': {},
                       'have': _have_text(have, sid, target, complete)}
@@ -3466,7 +3507,8 @@ def chase_fix(params, context=None):
                     prov, url = _juying_provider(row)
                     _off = prov == 'offline'
                     if _off:
-                        if not _offline_on(params) or target != '115' or not url:
+                        if not _offline_on(params) or not url or \
+                                not _offline_target_ok(url, target):
                             continue
                     elif prov != target or not url:
                         continue
@@ -3544,16 +3586,20 @@ def chase_fix(params, context=None):
             continue
         for rule in _rules_of(sub):
             target = rule['target_provider']
-            if target not in ('115', 'guangya'):
+            if target not in ('115', '123', 'guangya'):
                 continue
             cap = _cap_for(sub, rule, _global_cap(params))
             for row in got.get('rows') or []:
                 if not isinstance(row, dict):
                     continue
-                if (row.get('provider') or '').strip() != target:
-                    continue
-                _off = '离线到' in (row.get('remark') or '')
-                if _off and (not _offline_on(params) or target != '115'):
+                _off = _haven_offline_row(row)
+                if _off:
+                    # 离线条目 provider 是离线目标 115，光鸭订阅
+                    # 不能按 provider 过滤，离线可提交到光鸭
+                    if not _offline_on(params) or \
+                            not _haven_offline_target_ok(row, target):
+                        continue
+                elif (row.get('provider') or '').strip() != target:
                     continue
                 info = _row_episode(row)
                 if _all_segments_blocked(info, _candidate_text(row),
@@ -3968,9 +4014,12 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         ent['access_code'] = code
         try:
             if str(url).lower().startswith(('magnet:', 'ed2k:')):
+                if not _offline_target_ok(url, target):
+                    raise RuntimeError(
+                        '离线链接不支持提交到%s' % target)
                 r = req('/api/media/resources/offline', 'POST',
                         {'source': 'plugin:ttd-hdhaven:hdhaven',
-                         'provider': '115', 'link': url})
+                         'provider': target, 'link': url})
             else:
                 body = {'source': 'plugin:ttd-hdhaven:hdhaven',
                         'provider': target, 'target_provider': target,
@@ -4080,7 +4129,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         if not _sub or not _sub.get('enabled'):
             lines.append(_desc + ' 跳过：订阅已暂停或已删除，链接保留')
             continue
-        if _target not in ('115', 'guangya') or _target not in [
+        if _target not in ('115', '123', 'guangya') or _target not in [
                 r['target_provider'] for r in rules_of(_sub)]:
             lines.append(_desc + ' 跳过：目标网盘规则已停用，链接保留')
             continue
@@ -4261,9 +4310,12 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         if not isinstance(detail, dict):
             detail = {}
         detail_slug = str(detail.get('slug') or '')
-        pan = {'115': '115', 'guangya': 'guangya',
-               '光鸭': 'guangya'}.get(
-                   str(detail.get('pan_type') or '').strip().lower())
+        _pan_raw = str(detail.get('pan_type') or '').strip().lower()
+        pan = {'115': '115', '123': '123', 'guangya': 'guangya',
+               '光鸭': 'guangya'}.get(_pan_raw)
+        if _pan_raw in ('magnet', 'ed2k') or \
+                '离线到' in str(detail.get('remark') or ''):
+            pan = None  # 离线条目按类型提交三网盘，不按 pan 拦
         if (detail_slug and detail_slug != slug) \
                 or (pan and pan != target):
             price, owned, cost = None, False, None
@@ -4285,7 +4337,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
     for _sid, _sub in subs.items():
         if not _sub.get('enabled') or not (_sub.get('tmdb_id') or _sub.get('external_id')):
             continue
-        if not any(r['target_provider'] in ('115', 'guangya')
+        if not any(r['target_provider'] in ('115', '123', 'guangya')
                    for r in rules_of(_sub)):
             continue
         try:
@@ -4311,9 +4363,9 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             if not rules_of(_sub):
                 out.append('栖影·《%s》跳过：网盘规则全部停用，未解锁'
                            % _sub.get('title'))
-            elif not any(r['target_provider'] in ('115', 'guangya')
+            elif not any(r['target_provider'] in ('115', '123', 'guangya')
                          for r in rules_of(_sub)):
-                out.append('栖影·《%s》跳过：栖影联动只查 115/光鸭，'
+                out.append('栖影·《%s》跳过：栖影联动只查 115/123/光鸭，'
                            '本订阅网盘不在内' % _sub.get('title'))
             else:
                 out.append('栖影·《%s》跳过：未到检查间隔（每%d分钟查，'
@@ -4328,7 +4380,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         balance = _balance_of(me, include_points=True)
     except Exception as exc:
         return lines + ['栖影联动跳过：查账号失败（%s），未解锁未扣分' % exc]
-    pan_of = {'115': '115', 'guangya': 'guangya'}
+    pan_of = {'115': '115', '123': '123', 'guangya': 'guangya'}
     unlocked_this_round = 0
 
     skipped_not_due = 0
@@ -4347,7 +4399,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             continue
         rules = [r for r in all_rules if r['target_provider'] in pan_of]
         if not rules:
-            lines.append('栖影·《%s》跳过：栖影联动只查 115/光鸭，'
+            lines.append('栖影·《%s》跳过：栖影联动只查 115/123/光鸭，'
                          '本订阅网盘不在内' % sub.get('title'))
             continue
         try:
@@ -4437,11 +4489,12 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             for row in rows:
                 if not isinstance(row, dict):
                     continue
-                if (row.get('provider') or '').strip() != pan_of[target]:
+                if _haven_offline_row(row):
+                    if not _offline_on(params) or \
+                            not _haven_offline_target_ok(row, target):
+                        continue  # 离线开关关/目标不支持不进联动
+                elif (row.get('provider') or '').strip() != pan_of[target]:
                     continue
-                if '离线到' in (row.get('remark') or '') and (
-                        not _offline_on(params) or target != '115'):
-                    continue  # 离线开关关/非115不进联动
                 text = ' '.join(str(row.get(k) or '') for k in
                                 ('title', 'remark'))
                 # 只读本体结构化集数；订阅指定季且季号不符跳过
@@ -4473,7 +4526,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             cands.sort(key=lambda x: _pool_key(
                 x[0], x[5], x[8], _quality_of(x[4], _wash_strategy(params, target)), x[2],
                 gap=_kind_of(x) == 'gap',
-                offline='离线到' in (x[4].get('remark') or '')))
+                offline=_haven_offline_row(x[4])))
             def _is_new(c):
                 return _kind_of(c) != 'skip'
             new = [c for c in cands if _is_new(c)]
