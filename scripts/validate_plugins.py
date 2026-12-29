@@ -264,30 +264,62 @@ def check_publish_wiring(root):
 
 
 def check_market_index(root, prepackage=False):
-    """市场走仓库扫描，不建 plugins.json 索引（raw 超时黄条，2026-12-30 定）。
+    """plugins.json 市场索引与各插件当前版本 zip 逐项对齐。
 
-    根目录出现 plugins.json 是 FAIL（防索引流水线复活）；releases 每插件
-    只许留最新 1 包，旧包堆积会让扫描候选超限、市场识别失败。
-    手动完整包（栖影/追更/APTV）上传新版后须同轮删旧版，否则这里 FAIL 提醒。
+    索引缺失是 FAIL（本体缓存过索引后删掉会报错、不走扫描）；版本/sha256/
+    download_url 对不上是 FAIL——市场会按索引校验，错了装不上也看不到更新。
     """
-    name = "market-scan"
-    if (root / "plugins.json").exists():
-        report("FAIL", name, "根目录不应有 plugins.json（已定走扫描，删掉）")
+    name = "market-index"
+    index_path = root / "plugins.json"
+    if not index_path.exists():
+        report("FAIL", name, "根目录缺 plugins.json（删索引本体报错，恢复索引）")
+        return
+    try:
+        index = json.loads(index_path.read_text())
+        entries = {e["id"]: e for e in index["plugins"]}
+    except Exception:
+        report("FAIL", name, "plugins.json 不是合法市场索引")
+        return
+    if index.get("schema_version") != 1:
+        report("FAIL", name, "plugins.json schema_version 不是 1")
+    for pid in AUTO_PLUGINS + MANUAL_PLUGINS:
+        manifest_path = root / pid / "plugin.json"
+        if not manifest_path.exists():
+            continue
+        version = str(json.loads(manifest_path.read_text()).get("version") or "")
+        entry = entries.get(pid)
+        if entry is None:
+            report("FAIL", name, "%s 未进市场索引" % pid)
+            continue
+        if str(entry.get("version")) != version:
+            report("FAIL", name, "%s 索引版本 %s 与源码 %s 不一致"
+                   % (pid, entry.get("version"), version))
+        zname = "%s-v%s.zip" % (pid, version)
+        expected_url = ("https://github.com/xcgtb/TgtoDrive-Plugins"
+                        "/releases/download/%s-v%s/%s" % (pid, version, zname))
+        if entry.get("download_url") != expected_url:
+            report("FAIL", name, "%s download_url 不是固定 tag Release 附件" % pid)
+        zpath = root / "releases" / zname
+        if zpath.exists():
+            data = zpath.read_bytes()
+            if entry.get("size") != len(data) or \
+                    entry.get("sha256") != hashlib.sha256(data).hexdigest():
+                report("FAIL", name, "%s 索引 size/sha256 与 zip 不一致" % pid)
     pat = re.compile(r"^(.+)-v(\d+(?:\.\d+)*)\.zip$")
     by = {}
     rel = root / "releases"
     if rel.exists():
         for z in sorted(rel.glob("*.zip")):
-            m = pat.match(z.name)
-            if m:
-                by.setdefault(m.group(1), []).append(z.name)
+            mm = pat.match(z.name)
+            if mm:
+                by.setdefault(mm.group(1), []).append(z.name)
     for pid, names in sorted(by.items()):
         if len(names) > 1:
             report("WARN" if prepackage else "FAIL", name,
                    "%s releases 有 %d 个包只许留最新：%s" % (pid, len(names), ", ".join(names)))
     if not any(l == "FAIL" and n == name for l, n, _ in results):
-        report("OK", name, "扫描模式：无索引，releases 共 %d 包每插件只留最新"
-               % sum(len(v) for v in by.values()))
+        report("OK", name, "plugins.json 与 %d 个插件当前版本对齐，releases 共 %d 包只留最新"
+               % (len(entries), sum(len(v) for v in by.values())))
 
 def main(argv=None):
     parser = argparse.ArgumentParser()
@@ -308,7 +340,8 @@ def main(argv=None):
     if args.scope == "all":
         check_aptv(root, root_readme)
     check_publish_wiring(root)
-    check_market_index(root, prepackage=args.prepackage)
+    if args.scope == "all":
+        check_market_index(root, prepackage=args.prepackage)
     fails = 0
     for level, name, message in results:
         print("%s %s：%s" % (level, name, message))

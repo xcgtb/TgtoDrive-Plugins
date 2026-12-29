@@ -3,8 +3,8 @@ import hashlib, json, os, re, subprocess, sys, zipfile, pathlib, time
 # ttd-hdhaven 源码同样占位，完整包 zip 手动传 releases/，Actions 不打包，避免占位包覆盖完整包。
 PLUGINS=["ttd-juying","ttd-wheel","ttd-share-gate","strm-incremental-sync","ttd-pansou"]
 
-# 市场走仓库扫描（不建 plugins.json 索引：raw 超时黄条，2026-12-30 用户定）。
-# 扫描候选上限约 200，releases 必须只留每插件最新 1 包，旧包自动清；
+# 市场走 plugins.json 索引（删索引后本体缓存报错不走扫描，2026-12-30 恢复）。
+# releases 只留每插件最新 1 包，旧包自动清；
 # 旧包回退靠 git 历史（releases-archive-manifest.json 有清单），勿 force-push。
 ALL_PLUGINS=PLUGINS+["ttd-hdhaven","ttd-chase-desk","tgto-aptv"]
 def prune_releases(out):
@@ -46,12 +46,18 @@ for pid in PLUGINS:
     print(zname, zname.stat().st_size, "sha256="+hashlib.sha256(zname.read_bytes()).hexdigest(), files)
 prune_releases(out)
 validate()  # 打包后再查一遍 zip 内容与占位符，过了才提交
-# 不生成市场索引：本体扫 releases/ 识别，只留最新包防候选超限。
+# 市场索引：bot 提交不会触发其它工作流，这里顺手发 Release 附件+重建
+# plugins.json 一起提交。手动插件最新 zip 不在仓库时只警告不拦打包，
+# 等完整包上传后手动跑 workflow_dispatch 的 Publish plugins 补齐索引。
+if os.environ.get("GITHUB_ACTIONS") == "true":
+    r = subprocess.run([sys.executable, "scripts/build_market_index.py", "--publish-releases"])
+    if r.returncode:
+        print("市场索引暂未更新（多半手动完整包未上传），打包照常提交")
 def git(*args,check=True):
     return subprocess.run(["git",*args],check=check)
 git("config","user.name","github-actions[bot]")
 git("config","user.email","41898282+github-actions[bot]@users.noreply.github.com")
-git("add","-A","releases")
+git("add","-A","releases","plugins.json")
 if subprocess.run(["git","diff","--cached","--quiet"]).returncode:
     git("commit","-m","打包插件zip到releases（含侧栏js）")
     # 并发提交（手动上传 zip 等）会让 push 被拒：拉取变基后重试
@@ -63,8 +69,8 @@ if subprocess.run(["git","diff","--cached","--quiet"]).returncode:
         git("fetch","origin","main")
         if subprocess.run(["git","rebase","origin/main"]).returncode:
             # 同名 zip 冲突：保留本次生成的（rebase 中 theirs 是正在重放的本地提交）
-            git("checkout","--theirs","releases",check=False)
-            git("add","-A","releases")
+            git("checkout","--theirs","releases","plugins.json",check=False)
+            git("add","-A","releases","plugins.json")
             env={"GIT_EDITOR":"true"}
             import os
             subprocess.run(["git","rebase","--continue"],env={**os.environ,**env},check=True)
