@@ -179,10 +179,10 @@ class BackupRetentionRunEntry(GateG6G7Test):
         self.assertTrue(self.other.exists())  # 非插件自建目录不动
         self.assertIn("旧strm备份", out["message"])
 
-    def test_dry_only_reports(self):
+    def test_legacy_dry_ignored_backup_cleaned(self):
         out = self.run_gate(dry_run=True)
-        self.assertTrue(self.old.exists())
-        self.assertIn("将清理旧strm备份", out["message"])
+        self.assertFalse(self.old.exists())
+        self.assertIn("已清理旧strm备份", out["message"])
 
     def test_zero_disables(self):
         self.run_gate(backup_retention_days=0)
@@ -327,14 +327,13 @@ class OwnFullThirdPartyDupes(GateG6G7Test):
         self.assertIn("第三方旧引用已备份移出2个", out["message"])
         self.assertIn("零移动零生成", out["message"])
 
-    def test_dry_only_reports(self):
+    def test_legacy_dry_ignored_dupes_cleaned(self):
         out = self.run_gate(dry_run=True)
         self.assertEqual(FakeCtx.moves, [])
         self.assertEqual(FakeCtx.triggers, [])
-        self.assertTrue((self.season / "Show.S01E01.strm").exists())
-        self.assertTrue((self.season / "Show.S01E02.DV.strm").exists())
-        self.assertFalse((self.data_dir / "backup-self-share").exists())
-        self.assertIn("将备份移出", out["message"])
+        self.assertFalse((self.season / "Show.S01E01.strm").exists())
+        self.assertFalse((self.season / "Show.S01E02.DV.strm").exists())
+        self.assertIn("第三方旧引用已备份移出2个", out["message"])
 
     def test_cleanup_off_keeps_dupes(self):
         out = self.run_gate(cleanup_enabled=False)

@@ -318,7 +318,7 @@ class TestG2MixedRoot(GateTest):
         self.assertEqual(FakeCtx.moves, [])
         self.assertEqual(FakeCtx.deletes, [])
 
-    def test_single_item_option_moves_root(self):
+    def test_legacy_single_item_option_ignored_root_not_moved(self):
         FakeCtx.staging_name = "某剧 (2024) {tmdb-11}"
         FakeCtx.tree["100"] = [file_item("Show.S01E01.mkv", "401"),
                                file_item("Show.S01E02.mkv", "402")]
@@ -328,7 +328,7 @@ class TestG2MixedRoot(GateTest):
             "seasons": [{"season_number": 1, "episode_count": 2}],
             "next_episode_to_air": None}
         self.run_gate(single_item_mode=True)
-        self.assertEqual([m["fid[]"] for m in FakeCtx.moves], ["100"])
+        self.assertEqual(FakeCtx.moves, [])
 
     def test_target_inside_staging_rejected(self):
         self.tv_item()
@@ -682,30 +682,21 @@ class TestG4Judge(GateTest):
         self.assertFalse(ok)
 
 
-class TestG5DryIsolationAndRecheck(GateTest):
-    def test_dry_does_not_pollute_formal_state_then_deleted_episode_blocked(self):
+class TestG5LegacyDryIgnoredAndRecheck(GateTest):
+    def test_legacy_dry_run_ignored_real_run(self):
         self.tv_item()
         self.seed_ledger({"last_check": 12345})
         self.run_gate(dry_run=True)
-        self.assertEqual(FakeCtx.moves, [])
-        led = self.ledger()
-        self.assertEqual(led.get("last_check"), 12345)
-        ok_cache = [c for c in led.get("judge_cache", {}).values()
-                    if c.get("result") == "ok"]
-        self.assertEqual(ok_cache, [])
-        # 演练后删掉第2集，正式运行必须重新判定并拦截
-        FakeCtx.tree["101"] = FakeCtx.tree["101"][:1]
-        self.run_gate()
-        self.assertEqual(FakeCtx.moves, [])
+        self.assertEqual([m["fid[]"] for m in FakeCtx.moves], ["101"])
+        self.assertNotEqual(self.ledger().get("last_check"), 12345)
 
-    def test_dry_cleanup_timer_not_advanced(self):
+    def test_legacy_dry_cleanup_timer_real_observe(self):
         name = "空片 {tmdb-12}"
         FakeCtx.tree["100"] = [dir_item(name, "101")]
         FakeCtx.tree["101"] = []
         self.run_gate(dry_run=True)
-        self.assertNotIn("101", self.ledger().get("no_video_state", {}))
-        self.run_gate()
-        self.assertEqual(FakeCtx.deletes, [])  # 正式首次观察，不删
+        self.assertIn("101", self.ledger().get("no_video_state", {}))
+        self.assertEqual(FakeCtx.deletes, [])  # 首次观察，不删
 
     def test_cached_ok_reverified_before_move(self):
         self.tv_item(eps=(1,))  # 实际只剩第1集
@@ -813,13 +804,10 @@ class TestExtraEdges(GateTest):
         # 判定60个、放行20个移出缓存，剩40个ok排队；未判10个无缓存
         self.assertEqual(len(self.ledger()["judge_cache"]), 40)
 
-    def test_dry_released_not_written_to_formal(self):
+    def test_legacy_dry_released_written_real(self):
         self.tv_item()
         self.run_gate(dry_run=True)
-        led = self.ledger()
-        self.assertEqual(led.get("released", {}), {})
-        self.assertEqual(led.get("cleaned_local", {}), {})
-        self.assertEqual(FakeCtx.moves, [])
+        self.assertEqual([m["fid[]"] for m in FakeCtx.moves], ["101"])
 
     def test_check_completeness_off_releases_incomplete_tv_item(self):
         self.tv_item(eps=(1,))

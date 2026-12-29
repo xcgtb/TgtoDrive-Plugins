@@ -1,5 +1,5 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.24"
+__version__ = "0.3.25"
 LOGIC_VERSION = "0.3.23-typehint"  # 判定逻辑版本：变化时旧判定缓存失效重判
 import copy, fcntl, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
@@ -2653,7 +2653,7 @@ def _run_check(params, context, ctx):
         raise RuntimeError("请填 OpenAPI 令牌并保存。")
     if params.get("enabled") is False:
         return {"message":"插件已停用，本轮不检查。","ui":[{"type":"alert","text":"已停用，本轮不检查。","style":{"tone":"warning"}}]}
-    dry = bool(params.get("dry_run"))
+    dry = False  # v0.3.25 演练模式已去掉：旧保存值忽略，始终真实运行
     # G5 演练隔离：演练在账本副本上跑，放行结果/清理计时/最后检查时间不进正式账本，
     # 只把演练记录并回正式账本供查看。
     led = copy.deepcopy(formal) if dry else formal
@@ -2686,7 +2686,7 @@ def _run_check(params, context, ctx):
         raise RuntimeError("找不到本体中转目录：请先在本体自建分享里选空目录当中转。")
     if str(staging) == str(target):
         raise RuntimeError("监控目录不能和本体中转目录相同。")
-    single_item = bool(params.get("single_item_mode"))
+    single_item = False  # v0.3.25 单个片目开关已去掉：根目录永不整体移动
     cleanup = params.get("cleanup_enabled") is not False
     check_comp = params.get("check_completeness") is not False
     delay_min = int(params.get("cleanup_delay_minutes") or 10)
@@ -3393,7 +3393,7 @@ def _page_status(params, context):
     last = (datetime.fromtimestamp(led["last_check"], TZ).strftime("%Y-%m-%d %H:%M:%S")
             if led.get("last_check") else "从未")
     return ["守门%s · %s" % ("已启用" if params.get("enabled") is not False else "已停用",
-                              "演练模式" if params.get("dry_run") else "真实运行"),
+                              "真实运行"),
             "记录 %d 条，已放行 %d，排队放行 %d，上次检查 %s"
             % (len(led.get("records") or []), len(led.get("released") or {}), queued, last)]
 
@@ -3419,13 +3419,12 @@ def _page_extra(action, payload, context):
                      "Authorization": "Bearer " + token}, method="POST")
         with urllib.request.urlopen(req, timeout=12) as r:
             r.read()
-        return {"message": "已提交守门检查%s，稍后点「查看记录」看结果。"
-                % ("（演练模式，只判断不移动）" if params.get("dry_run") else "")}
+        return {"message": "已提交守门检查，稍后点「查看记录」看结果。"}
     return None
 
 
 # ---------- 侧边栏设置页（与插件表单同一份 settings.json） ----------
-_PAGE_FIELDS = [('action', 'select', 'scheduled', ['check', 'scheduled', 'status']), ('token', 'secret', '', None), ('staging_folder_id', 'text', '', None), ('target_folder_id', 'text', '', None), ('interval_minutes', 'number', 30, (1, 10080)), ('enabled', 'boolean', True, None), ('check_completeness', 'boolean', True, None), ('cleanup_enabled', 'boolean', True, None), ('self_share_priority', 'boolean', True, None), ('backup_retention_days', 'number', 30, (0, 3650)), ('cleanup_delay_minutes', 'number', 10, (0, 10080)), ('local_strm_root', 'text', '', None), ('dry_run', 'boolean', False, None), ('single_item_mode', 'boolean', False, None), ('emby_url', 'text', '', None), ('emby_api_key', 'secret', '', None), ('emby_path_prefix', 'text', '', None), ('emby_host_prefix', 'text', '', None)]
+_PAGE_FIELDS = [('token', 'secret', '', None), ('staging_folder_id', 'text', '', None), ('interval_minutes', 'number', 30, (1, 10080)), ('enabled', 'boolean', True, None), ('check_completeness', 'boolean', True, None), ('cleanup_enabled', 'boolean', True, None), ('self_share_priority', 'boolean', True, None), ('backup_retention_days', 'number', 30, (0, 3650))]
 
 
 def _page_settings_path(context):

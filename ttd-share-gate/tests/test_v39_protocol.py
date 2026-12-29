@@ -22,14 +22,19 @@ spec.loader.exec_module(plugin)
 class ManifestV39(unittest.TestCase):
     def test_version_heartbeat_default_scheduled(self):
         m = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(m["version"], "0.3.24")
-        self.assertEqual(plugin.__version__, "0.3.24")
+        self.assertEqual(m["version"], "0.3.25")
+        self.assertEqual(plugin.__version__, "0.3.25")
         # v0.3.24 目录类型单查改判定：缓存版本变化，旧拦截缓存失效重判
         self.assertEqual(plugin.LOGIC_VERSION, "0.3.23-typehint")
         self.assertEqual(m["heartbeat"], {"cron": "*/5 * * * *"})
-        action = [i for i in m["inputs"] if i["name"] == "action"][0]
-        self.assertEqual(action["default"], "scheduled")
+        self.assertEqual([i["name"] for i in m["inputs"]],
+                         ["token", "staging_folder_id", "interval_minutes",
+                          "enabled", "check_completeness", "cleanup_enabled",
+                          "self_share_priority", "backup_retention_days"])
         self.assertEqual(m["sidebar"]["label"], "守门分享")
+        names=[i["name"] for i in m["inputs"]]
+        self.assertNotIn("dry_run", names)
+        self.assertNotIn("single_item_mode", names)
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("v0.3.18", readme)
         self.assertIn("自动心跳", readme)

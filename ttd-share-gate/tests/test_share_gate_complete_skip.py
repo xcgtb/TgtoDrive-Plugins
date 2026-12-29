@@ -80,13 +80,13 @@ class TestCompleteSkip(GateG6G7Test):
         self.run_gate()
         self.assertEqual([m["fid[]"] for m in FakeCtx.moves], ["101"])
 
-    def test_dry_run_also_skips_complete(self):
+    def test_legacy_dry_run_still_skips_complete(self):
         self.tv_item()
         self.make_share_eps("某剧 (2024) {tmdb-11}", (1, 2))
         self.seed_own()
         out = self.run_gate(dry_run=True)
         self.assertEqual(FakeCtx.moves, [])
-        self.assertNotIn("演练放行1", out["message"])
+        self.assertNotIn("放行1", out["message"])
         self.assertIn("已集齐", out["message"])
 
     def test_share_scan_error_conservative_skip(self):

@@ -186,7 +186,7 @@ class TestR1ShareConfirmation(RBase):
         self.run_gate()
         self.assertTrue(local.exists())
 
-    def test_dry_run_empty_share_no_mark(self):
+    def test_legacy_dry_empty_share_no_mark(self):
         name = "测试剧 {tmdb-5}"
         local = self.make_local(name)
         (self.share_root / name).mkdir()
@@ -305,13 +305,13 @@ class TestR2ForeignTarget(RBase):
         self.assertEqual(len(FakeCtx.triggers), 1)
         self.assertEqual(self.ledger()["released"]["101"].get("stage"), "submitted")
 
-    def test_foreign_dry_run_stops_no_simulated_release(self):
+    def test_foreign_legacy_dry_stops_no_release(self):
         self.tv_item()
         FakeCtx.tree["200"] = [dir_item("未登记项目", "777")]
         out = self.run_gate(dry_run=True)
         self.assert_zero()
         self.assertIn("账本外", out["message"])
-        self.assertNotIn("演练放行1", out["message"])
+        self.assertNotIn("放行1", out["message"])
 
     def test_foreign_blocks_candidate_move(self):
         self.tv_item()
