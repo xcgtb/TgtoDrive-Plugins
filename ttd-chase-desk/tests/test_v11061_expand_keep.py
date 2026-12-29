@@ -6,8 +6,8 @@ js = (root / "page.js").read_text()
 
 def test_version():
     j = json.loads((root / "plugin.json").read_text())
-    assert j["version"] == "1.10.62" and m.__version__ == "1.10.62"
-    assert (root / "README.md").read_text().startswith("# 追更订阅 v1.10.62")
+    assert j["version"] == "1.10.63" and m.__version__ == "1.10.63"
+    assert (root / "README.md").read_text().startswith("# 追更订阅 v1.10.63")
 
 def test_expand_state_kept_across_refresh():
     # 展开状态按稳定键保存，重建 DOM 时恢复 open/hidden
@@ -32,9 +32,10 @@ def test_utility_token_explicit_sidebar_hidden():
     import json as _json, tempfile
     j = json.loads((root / "plugin.json").read_text())
     tok = [i for i in j["inputs"] if i["name"] == "token"][0]
-    assert "已保存显示掩码" in tok["label"]
-    assert set(tok["placeholder"]) == {"•"}
-    assert "掩码星号" in tok["help"] and "不会清除" in tok["help"]
+    # v1.10.63 起对照增量同式：password+空默认值、无假掩码 placeholder
+    assert tok == {"name": "token", "label": "OpenAPI 令牌（必填）",
+                   "type": "password", "default": "",
+                   "help": "实用工具 → OpenAPI 创建。"}
     # 侧栏隐藏令牌区，只留隐藏字段保保存 payload
     assert "令牌与积分" not in js
     assert '<input type="hidden" id="set-token"' in js

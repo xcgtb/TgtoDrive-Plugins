@@ -7,8 +7,8 @@ src = (root / "plugin.py").read_text()
 
 def test_version():
     j = json.loads((root / "plugin.json").read_text())
-    assert j["version"] == "1.10.62" and m.__version__ == "1.10.62"
-    assert (root / "README.md").read_text().startswith("# 追更订阅 v1.10.62")
+    assert j["version"] == "1.10.63" and m.__version__ == "1.10.63"
+    assert (root / "README.md").read_text().startswith("# 追更订阅 v1.10.63")
 
 def test_rounds_not_merged_candidates_not_summed():
     # 1分钟连查3轮，每轮候选60，显示不能累加成180

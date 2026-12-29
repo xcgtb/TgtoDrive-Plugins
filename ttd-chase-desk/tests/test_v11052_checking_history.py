@@ -5,8 +5,8 @@ m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 
 def test_version():
     j = json.loads((root / 'plugin.json').read_text())
-    assert j['version'] == '1.10.62' and m.__version__ == '1.10.62'
-    assert (root / 'README.md').read_text().startswith('# 追更订阅 v1.10.62')
+    assert j['version'] == '1.10.63' and m.__version__ == '1.10.63'
+    assert (root / 'README.md').read_text().startswith('# 追更订阅 v1.10.63')
 
 def test_running_then_update_no_dup():
     with tempfile.TemporaryDirectory() as d:

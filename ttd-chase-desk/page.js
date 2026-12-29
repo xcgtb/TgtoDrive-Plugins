@@ -634,7 +634,7 @@ function timerCard(s) {
   const hb = s.heartbeat_at ? Math.floor(Date.now() / 1000) - s.heartbeat_at : null;
   const check = [
     '①运行动作：' + (!s.action || s.action === 'fix' ? '追更检查 ✓' : '保存时自动纠正 ✓'),
-    '②令牌：' + (s.token_saved ? '已保存 ✓（实用工具里显示为空属正常）' : '未填 ✗ 先到实用工具填令牌保存'),
+    '②令牌：' + (s.token_saved ? '已保存 ✓' : '未填 ✗ 先到实用工具填令牌保存'),
     '③心跳计划：' + (s.enabled === false
       ? '总开关已关闭，心跳只确认定时在跑、不查不转'
       : hb === null ? '还没跑过，启用后每 5 分钟自动跑'
@@ -661,7 +661,7 @@ function passwordField(id, title, placeholder, hint) {
     '">' + esc(title) + '</label>' +
     '<div class="cd-pw-wrap"><input type="password" id="' + id +
     '" placeholder="' + esc(placeholder) + '" autocomplete="off">' +
-    // 已保存令牌不回显，空输入时显示/隐藏按钮无意义：填了新令牌才出现
+    // 侧栏不回显已保存令牌，空输入时显示/隐藏按钮无意义：填了新令牌才出现
     '<button type="button" class="cd-pw-eye" data-pw-toggle="' + id +
     '" aria-label="显示或隐藏' + esc(title) +
     '" aria-pressed="false" hidden>显示</button></div>' +
