@@ -94,7 +94,7 @@ class PansouSidebarPolish(unittest.TestCase):
                                ("enable_ed2k", "switch", True),
                                ("api_base", "text", ""),
                                ("token", "password", "")])
-        self.assertEqual(self.m["version"], "0.2.20")
+        self.assertEqual(self.m["version"], "0.2.21")
         for i in self.m["inputs"]:
             self.assertLessEqual(len(i["label"]), 10, i)
             self.assertLessEqual(len(i.get("help") or ""), 20, i)

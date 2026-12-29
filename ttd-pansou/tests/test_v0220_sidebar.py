@@ -9,7 +9,7 @@ CSS = (ROOT / "page.css").read_text()
 
 
 def test_version():
-    assert MANIFEST["version"] == m.VERSION == "0.2.20"
+    assert MANIFEST["version"] == m.VERSION == "0.2.21"
 
 
 def test_sources_display_only_hidden_when_off():
@@ -48,10 +48,11 @@ def test_guide_copy():
 
 
 def test_home_collapses_after_results():
-    # 快捷词/使用说明在 #ps-home 里，搜出结果收起；
+    # 快捷词已去掉，首页只保留使用说明（最近搜索保留），搜出结果收起；
     # hidden 必须压过 #ps-home 的 display:grid，否则收不起来
-    assert 'id="ps-hot-card"' in HTML and 'id="ps-guide-card"' in HTML
-    assert HTML.index('id="ps-home"') < HTML.index('id="ps-hot-card"')
+    assert 'id="ps-hot-card"' not in HTML and "快捷词" not in HTML + JS
+    assert 'id="ps-guide-card"' in HTML
+    assert HTML.index('id="ps-home"') < HTML.index('id="ps-guide-card"')
     assert HTML.index('id="ps-guide-card"') < HTML.index('id="ps-list"')
     assert "home.hidden = items.length > 0;" in JS
     assert "#ps-root [hidden]{display:none!important}" in CSS
@@ -79,8 +80,8 @@ def test_token_and_base_unchanged():
 
 def test_root_readme_synced():
     root_readme = (ROOT.parent / "README.md").read_text(encoding="utf-8")
-    assert "v0.2.20" in root_readme
-    assert "releases/ttd-pansou-v0.2.20.zip" in root_readme
+    assert "v0.2.21" in root_readme
+    assert "releases/ttd-pansou-v0.2.21.zip" in root_readme
 
 
 def test_guide_copy_in_root_readme_scope():

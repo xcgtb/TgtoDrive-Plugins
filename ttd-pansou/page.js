@@ -164,11 +164,10 @@
       list.appendChild(el);
     });
   }
-  // 首页填充：最近搜索（本地记忆）+ 快捷词，搜出结果后收起
+  // 首页填充：最近搜索（本地记忆）+ 使用说明，搜出结果后收起
   var home = root.querySelector('#ps-home'),
       recentCard = root.querySelector('#ps-recent-card'),
-      recentBox = root.querySelector('#ps-recent'),
-      hotBox = root.querySelector('#ps-hot');
+      recentBox = root.querySelector('#ps-recent');
   var RECENT_KEY = 'ttd-pansou-recent-v1';
   function loadRecent() {
     try { var a = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]'); return Array.isArray(a) ? a.filter(Boolean).slice(0, 12) : []; }
@@ -195,14 +194,6 @@
   root.querySelector('#ps-recent-clear').addEventListener('click', function () {
     try { localStorage.removeItem(RECENT_KEY); } catch (e) {}
     renderRecent();
-  });
-  ['2160p', '4K', '杜比视界', 'HDR', '国语', '中字', '全集', '完结'].forEach(function (w) {
-    var b = document.createElement('button'); b.type = 'button'; b.textContent = w;
-    b.addEventListener('click', function () {
-      kw.value = kw.value.trim() ? kw.value.trim() + ' ' + w : w;
-      syncClear(); kw.focus();
-    });
-    hotBox.appendChild(b);
   });
   renderRecent();
   var statusPromise = refreshStatus();

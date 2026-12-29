@@ -18,7 +18,7 @@ def test_token_field_format_kept():
     assert 'type="password"' not in HTML and "ps-token" not in HTML + JS
     assert "****" not in HTML + JS
     assert MANIFEST["sidebar"]["actions"] == ["status", "search", "transfer"]
-    assert MANIFEST["version"] == m.VERSION == "0.2.20"
+    assert MANIFEST["version"] == m.VERSION == "0.2.21"
 
 def test_status_reports_saved_without_value():
     st = m.handle_page_action("status", {}, {"params": {"token": "secret-x",
