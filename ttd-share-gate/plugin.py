@@ -1,6 +1,6 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.21"
-LOGIC_VERSION = "0.3.21-ownshare2"  # 判定逻辑版本：变化时旧判定缓存失效重判
+__version__ = "0.3.22"
+LOGIC_VERSION = "0.3.22-tmdb404"  # 判定逻辑版本：变化时旧判定缓存失效重判
 import copy, fcntl, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -622,6 +622,19 @@ def judge(ctx, top_name, videos, is_root=False):
             try:
                 data = ctx.api("GET","/api/media/details/tmdb/%s/%s" % (k, tmdb_id)).get("data") or {}
             except Exception as e:
+                # 404 是该类型下确无此编号（如电影编号查 tv），不是临时失败：
+                # 不能拿它挡另一类型已查到的放行（如沙丘2 movie 有、tv 404）。
+                # 本体把上游 TMDB 404 包成 502 TMDB_REQUEST_FAILED，错误体里
+                # 带「404 Client Error: Not Found」；只判存在、不记录错误体
+                # （里面含本体 TMDB Key）。
+                if getattr(e, "code", None) == 404 or "404" in str(e):
+                    continue
+                try:
+                    body = e.read().decode("utf-8", "ignore") if hasattr(e, "read") else ""
+                except Exception:
+                    body = ""
+                if "404 Client Error" in body or "Not Found for url" in body:
+                    continue
                 errors.append(e); continue
             if data.get("title") or data.get("name"):
                 found[k] = data

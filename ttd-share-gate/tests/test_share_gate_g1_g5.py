@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
@@ -74,6 +75,8 @@ class FakeCtx(plugin.Ctx):
             kind, tid = path.split("/")[-2:]
             FakeCtx.detail_calls.append((kind, tid))
             d = FakeCtx.details.get((kind, tid))
+            if isinstance(d, Exception):
+                raise d
             return {"data": dict(d) if d else {}}
         raise AssertionError("未模拟的本体接口: " + path)
 
@@ -565,6 +568,56 @@ class TestG4Judge(GateTest):
             {"*": {"recognized": True, "tmdb_id": "3", "media_type": "MOVIE",
                    "standard_title": "某片"}})
         self.assertFalse(ok)
+
+    def test_folder_tmdb_movie_tv_404_releases(self):
+        # 沙丘2：movie 查到、tv 同编号 404，404 不挡电影放行
+        err404 = urllib.error.HTTPError("u", 404, "Not Found", None, None)
+        ok, detail, info = self.judge(
+            "沙丘2 (2024) {tmdb-693134}", ["Dune.Part.Two.2024.mkv"], {},
+            {("tv", "693134"): err404,
+             ("movie", "693134"): {"title": "沙丘2"}})
+        self.assertTrue(ok, detail)
+        self.assertEqual(info.get("type"), "电影")
+
+    def test_folder_tmdb_movie_tv_wrapped_502_404_releases(self):
+        # 本体把上游 TMDB 404 包成 502，错误体带 404 Client Error
+        import io
+        body = io.BytesIO(b'{"code":"TMDB_REQUEST_FAILED","error":'
+                          b'"TMDB 404 Client Error: Not Found for url: x"}')
+        err = urllib.error.HTTPError("u", 502, "BAD GATEWAY", None, body)
+        ok, detail, info = self.judge(
+            "沙丘2 (2024) {tmdb-693134}", ["Dune.Part.Two.2024.mkv"], {},
+            {("tv", "693134"): err,
+             ("movie", "693134"): {"title": "沙丘2"}})
+        self.assertTrue(ok, detail)
+        self.assertEqual(info.get("type"), "电影")
+        self.assertNotIn("404 Client Error", detail)
+
+    def test_folder_tmdb_movie_tv_500_stays_retry(self):
+        err500 = urllib.error.HTTPError("u", 500, "Server Error", None, None)
+        ok, detail, _ = self.judge(
+            "某片 (2024) {tmdb-693134}", ["Movie.mkv"], {},
+            {("tv", "693134"): err500,
+             ("movie", "693134"): {"title": "某片"}})
+        self.assertFalse(ok)
+        self.assertIn("下一轮重试", detail)
+
+    def test_folder_tmdb_both_404_falls_back_recognize(self):
+        err404 = urllib.error.HTTPError("u", 404, "Not Found", None, None)
+        ok, detail, _ = self.judge(
+            "某片 (2024) {tmdb-999999}", ["Movie.mkv"],
+            {"*": {"recognized": True, "tmdb_id": "3", "media_type": "MOVIE",
+                   "standard_title": "某片"}},
+            {("tv", "999999"): err404, ("movie", "999999"): err404})
+        self.assertTrue(ok, detail)
+
+    def test_folder_tmdb_season_eps_tv_404_stays_review(self):
+        err404 = urllib.error.HTTPError("u", 404, "Not Found", None, None)
+        ok, detail, _ = self.judge(
+            "某剧 (2024) {tmdb-693134}", ["Show.S01E01.mkv"], {},
+            {("tv", "693134"): err404})
+        self.assertFalse(ok)
+        self.assertIn("查不到剧集详情", detail)
 
     def test_missing_episode_number_stays(self):
         ok, _, _ = self.judge("某剧", ["Show.S01E01.mkv", "Show.S01E03.mkv"],
