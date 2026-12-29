@@ -52,3 +52,8 @@ html,body{margin:0;padding:0;width:100%;max-width:none;background:transparent}
 .tw-detail a{text-decoration:none;display:inline-block}
 
 @media (max-width:640px){.tw-scope{padding:12px 2px 24px}.tw-head p{font-size:12px}.tw-btn{padding:8px 16px;font-size:13px}.tw-card .tw-name{font-size:10px}.tw-detail{border-radius:12px;padding:12px}}
+
+/* 侧边栏全屏 v8.10.42 */
+.tw-scope{width:100%;max-width:none;min-height:100dvh;padding:20px clamp(10px,3vw,36px) 48px}
+.tw-wrap{width:min(92vw,720px)}
+@media(min-width:1100px){.tw-wrap{width:min(62vh,760px)}}

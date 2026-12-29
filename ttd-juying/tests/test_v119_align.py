@@ -1,4 +1,4 @@
-"""v1.1.9 对齐参考实现：命令 slug/provider 待解析形态、resolve 解
+"""v1.1.10 对齐参考实现：命令 slug/provider 待解析形态、resolve 解
 slug、心跳/基础配置设置卡、ED2K/磁力分开开关与离线目标。离线 mock。"""
 import importlib.util
 import inspect
@@ -61,7 +61,7 @@ class AlignTest(unittest.TestCase):
 
     def test_manifest_align(self):
         m = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(m["version"], "1.1.9")
+        self.assertEqual(m["version"], "1.1.10")
         self.assertIn("G od", m["author"])
         self.assertIn("执风", m["author"])
         ms = m["media_sources"][0]

@@ -497,7 +497,7 @@ def _offline_target(params, override=None):
 
 
 def _offline_enabled(params, kind):
-    # enable_ed2k 为 v1.1.9 新增分开开关；旧设置只有 enable_magnet
+    # enable_ed2k 为 v1.1.10 新增分开开关；旧设置只有 enable_magnet
     # （原「磁力/电驴」合一）时 ED2K 跟随它，不擅自重新开启。
     if kind == "ed2k" and "enable_ed2k" not in (params or {}):
         return _bool(params, "enable_magnet", True)

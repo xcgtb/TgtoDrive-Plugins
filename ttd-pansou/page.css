@@ -1,3 +1,5 @@
+html,body{margin:0;padding:0;width:100%;max-width:none}
+:host{display:block;width:100%;max-width:none;margin:0;padding:0}
 #ps-root{padding:16px;color:var(--ttd-text,#eee);font-family:system-ui,sans-serif}
 .ps-head{display:flex;gap:12px;align-items:center;margin-bottom:14px}
 .ps-head img{width:52px;height:52px;border-radius:14px}
@@ -18,3 +20,10 @@
 .ps-btns{display:flex;gap:8px;margin-top:10px}
 .ps-btns button{flex:1;padding:10px;border-radius:10px;border:1px solid var(--ttd-border,#444);background:transparent;color:inherit;font-size:15px}
 .ps-btns .primary{background:#2563eb;color:#fff;border-color:#2563eb}
+
+/* 侧边栏全屏 v8.10.42 */
+#ps-root{width:100%;max-width:none;margin:0;min-height:100dvh;padding:20px clamp(14px,3vw,36px) 64px;box-sizing:border-box}
+#ps-list{display:grid;grid-template-columns:1fr;gap:12px}
+.ps-item{margin:0}
+@media(min-width:900px){#ps-list{grid-template-columns:repeat(2,minmax(0,1fr))}.ps-bar{max-width:900px}}
+@media(min-width:1400px){#ps-list{grid-template-columns:repeat(3,minmax(0,1fr))}}

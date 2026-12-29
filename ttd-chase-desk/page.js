@@ -38,6 +38,7 @@ function call(action, payload) {
 }
 
 let tab = 'subs';
+let subFilter = 'all', subQuery = '';
 let data = null;
 let settingsData = null; // 设置页单独读本地配置，不冒充订阅已加载
 let historyData = null;
@@ -81,7 +82,7 @@ function cardHtml(x) {
     : !x.enabled ? ['已暂停', '']
     : x.status === 'failed' ? ['检查失败', ' warn']
     : x.status === 'running' ? ['检查中', ' busy'] : ['追更中', ' on'];
-  const badges = '<span class="cd-badge' + state[1] + '"><i></i>' + state[0] + '</span>' +
+  const badges = '' +
     (x.targets || []).map((t) =>
       '<span class="cd-badge">' + esc(DISKS[t.provider] || t.provider) + ' · ' +
       (t.have_ep > 0
@@ -94,7 +95,8 @@ function cardHtml(x) {
     ? '<div class="cd-meta">下次检查 ' + esc(fmtTime(x.next_check_at)) + '</div>' : '';
   return '<article class="cd-card' + (x.enabled ? '' : ' off') +
     '" data-sub-id="' + x.id + '">' +
-    '<div class="cd-poster">' + esc(x.title) +
+    '<div class="cd-poster"><span class="cd-state' + state[1] + '"><i></i>' + state[0] + '</span>' +
+    '<span class="cd-type">' + (x.media_type === 'movie' ? '电影' : '剧集') + '</span>' + esc(x.title) +
     (x.poster_url ? '<img loading="lazy" decoding="async" fetchpriority="low" referrerpolicy="no-referrer" src="' +
       esc(posterSrc(x.poster_url)) + '" alt="">' : '') + '</div>' +
     '<div class="cd-info"><div class="cd-title">' + esc(x.title) +
@@ -118,8 +120,14 @@ function renderSubs() {
       '<span class="cd-empty-hint">本体里有、这里为空：先刷新，再确认令牌已保存。</span></div>';
     return;
   }
-  $('#cd-main').innerHTML = '<div class="cd-grid">' +
-    subs.map(cardHtml).join('') + '</div>';
+  const q = subQuery.trim().toLowerCase();
+  const shown = subs.filter((x) =>
+    (subFilter === 'all' || (subFilter === 'paused' ? (!x.enabled || x.finished_stopped)
+      : (x.media_type || 'tv') === subFilter)) &&
+    (!q || String(x.title || '').toLowerCase().includes(q)));
+  $('#cd-main').innerHTML = shown.length
+    ? '<div class="cd-grid">' + shown.map(cardHtml).join('') + '</div>'
+    : '<div class="cd-empty"><strong>没有符合的订阅</strong>换个筛选或搜索词试试。</div>';
 }
 // 操作后只换这一张卡，不整页重拉、不动其他卡片/海报/滚动位置
 function replaceCard(x) {
@@ -813,6 +821,7 @@ async function load() {
 root.querySelectorAll('[data-tab]').forEach((b) =>
   b.addEventListener('click', async () => {
     tab = b.dataset.tab;
+    $('#cd-toolbar').hidden = tab !== 'subs';
     root.querySelectorAll('[data-tab]').forEach((x) =>
       x.classList.toggle('on', x === b));
     if (tab === 'subs') { if (data) renderSubs(); else load(); return; }
@@ -878,4 +887,15 @@ $('#cd-main').addEventListener('click', (e) => {
   else if (act === 'delete') confirmDelete(id);
   else if (act === 'toggle') toggle(b, id);
 });
+root.querySelectorAll('[data-filter]').forEach((b) =>
+  b.addEventListener('click', () => {
+    subFilter = b.dataset.filter;
+    root.querySelectorAll('[data-filter]').forEach((x) => x.classList.toggle('on', x === b));
+    if (data) renderSubs();
+  }));
+$('#cd-search').addEventListener('input', (e) => {
+  subQuery = e.target.value || '';
+  if (data && tab === 'subs') renderSubs();
+});
+
 load();

@@ -1,6 +1,6 @@
-# 聚影（jying.top）TgtoDrive 站点适配插件 v1.1.9
+# 聚影（jying.top）TgtoDrive 站点适配插件 v1.1.10
 
-- v1.1.9：对齐新协议面：机器人命令条目改待解析形态（`link_type=resolve`+`slug`+`provider`+`points_known`/`unlock_points=0`/`is_unlocked`，磁力/ED2K 的 provider 填离线目标，夸克/百度不进命令），顶层同步 `resolve_resource` 解 slug 回查直链/离线、manifest 声明 `resolve:true`；新增自动心跳 `*/5 * * * *`（启用即跑、不用建定时计划）与影视探索「基础配置」聚影设置卡（与插件设置同一份，API Key 不进卡）；ED2K/磁力分开开关+离线目标（115/光鸭）设置。message_patterns 不变（`jying.top/movie/*`、`www.jying.top/movie/*`），更新无需重新勾选机器人/频道授权；机器人限额预填单次 0/每日 0。保留光鸭裸链接+password、类型字段与限流冷静期。
+- v1.1.10：对齐新协议面：机器人命令条目改待解析形态（`link_type=resolve`+`slug`+`provider`+`points_known`/`unlock_points=0`/`is_unlocked`，磁力/ED2K 的 provider 填离线目标，夸克/百度不进命令），顶层同步 `resolve_resource` 解 slug 回查直链/离线、manifest 声明 `resolve:true`；新增自动心跳 `*/5 * * * *`（启用即跑、不用建定时计划）与影视探索「基础配置」聚影设置卡（与插件设置同一份，API Key 不进卡）；ED2K/磁力分开开关+离线目标（115/光鸭）设置。message_patterns 不变（`jying.top/movie/*`、`www.jying.top/movie/*`），更新无需重新勾选机器人/频道授权；机器人限额预填单次 0/每日 0。保留光鸭裸链接+password、类型字段与限流冷静期。
 - v1.1.8：类型字段与栖影/盘搜同口径：resource_type/pan_type 标真实类型（115/光鸭/magnet/ed2k）、target_provider 标目标网盘，离线分磁力/ED2K。
 
 - v1.1.7：光鸭回退本体 code 规范：裸链接+password，pwd 归一化提取。
@@ -33,7 +33,7 @@
 
 ## v1.1.0 更新（重构对齐栖影现行版）
 
-- **补签兜底**：心跳未跑时，到签到时间后检索/转发顺带自动补签（30 分钟内不重试、冷静期内不发请求）。（v1.1.9 起自动心跳，见上）
+- **补签兜底**：心跳未跑时，到签到时间后检索/转发顺带自动补签（30 分钟内不重试、冷静期内不发请求）。（v1.1.10 起自动心跳，见上）
 - **动作自动纠正**：点过测试连接等按钮后，保存的运行动作自动纠正回「定时签到」，心跳不会重复执行按钮动作。
 - **定时自检**：侧边栏「聚影资源」状态区显示 ①运行动作 ②自动签到 ③自动心跳 三项自检，心跳正常会显示几分钟前跑过。
 - 本地已签记录优先：今天已签直接跳过不打接口；测试连接查到已签会同步本地记录。
@@ -64,7 +64,7 @@
 
 ## 第一步：导入插件
 
-1. 下载分享包 `ttd-juying-v1.1.9.zip`，不要解压。
+1. 下载分享包 `ttd-juying-v1.1.10.zip`，不要解压。
 2. TgtoDrive「实用工具 → 我的插件」导入这个 zip，勾选信任代码。
 3. 导入后出现「聚影 Juying」工具卡片；影视探索来源里出现「聚影」开关（默认开启，填好 Key 后可用）。
 

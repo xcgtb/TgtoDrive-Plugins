@@ -1,14 +1,15 @@
 <div class="cd">
-  <header class="cd-head">
-    <div>
-      <h1>追更订阅</h1>
+  <header class="cd-hero">
+    <div class="cd-hero-text">
+      <h1>我的追更</h1>
       <p id="cd-summary">正在加载订阅…</p>
+      <div class="cd-head-btns">
+        <button type="button" id="cd-run" class="cd-btn hero-ghost">检查到期</button>
+        <button type="button" id="cd-add" class="cd-btn hero-solid">＋ 添加订阅</button>
+        <button type="button" id="cd-refresh" class="cd-btn hero-ghost">刷新</button>
+      </div>
     </div>
-    <div class="cd-head-btns">
-      <button type="button" id="cd-refresh" class="cd-btn">刷新</button>
-      <button type="button" id="cd-add" class="cd-btn soft">添加订阅</button>
-      <button type="button" id="cd-run" class="cd-btn primary">立即追更</button>
-    </div>
+    <span class="cd-moon" aria-hidden="true"></span>
   </header>
   <div id="cd-banner" class="cd-banner" hidden></div>
   <nav class="cd-tabs">
@@ -16,7 +17,18 @@
     <button type="button" data-tab="history">运行记录</button>
     <button type="button" data-tab="settings">设置</button>
   </nav>
-  <main id="cd-main"><div class="cd-grid cd-skel" role="status" aria-label="正在加载订阅"><div class="cd-skel-card"><span class="cd-skel-poster"></span><span class="cd-skel-lines"><i></i><i></i><i></i></span></div><div class="cd-skel-card"><span class="cd-skel-poster"></span><span class="cd-skel-lines"><i></i><i></i><i></i></span></div><div class="cd-skel-card"><span class="cd-skel-poster"></span><span class="cd-skel-lines"><i></i><i></i><i></i></span></div><div class="cd-skel-card"><span class="cd-skel-poster"></span><span class="cd-skel-lines"><i></i><i></i><i></i></span></div></div></main>
+  <div id="cd-toolbar" class="cd-toolbar">
+    <div class="cd-filters">
+      <button type="button" data-filter="all" class="on">全部</button>
+      <button type="button" data-filter="tv">剧集</button>
+      <button type="button" data-filter="movie">电影</button>
+      <button type="button" data-filter="paused">已暂停</button>
+    </div>
+    <label class="cd-search"><span aria-hidden="true">⌕</span>
+      <input id="cd-search" type="search" placeholder="查找已订阅作品" autocomplete="off">
+    </label>
+  </div>
+  <main id="cd-main"><div class="cd-grid cd-skel" role="status" aria-label="正在加载订阅"></div></main>
   <div id="cd-modal" class="cd-modal" hidden>
     <div class="cd-modal-box" role="dialog" aria-modal="true">
       <div class="cd-modal-head"><b id="cd-modal-title"></b>
