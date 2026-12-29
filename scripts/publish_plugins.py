@@ -1,4 +1,4 @@
-import hashlib, json, subprocess, sys, zipfile, pathlib, time
+import hashlib, json, os, subprocess, sys, zipfile, pathlib, time
 # ttd-chase-desk 源码不内置栖影应用凭证（占位符），完整包只在 tgto 群分发，Actions 不打包它。
 # ttd-hdhaven 源码同样占位，完整包 zip 手动传 releases/，Actions 不打包，避免占位包覆盖完整包。
 PLUGINS=["ttd-juying","ttd-wheel","ttd-share-gate","strm-incremental-sync","ttd-pansou"]
@@ -29,11 +29,18 @@ for pid in PLUGINS:
                 z.writestr(info,(d/f).read_bytes())
     print(zname, zname.stat().st_size, "sha256="+hashlib.sha256(zname.read_bytes()).hexdigest(), files)
 validate()  # 打包后再查一遍 zip 内容与占位符，过了才提交
+# 市场索引：bot 提交不会触发 market-index 工作流，这里顺手发 Release 附件+重建
+# plugins.json 一起提交。手动插件最新 zip 不在仓库时只警告不拦打包，
+# 等完整包上传后由 market-index 工作流补齐索引。
+if os.environ.get("GITHUB_ACTIONS") == "true":
+    r = subprocess.run([sys.executable, "scripts/build_market_index.py", "--publish-releases"])
+    if r.returncode:
+        print("市场索引暂未更新（多半手动完整包未上传），打包照常提交")
 def git(*args,check=True):
     return subprocess.run(["git",*args],check=check)
 git("config","user.name","github-actions[bot]")
 git("config","user.email","41898282+github-actions[bot]@users.noreply.github.com")
-git("add","releases")
+git("add","releases","plugins.json")
 if subprocess.run(["git","diff","--cached","--quiet"]).returncode:
     git("commit","-m","打包插件zip到releases（含侧栏js）")
     # 并发提交（手动上传 zip 等）会让 push 被拒：拉取变基后重试
@@ -45,8 +52,8 @@ if subprocess.run(["git","diff","--cached","--quiet"]).returncode:
         git("fetch","origin","main")
         if subprocess.run(["git","rebase","origin/main"]).returncode:
             # 同名 zip 冲突：保留本次生成的（rebase 中 theirs 是正在重放的本地提交）
-            git("checkout","--theirs","releases",check=False)
-            git("add","releases")
+            git("checkout","--theirs","releases","plugins.json",check=False)
+            git("add","releases","plugins.json")
             env={"GIT_EDITOR":"true"}
             import os
             subprocess.run(["git","rebase","--continue"],env={**os.environ,**env},check=True)

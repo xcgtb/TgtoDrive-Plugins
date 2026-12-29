@@ -263,6 +263,52 @@ def check_publish_wiring(root):
         report("OK", name, "自动打包清单与触发路径对齐")
 
 
+def check_market_index(root):
+    """plugins.json 市场索引与各插件当前版本 zip 逐项对齐。
+
+    索引缺失只 WARN（market-index 工作流会生成）；存在但版本/sha256/
+    download_url 对不上是 FAIL——市场会按索引校验，错了装不上也看不到更新。
+    """
+    name = "market-index"
+    index_path = root / "plugins.json"
+    if not index_path.exists():
+        report("WARN", name, "根目录暂无 plugins.json（待 market-index 工作流生成）")
+        return
+    try:
+        index = json.loads(index_path.read_text())
+        entries = {e["id"]: e for e in index["plugins"]}
+    except Exception:
+        report("FAIL", name, "plugins.json 不是合法市场索引")
+        return
+    if index.get("schema_version") != 1:
+        report("FAIL", name, "plugins.json schema_version 不是 1")
+    for pid in AUTO_PLUGINS + MANUAL_PLUGINS:
+        manifest_path = root / pid / "plugin.json"
+        if not manifest_path.exists():
+            continue
+        version = str(json.loads(manifest_path.read_text()).get("version") or "")
+        entry = entries.get(pid)
+        if entry is None:
+            report("FAIL", name, "%s 未进市场索引" % pid)
+            continue
+        if str(entry.get("version")) != version:
+            report("FAIL", name, "%s 索引版本 %s 与源码 %s 不一致"
+                   % (pid, entry.get("version"), version))
+        zname = "%s-v%s.zip" % (pid, version)
+        expected_url = ("https://github.com/xcgtb/TgtoDrive-Plugins"
+                        "/releases/download/%s-v%s/%s" % (pid, version, zname))
+        if entry.get("download_url") != expected_url:
+            report("FAIL", name, "%s download_url 不是固定 tag Release 附件" % pid)
+        zpath = root / "releases" / zname
+        if zpath.exists():
+            data = zpath.read_bytes()
+            if entry.get("size") != len(data) or \
+                    entry.get("sha256") != hashlib.sha256(data).hexdigest():
+                report("FAIL", name, "%s 索引 size/sha256 与 zip 不一致" % pid)
+    if not any(l == "FAIL" and n == name for l, n, _ in results):
+        report("OK", name, "plugins.json 与 %d 个插件当前版本对齐" % len(entries))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--scope", choices=["all", "auto"], default="all")
@@ -282,6 +328,8 @@ def main(argv=None):
     if args.scope == "all":
         check_aptv(root, root_readme)
     check_publish_wiring(root)
+    if args.scope == "all":
+        check_market_index(root)
     fails = 0
     for level, name, message in results:
         print("%s %s：%s" % (level, name, message))
