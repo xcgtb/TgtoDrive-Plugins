@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.54"
+__version__ = "1.10.55"
 import contextlib
 import fcntl
 import hashlib
@@ -211,7 +211,9 @@ def _effective_have(have, sid, target, season):
 
     未知季整包多为第一季（本体没给季号），S01 候选按未知桶
     已有集数去重，防盘搜 S01 低集数被当新集误转；S02+ 候选
-    不被未知桶挡（未知可能是上一季，S02E01 不能误杀）。"""
+    不被未知桶挡（未知可能是上一季，S02E01 不能误杀）。
+    季未知候选反看 S01 桶在 _classify_have 按集号精准判，
+    不在这里全挡（未知季 E01 可能是新季首集）。"""
     season = _season_key(season)
     exact = (have or {}).get(_have_key(sid, target, season), 0) or 0
     if season == 1:
@@ -220,13 +222,29 @@ def _effective_have(have, sid, target, season):
     return exact
 
 
+def _classify_have(have, sid, target, season, end):
+    """分类用已有终点：季未知候选集号 >1 且已被 S01 桶覆盖
+    时按 S01 终点判（盘搜 S01E30 先转、Re0 同集季未知不能
+    再判新集付费重复转，广州风云 30 集实况）；未知季 E01
+    可能是新季首集，不被 S01 旧进度挡。"""
+    have_end = _effective_have(have, sid, target, season)
+    if _season_key(season) is None and end \
+            and end != COMPLETE_UNKNOWN_EP and end > 1:
+        s01 = (have or {}).get(_have_key(sid, target, 1), 0) or 0
+        if end <= s01:
+            have_end = max(have_end, s01)
+    return have_end
+
+
 def _has_complete(complete, sid, target, season):
-    """完结标记跨桶：未知季标记挡 S01 未知全集包重复转。"""
+    """完结标记跨桶：S01 与季未知双向互看，防同季全集包
+    换个季号写法重复转；S02+ 只看本季。"""
     season = _season_key(season)
     if _have_key(sid, target, season) in (complete or {}):
         return True
-    return season == 1 and _have_key(sid, target, None) in (
-        complete or {})
+    return season in (1, None) and any(
+        _have_key(sid, target, s) in (complete or {})
+        for s in (1, None))
 
 
 def _effective_quality(quality, sid, target, season):
@@ -1407,7 +1425,8 @@ def _classify_segments(info, text, episodes, sid, target, have,
                                  if len(segs) == 1 else [])}
         kind, cand_eps, gaps = _classify_episode(
             seg_info, text if len(segs) == 1 else '', episodes,
-            sid, target, _effective_have(have, sid, target, season),
+            sid, target,
+            _classify_have(have, sid, target, season, seg['end']),
             qual, _effective_quality(quality, sid, target, season),
             _has_complete(complete, sid, target, season))
         kinds.append(kind)
@@ -3731,6 +3750,24 @@ def chase_fix(params, context=None):
         集合重判，后续已覆盖的不重复转；首选失败试下一个。"""
         sid, target = bkey
         fails, results = [], []
+        _round_eps = set()  # 本轮已转 (季,集)，季未知按 S01 归一
+
+        def _ent_round_eps(ent, eps_by_season):
+            out = set()
+            if isinstance(eps_by_season, dict):
+                for _s, _eps in eps_by_season.items():
+                    _ns = 1 if _season_key(_s) is None \
+                        else _season_key(_s)
+                    out |= {(_ns, int(x)) for x in _eps or []
+                            if x and x != COMPLETE_UNKNOWN_EP}
+            if not out and ent.get('comp_unknown'):
+                _ns = 1 if ent.get('season') is None else ent['season']
+                out = {(_ns, 0)}  # 未知全集包同季只转一份
+            elif not out and ent.get('e'):
+                _ns = 1 if ent.get('season') is None else ent['season']
+                out = {(_ns, int(ent['e']))}
+            return out
+
         for ent in entries:
             if len(results) >= 4:
                 break
@@ -3744,6 +3781,10 @@ def chase_fix(params, context=None):
                 sub=subs.get(sid))
             if results and _kind == 'skip':
                 continue
+            _this_eps = _ent_round_eps(ent, _eps)
+            if _round_eps and _this_eps \
+                    and _this_eps <= _round_eps:
+                continue  # 本轮同集已转一份，跨路/换季号写法不重复
             if results and _kind == 'wash' and any(
                     not r.startswith('洗版') for r in results):
                 continue  # 本轮已补缺口/追新，不再叠加洗版花分
@@ -3845,6 +3886,7 @@ def chase_fix(params, context=None):
             if _whole_now:
                 result += '；已完结，自动停止追更'
             results.append(result)
+            _round_eps |= _this_eps
             _round_done.add((sid, target))
             if _whole_now:
                 break
