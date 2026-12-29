@@ -770,11 +770,28 @@ function renderSettings() {
     (s.hdhaven_global_max_points ?? 10) + '">' +
     '<input type="hidden" id="set-hd-token" value="">' +
     '<input type="checkbox" id="set-hd-clear" hidden>' +
+    '<div class="cd-save-bar" id="cd-save-bar" hidden>' +
+    '<span>有未保存改动</span>' +
+    '<span class="cd-save-actions">' +
+    '<button type="button" class="cd-btn ghost" id="cd-save-revert">撤销</button>' +
+    '<button type="submit" class="cd-btn primary">保存设置</button>' +
+    '</span></div>' +
     '</form>';
   const form = $('#cd-settings-form');
   wireFormEnhancements(form);
-  let autoTimer=null;
-  form.addEventListener('change',()=>{clearTimeout(autoTimer);autoTimer=setTimeout(()=>form.requestSubmit(),250);});
+  // 手动保存防误触：改动才悬浮出保存条，不自动保存
+  const saveBar=$('#cd-save-bar');
+  const snap=()=>JSON.stringify(['set-enabled','set-hd-enabled','set-ps-enabled',
+    'set-jy-enabled','set-offline-enabled','set-complete-stop'].map((id)=>$('#'+id).checked));
+  let savedSnap=snap();
+  const refreshSaveBar=()=>{saveBar.hidden=(snap()===savedSnap);};
+  form.addEventListener('change',refreshSaveBar);
+  $('#cd-save-revert').addEventListener('click',()=>{
+    const vals=JSON.parse(savedSnap);
+    ['set-enabled','set-hd-enabled','set-ps-enabled','set-jy-enabled',
+     'set-offline-enabled','set-complete-stop'].forEach((id,i)=>{$('#'+id).checked=vals[i];});
+    refreshSaveBar();
+  });
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!validateNonNeg($('#set-hd-points'))) {
@@ -811,6 +828,7 @@ function renderSettings() {
         $('#set-hd-token').placeholder = '已保存，留空不改';
       }
       $('#set-hd-clear').checked = false;
+      savedSnap=snap(); refreshSaveBar();
       TTD.notify('已保存', 'success');
     } catch (err) {
       TTD.notify(err.message || '保存失败', 'error');

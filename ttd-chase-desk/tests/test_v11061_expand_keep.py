@@ -6,8 +6,8 @@ js = (root / "page.js").read_text()
 
 def test_version():
     j = json.loads((root / "plugin.json").read_text())
-    assert j["version"] == "1.10.64" and m.__version__ == "1.10.64"
-    assert (root / "README.md").read_text().startswith("# 追更订阅 v1.10.64")
+    assert j["version"] == "1.10.65" and m.__version__ == "1.10.65"
+    assert (root / "README.md").read_text().startswith("# 追更订阅 v1.10.65")
 
 def test_expand_state_kept_across_refresh():
     # 展开状态按稳定键保存，重建 DOM 时恢复 open/hidden
@@ -32,7 +32,7 @@ def test_utility_token_explicit_sidebar_hidden():
     import json as _json, tempfile
     j = json.loads((root / "plugin.json").read_text())
     tok = [i for i in j["inputs"] if i["name"] == "token"][0]
-    # v1.10.64 起对照增量同式：password+空默认值、无假掩码 placeholder
+    # v1.10.65 起对照增量同式：password+空默认值、无假掩码 placeholder
     assert tok == {"name": "token", "label": "OpenAPI 令牌（必填）",
                    "type": "password", "default": "",
                    "help": "实用工具 → OpenAPI 创建。"}
@@ -52,7 +52,7 @@ def test_utility_token_explicit_sidebar_hidden():
         assert merged["enabled"] is False
         assert merged["hdhaven_global_max_points"] == 0
     css = (root / "page.css").read_text()
-    assert ".cd-save-bar" not in css
+    assert ".cd-save-bar" in css and "position:fixed" in css  # v1.10.65 悬浮保存条
 
 if __name__ == "__main__":
     test_version(); test_expand_state_kept_across_refresh()

@@ -5,8 +5,8 @@ m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 
 def test_version():
     j = json.loads((root / "plugin.json").read_text())
-    assert j["version"] == "1.10.64" and m.__version__ == "1.10.64"
-    assert (root / "README.md").read_text().startswith("# 追更订阅 v1.10.64")
+    assert j["version"] == "1.10.65" and m.__version__ == "1.10.65"
+    assert (root / "README.md").read_text().startswith("# 追更订阅 v1.10.65")
 
 def test_stock_not_due_hidden_real_kept():
     rows = [
