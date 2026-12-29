@@ -11,9 +11,39 @@
     return chips.filter(function (b) { return b.classList.contains('on'); })
       .map(function (b) { return b.dataset.t; });
   }
-  function hintIfNone() {
-    if (!selectedTypes().length) status.textContent = '至少选一个类型再搜';
+  var TYPE_LABEL = { '115': '115', '123': '123', guangya: '光鸭', magnet: '磁力', ed2k: 'ED2K' };
+  var subtitle = root.querySelector('#ps-subtitle'),
+      configNote = root.querySelector('#ps-config-note');
+  function typeLabels(types) {
+    return types.map(function (t) { return TYPE_LABEL[t] || t; }).join(' / ');
   }
+  function updateSubtitle() {
+    var sel = selectedTypes();
+    subtitle.textContent = sel.length ? typeLabels(sel) + ' 聚合搜索' : '聚合搜索';
+  }
+  function renderConfigNote(st) {
+    if (!st || typeof st.token_saved !== 'boolean') return;
+    configNote.textContent = '令牌：' + (st.token_saved ? '已保存 ✓（在实用工具改）' : '未填（侧栏转存前到实用工具填）') +
+      (st.base ? ' · 服务：' + st.base : '');
+    configNote.hidden = false;
+  }
+  function applyEnabled(enabled) {
+    if (!Array.isArray(enabled)) return;
+    chips.forEach(function (b) {
+      var off = enabled.indexOf(b.dataset.t) < 0;
+      b.disabled = off;
+      b.title = off ? '已在实用工具关闭' : '';
+      if (off) { b.classList.remove('on'); syncChip(b); }
+    });
+    if (!selectedTypes().length) {
+      var first = chips.filter(function (b) { return !b.disabled; })[0];
+      if (first) { first.classList.add('on'); syncChip(first); }
+    }
+    updateSubtitle();
+  }
+  TTD.call('status', {}).then(function (st) {
+    applyEnabled(st.enabled_types); renderConfigNote(st);
+  }).catch(function () { /* 状态读不到就不标注，不造假 */ });
   // 来源/类型选择记忆：下次进来自动恢复（如只留 115+ED2K）
   var PREF_KEY = 'ttd-pansou-prefs-v1';
   function loadPrefs() {
@@ -35,13 +65,14 @@
     });
     if (!selectedTypes().length) chips.forEach(function (b) { b.classList.add('on'); syncChip(b); });
   }
+  updateSubtitle();
   chips.forEach(function (b) {
     b.addEventListener('click', function () {
       if (b.classList.contains('on') && selectedTypes().length === 1) {
         status.textContent = '至少保留一个来源';
         return;
       }
-      b.classList.toggle('on'); syncChip(b); savePrefs();
+      b.classList.toggle('on'); syncChip(b); savePrefs(); updateSubtitle();
     });
   });
   function syncClear() { clear.hidden = !kw.value; }
@@ -59,6 +90,8 @@
     return 'unknown';
   }
   var kindBtns = Array.from(root.querySelectorAll('#ps-kind button'));
+  var itemState = {};  // url|type -> 已提交，切筛选重渲染保留
+  var lastTypes = [];
   var kindFilter = ['all', 'movie', 'tv', 'unknown'].indexOf(savedPrefs.kind) >= 0 ? savedPrefs.kind : 'all', lastItems = [], lastQuery = '';
   kindBtns.forEach(function (x) {
     x.classList.toggle('on', x.dataset.k === kindFilter);
@@ -99,9 +132,12 @@
   function renderItems() {
     var shown = kindFilter === 'all' ? lastItems : lastItems.filter(function (it) { return it._kind === kindFilter; });
     list.innerHTML = '';
-    if (lastItems.length) status.textContent = '「' + lastQuery + '」共 ' + lastItems.length + ' 条' + (kindFilter === 'all' ? '' : '，' + KIND_LABEL[kindFilter] + ' ' + shown.length + ' 条');
+    if (lastItems.length) status.textContent = '「' + lastQuery + '」共 ' + lastItems.length + ' 条' +
+      (lastTypes.length ? '（' + typeLabels(lastTypes) + '）' : '') +
+      (kindFilter === 'all' ? '' : '，' + KIND_LABEL[kindFilter] + ' ' + shown.length + ' 条');
     empty.hidden = shown.length > 0;
-    if (!shown.length && lastItems.length) empty.textContent = '这一类没有结果，切到全部看看。';
+    if (!shown.length) empty.textContent = lastItems.length ?
+      '这一类没有结果，切到全部看看。' : '没搜到，换个关键词或多选几个来源试试。';
     shown.forEach(function (it) {
       var el = document.createElement('div'); el.className = 'ps-item';
       var tags = [it.type_label].concat(it.source_tags || []);
@@ -112,6 +148,10 @@
         '<div class="ps-meta">' + esc([it.sharer, (it.published_at || '').slice(0, 10)].filter(Boolean).join(' · ')) + '</div>' +
         '<div class="ps-btns"><button type="button" class="primary">转存</button><button type="button">复制链接</button></div>';
       var btns = el.querySelectorAll('button');
+      var stateKey = it.url + '|' + it.type;
+      if (itemState[stateKey] === 'done') {
+        btns[0].textContent = '已提交'; btns[0].disabled = true; btns[0].classList.add('done');
+      }
       btns[0].addEventListener('click', async function () {
         if (btns[0].disabled) return;
         btns[0].disabled = true; btns[0].textContent = '提交中…';
@@ -119,7 +159,7 @@
           var rr = await TTD.call('transfer', { url: it.url, type: it.type, password: it.password || '' });
           TTD.notify(rr.error || rr.message || '已提交转存', rr.error ? 'error' : 'success');
           if (rr.error) { btns[0].textContent = '转存'; btns[0].disabled = false; }
-          else { btns[0].textContent = '已提交'; btns[0].classList.add('done'); }
+          else { itemState[stateKey] = 'done'; btns[0].textContent = '已提交'; btns[0].classList.add('done'); }
         } catch (e) {
           TTD.notify(e.message, 'error');
           btns[0].textContent = '转存'; btns[0].disabled = false;
@@ -193,17 +233,21 @@
     if (!types.length) { status.textContent = '至少选一个类型再搜'; return; }
     searching = true;
     go.disabled = true; go.classList.add('loading'); go.textContent = '搜索中…';
-    status.textContent = '搜索中…'; list.innerHTML = ''; empty.hidden = true; home.hidden = true; pushRecent(q);
+    status.textContent = '搜索中…（' + typeLabels(types) + '）'; pushRecent(q);
     try {
       var r = await TTD.call('search', { kw: q, types: types });
-      var items = r.items || [];
-      status.textContent = r.error || ('「' + q + '」共 ' + items.length + ' 条');
-      empty.hidden = !(!r.error && !items.length); home.hidden = items.length > 0;
-      lastItems = items; lastQuery = q;
-      items.forEach(function (it) { it._kind = classify(it.title); });
-      updateKindCounts();
-      renderItems();
-    } catch (e) { status.textContent = '搜索失败：' + e.message; home.hidden = false; }
+      renderConfigNote(r);
+      if (r.error) { status.textContent = r.error; }
+      else {
+        var items = r.items || [];
+        lastItems = items; lastQuery = q; lastTypes = r.types || types;
+        items.forEach(function (it) { it._kind = classify(it.title); });
+        updateKindCounts();
+        renderItems();
+        home.hidden = items.length > 0;
+        if (!items.length) status.textContent = '「' + q + '」共 0 条（' + typeLabels(lastTypes) + '）';
+      }
+    } catch (e) { status.textContent = '搜索失败：' + e.message; }
     searching = false;
     go.disabled = false; go.classList.remove('loading'); go.textContent = '搜索';
   }

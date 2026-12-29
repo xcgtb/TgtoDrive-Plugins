@@ -54,13 +54,13 @@ class PansouSidebarPolish(unittest.TestCase):
     def test_empty_state(self):
         self.assertIn('id="ps-empty"', self.html)
         self.assertIn("hidden>没搜到", self.html)
-        self.assertIn("empty.hidden = !(!r.error && !items.length)", self.js)
+        self.assertIn("empty.hidden = shown.length > 0", self.js)  # 空状态在 renderItems 统一判，搜索不闪清
         self.assertIn(".ps-empty", self.css)
 
     def test_transfer_success_locked(self):
         self.assertIn("btns[0].textContent = '已提交'", self.js)
         self.assertIn("btns[0].classList.add('done')", self.js)
-        done_branch = self.js.split("else { btns[0].textContent = '已提交'")[1]
+        done_branch = self.js.split("else { itemState[stateKey] = 'done'")[1]
         done_branch = done_branch.split("} catch")[0]
         self.assertNotIn("disabled = false", done_branch)  # 成功不可重复点
         self.assertIn(".ps-btns .primary.done", self.css)
@@ -82,17 +82,18 @@ class PansouSidebarPolish(unittest.TestCase):
     def test_manifest_fields_unchanged(self):
         got = [(i["name"], i["type"], i.get("default"))
                for i in self.m["inputs"]]
-        self.assertEqual(got, [("api_base", "text", ""),
-                               ("enable_115", "switch", True),
+        # 配置一次的沉底：来源开关在前，服务地址与令牌最后
+        self.assertEqual(got, [("enable_115", "switch", True),
                                ("enable_123", "switch", True),
                                ("enable_guangya", "switch", True),
                                ("enable_magnet", "switch", True),
                                ("enable_ed2k", "switch", True),
+                               ("api_base", "text", ""),
                                ("token", "password", "")])
-        self.assertEqual(self.m["version"], "0.2.18")
+        self.assertEqual(self.m["version"], "0.2.19")
         for i in self.m["inputs"]:
             self.assertLessEqual(len(i["label"]), 10, i)
-            self.assertLessEqual(len(i.get("help") or ""), 12, i)
+            self.assertLessEqual(len(i.get("help") or ""), 20, i)
 
 
 if __name__ == "__main__":

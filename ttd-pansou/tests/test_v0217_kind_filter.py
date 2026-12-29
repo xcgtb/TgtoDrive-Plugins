@@ -18,4 +18,4 @@ def test_ui():
     for k in ["all", "movie", "tv", "unknown"]:
         assert f'data-k="{k}"' in html
     assert "renderItems" in js and "updateKindCounts" in js
-    assert json.loads((ROOT / "plugin.json").read_text())["version"] == "0.2.18"
+    assert json.loads((ROOT / "plugin.json").read_text())["version"] == "0.2.19"

@@ -1,7 +1,7 @@
 import json, os, re, urllib.parse, urllib.request
 from datetime import datetime
 
-VERSION = "0.2.18"
+VERSION = "0.2.19"
 DEFAULT_BASE = "https://pansou.259952.xyz"
 TYPE_LABEL = {"115": "115", "123": "123", "guangya": "光鸭", "magnet": "磁力", "ed2k": "ED2K"}
 SHARE_TYPES = ("115", "123", "guangya")
@@ -331,11 +331,22 @@ def search_resources(query, params, context):
 def handle_page_action(action, payload, context):
     payload = payload or {}
     params = (context or {}).get("params") or {}
+    if action == "status":
+        # 只回状态不回令牌值：侧栏据此显性标注已保存/未填，令牌只在实用工具配
+        return {"token_saved": bool((params.get("token") or "").strip()),
+                "enabled_types": _types(params),
+                "base": _resolve_base(params, context)}
     if action == "search":
         kw = (payload.get("kw") or "").strip()[:120]
         if not kw:
             return {"items": [], "error": "先输入关键词"}
-        wanted = [t for t in (payload.get("types") or []) if t in TYPE_LABEL] or None
+        raw_types = payload.get("types")
+        wanted = [t for t in (raw_types or []) if t in TYPE_LABEL] or None
+        if raw_types and not wanted:
+            return {"items": [], "error": "来源选择无效，重新勾选再搜"}
+        effective = _types(params, wanted)
+        if not effective:
+            return {"items": [], "error": "所选来源已在实用工具关闭，换个来源或去实用工具打开"}
         items = _fetch(params, kw, wanted, context=context)
         for it in items:
             it["collection"] = it.pop("_coll"); it.pop("_gb", None)
@@ -348,13 +359,19 @@ def handle_page_action(action, payload, context):
                     it["password"] = _code
                 else:
                     it.pop("password", None)
-        return {"items": items, "kw": kw, "base": _resolve_base(params, context)}
+        return {"items": items, "kw": kw, "types": effective,
+                "token_saved": bool((params.get("token") or "").strip()),
+                "base": _resolve_base(params, context)}
     if action == "transfer":
         token = (params.get("token") or "").strip()
         if not token:
-            return {"error": "先在插件设置填 OpenAPI 令牌才能侧边栏转存，或复制链接到影视探索转存。"}
+            return {"error": "未填令牌：到实用工具「盘搜 PanSou」填 OpenAPI 令牌保存后再转存，或复制链接到影视探索转存。"}
         url = (payload.get("url") or "").strip()
+        if not url:
+            return {"error": "链接为空，重新搜索再转存"}
         provider = {"光鸭": "guangya"}.get(payload.get("type"), payload.get("type") or "115")
+        if provider not in SHARE_TYPES + ("magnet", "ed2k"):
+            return {"error": "资源类型不支持转存，复制链接手动处理"}
         if provider in ("magnet", "ed2k"):
             path, body = "/api/media/resources/offline", {
                 "source": "plugin:ttd-pansou:pansou", "provider": "115", "link": url}
