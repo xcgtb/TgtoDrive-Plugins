@@ -330,7 +330,11 @@ function expandHistByTitle(items) {
 const onlyTitleOf = (it) => histSub ? histSub.title : it._onlyTitle;
 // 概览只一行；展开只一张表，不重复贴原文
 function histSummary(it) {
-  if (it.status === 'running') return '检查中，正在查四路来源…';
+  if (it.status === 'running') {
+    const m = /正在查(\d+路来源（[^）]+）)/.exec(it.message || '');
+    return m ? '检查中，正在查' + m[1] + '…' : '检查中，正在查来源…';
+  }
+  if (it.status === 'failed' && /已中断|超过5分钟/.test(it.message || '')) return '检查失败 · 已中断，请重新检查';
   const st = it.stats || {};
   const onlyTitle = onlyTitleOf(it);
   if (onlyTitle && it.kind === 'chase') {

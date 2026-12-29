@@ -5,8 +5,8 @@ m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 
 def test_version():
     j = json.loads((root / 'plugin.json').read_text())
-    assert j['version'] == '1.10.52' and m.__version__ == '1.10.52'
-    assert (root / 'README.md').read_text().startswith('# 追更订阅 v1.10.52')
+    assert j['version'] == '1.10.53' and m.__version__ == '1.10.53'
+    assert (root / 'README.md').read_text().startswith('# 追更订阅 v1.10.53')
 
 def test_running_then_update_no_dup():
     with tempfile.TemporaryDirectory() as d:
@@ -24,7 +24,7 @@ def test_running_then_update_no_dup():
 def test_frontend_poll():
     js = (root / 'page.js').read_text()
     assert 'pollHistorySoon' in js and "it.status === 'running'" in js
-    assert '检查中，正在查四路来源' in js
+    assert '检查中，正在查' in js
     src = (root / 'plugin.py').read_text()
     assert src.count("status='running'") >= 2
     assert "_history_run_id" in src
