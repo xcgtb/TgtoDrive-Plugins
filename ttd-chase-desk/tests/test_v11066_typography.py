@@ -1,10 +1,10 @@
 import json, pathlib, unittest
 root = pathlib.Path(__file__).parents[1]
 class T(unittest.TestCase):
- def test_add_button_primary_not_white(self):
+ def test_add_button_ghost_like_neighbours(self):
   css = (root/'page.css').read_text()
   tail = css.split('v1.10.66 字体层级')[1]
-  self.assertIn('#cd-add{background:color-mix(in srgb,var(--cd-primary)', tail)
+  self.assertIn('#cd-add{background:rgba(255,255,255,.10);', tail)
   self.assertIn('color:#fff', tail)
   self.assertNotIn('.cd-btn.hero-solid{background:#fff', css)
  def test_typography_hierarchy(self):
