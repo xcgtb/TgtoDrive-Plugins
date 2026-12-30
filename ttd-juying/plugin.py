@@ -1410,7 +1410,8 @@ def _tmdb_candidates(args):
         found.append((score, {"tmdb_id": row["id"], "media_type": mtype,
                               "title": name, "original_title": orig,
                               "year": cyear or year, "aliases": aliases,
-                              "exact": exact, "rating": rating}))
+                              "exact": exact, "rating": rating,
+                              "popularity": pop}))
     found.sort(key=lambda p: -p[0])
     out, seen = [], set()
     for _score, cand in found:
@@ -1432,11 +1433,31 @@ def _tmdb_ambiguous(args, cands):
     本体机器人协议只有一层按钮（点选直达转存），没有候选→资源
     二级菜单，故按候选分组把各作资源同屏列出、标题带年份/类型，
     用户点哪条就是哪部。带年份已消歧、单精确候选走原单作流程。"""
-    _title, year = _tmdb_parse_args(args)
+    title, year = _tmdb_parse_args(args)
     if year:
         return []
     exact = [c for c in (cands or []) if c.get("exact")]
-    return exact[:3] if len(exact) >= 2 else []
+    if len(exact) < 2:
+        return []
+    # 精确同名占满 3 组会把系列新作挤掉（如搜「蜘蛛侠」只有
+    # 2002/2017/1981，热度最高的「蜘蛛侠：崭新之日」是包含命中
+    # 进不了分组）。高热度系列作（片名以搜索词开头、热度显著高于
+    # 精确候选）一并进池，按精确加成+热度取前 3 组。
+    nq = _tmdb_norm(title)
+    best_exact_pop = max((float(c.get("popularity") or 0) for c in exact),
+                         default=0)
+    pool = list(exact)
+    for c in (cands or []):
+        if c.get("exact"):
+            continue
+        pop = float(c.get("popularity") or 0)
+        if _tmdb_norm(c.get("title")).startswith(nq) and \
+                pop >= 50 and pop > best_exact_pop * 2:
+            pool.append(c)
+    # 精确候选保持原相对顺序（稳定排序），高热系列作按热度插入
+    pool.sort(key=lambda c: -(15 if c.get("exact")
+                              else min(float(c.get("popularity") or 0), 300) / 10))
+    return pool[:3]
 
 
 def _tmdb_query(args, source_id, match=None):
