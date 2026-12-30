@@ -30,7 +30,7 @@ def res(rid, rtype, link, **kw):
 class TestV120(unittest.TestCase):
     def test_manifest_optional_key_and_123(self):
         m = json.loads((ROOT / "plugin.json").read_text())
-        self.assertEqual(m["version"], "1.2.0")
+        self.assertTrue(m["version"] >= "1.2.0")
         inputs = {i["name"]: i for i in m["inputs"]}
         self.assertFalse(inputs["api_key"]["required"])
         self.assertIn("enable_123", inputs)

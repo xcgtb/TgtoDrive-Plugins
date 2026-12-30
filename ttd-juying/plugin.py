@@ -40,7 +40,7 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0 Safari/537.36")
 CST = timezone(timedelta(hours=8))
 MOVIE_ID_RE = re.compile(r"(?:^|/)movie/(\d+)(?:/|$|[?#])", re.I)
-MAGNET_RE = re.compile(r"^magnet:\?xt=urn:btih:", re.I)
+MAGNET_RE = re.compile(r"^magnet:\?.*xt=urn:(?:btih|btmh):", re.I)
 ED2K_RE = re.compile(r"^ed2k://\|file\|", re.I)
 SEARCH_BUDGET = 11.5  # 本体单站 15 秒上限，留余量；补签/排队/重试共用截止
 MAX_MOVIES = 2        # 单次检索最多查几部候选影片的资源，控制请求密度
@@ -97,7 +97,10 @@ def _check_cooldown(context, api_key=None):
     st = _load_json(_cooldown_path(context, api_key), {})
     if not isinstance(st, dict):
         st = {}
-    left = int((st.get("until") or 0) - time.time())
+    try:
+        left = int(float(st.get("until") or 0) - time.time())
+    except (TypeError, ValueError):
+        left = 0
     if left > 0:
         raise JuyingError(
             "api_key_cooldown",
@@ -221,8 +224,11 @@ def _request_inner(method, path, api_key, body=None, timeout=8,
             payload = {}
         if not isinstance(payload, dict):
             payload = {}
-        code = payload.get("code") or ("HTTP_%s" % e.code)
-        msg = str(payload.get("message") or raw or ("HTTP %s" % e.code))
+        code = str(payload.get("code") or ("HTTP_%s" % e.code))
+        _m = payload.get("message")
+        if isinstance(_m, dict):
+            _m = _m.get("message") or _m.get("msg") or ""
+        msg = str(_m or raw or ("HTTP %s" % e.code))
         if api_key:  # 上游错误可能带回请求头，凭据绝不进提示/日志
             msg = msg.replace(api_key, "[已隐藏]")
             if api_key in str(code) and code not in (
@@ -236,7 +242,7 @@ def _request_inner(method, path, api_key, body=None, timeout=8,
         if retry_after:
             msg += "（请 %s 秒后重试）" % _retry_after_seconds(
                 retry_after, code)
-        if code == "api_key_cooldown" or e.code == 429 or "429" in str(code):
+        if code == "api_key_cooldown" or e.code == 429 or str(code) in ("429", "rate_limited", "too_many_requests"):
             _record_cooldown(context, retry_after, code, api_key=api_key)
         raise JuyingError(code, "聚影接口错误 %s：%s" % (code, msg)) from None
     except JuyingError:
@@ -408,6 +414,8 @@ def _extract_list(response, *keys):
     failure = _business_failure(response)
     if failure:
         return None, failure
+    if isinstance(response.get("data"), list):
+        return response["data"], None
     layers = [response]
     if isinstance(response.get("data"), dict):
         layers.append(response["data"])
@@ -441,9 +449,9 @@ def _pan_of(r):
     rtype = str(r.get("resource_type") or r.get("type") or "").strip().lower()
     display = str(r.get("resource_type_display") or r.get("pan_type") or "").strip()
     host = _host_of(link)
-    if "115" in rtype or "115" in display or "115.com" in host:
+    if "115" in rtype or "115" in display or "115" in host:
         return "share", "115", display or "115网盘"
-    if ("guangya" in rtype or "光鸭" in display or rtype == "gy"
+    if ("guangya" in rtype or "光鸭" in rtype or "光鸭" in display or rtype == "gy"
             or "guangya" in display.lower() or "guangyapan.com" in host):
         return "share", "guangya", display or "光鸭"
     if (rtype == "123" or "123" in display
@@ -589,7 +597,7 @@ def _decode_slug(slug, params, context):
                                  "share_url") or "").strip()
                 code = _clean_text(_pick(
                     r, "extract_code", "extraction_code", "access_code",
-                    "code", "password"), 40)
+                    "code", "password", "pwd", "share_code"), 40)
                 return link, code
     except Exception:
         return "", ""
@@ -883,7 +891,8 @@ def _map_resource(r, movie_title, params, require_provider=False,
         return None
     spec = _extract_specs(r)
     code = _clean_text(_pick(r, "extract_code", "extraction_code",
-                             "access_code", "code"), 40)
+                             "access_code", "code", "password", "pwd",
+                             "share_code"), 40)
     if kind == "share":
         link, code = _normalize_share(link, provider, code)
     item = {"title": _resource_title(movie_title, r, spec), "url": link}
@@ -1127,7 +1136,7 @@ def search_resources(query, params, context, keep_slug=False):
         if time.time() >= deadline:
             unfetched = len(candidates) - pos
             break
-        mid = movie.get("id")
+        mid = _pick(movie, "id", "movie_id", "pk")
         if mid is None:
             failures += 1
             continue
@@ -1136,7 +1145,7 @@ def search_resources(query, params, context, keep_slug=False):
             resources = _fetch_resources(mid, key, context=context,
                                          deadline=deadline)
         except JuyingError as e:
-            if e.code == "api_key_cooldown" or "429" in str(e.code):
+            if e.code == "api_key_cooldown" or str(e.code) in ("429", "rate_limited"):
                 # 限流/冷静期立即停止发请求；已有结果照常返回不缓存
                 if items:
                     return _out(items[:100])
@@ -1242,7 +1251,7 @@ def handle_command(command, args, context):
             msg = "聚影 API Key 无效或已停用，请在插件设置里更新 Key。"
             return {"items": [], "error_code": "unauthorized",
                     "error": msg, "message": msg, "summary": msg}
-        if code in ("api_key_cooldown", "busy") or "429" in code:
+        if code in ("api_key_cooldown", "busy", "429", "rate_limited"):
             left = _cooldown_left(context, _api_key(params, context))
             msg = ("聚影正处于冷静期/限流保护，还需等待约 %s 分钟，"
                    "未发请求、未转存。" % max(1, (left + 59) // 60)
@@ -1430,7 +1439,7 @@ def _notify_text(stats, do_data=None, already=False, test=False):
     lines = ["聚影签到成功: API Key 授权账号（每日签到）" if not test
              else "聚影签到通知测试: API Key 授权账号"]
     if test:
-        resp = "今日%s签到" % ("已" if stats.get("checked_today") else "未")
+        resp = "今日%s签到" % ("已" if _truthy(stats.get("checked_today")) else "未")
     elif already:
         resp = "今日已签到"
     else:
@@ -1452,7 +1461,7 @@ def _notify_text(stats, do_data=None, already=False, test=False):
 
 def _send_notify(params, text, quick=False):
     """用本体已配置的 Telegram 通知机器人推送。返回说明，失败不抛错。"""
-    if not (params or {}).get("notify_checkin", True):
+    if not _bool(params or {}, "notify_checkin", True):
         return "机器人通知已关闭。"
     ttd = str((params or {}).get("ttd_token") or "").strip()
     if not ttd:
@@ -1482,10 +1491,32 @@ def _send_notify(params, text, quick=False):
         return "机器人通知发送失败：%s" % type(e).__name__
 
 
+def _unwrap(response, what):
+    """签到/状态响应解包：业务失败绝不误报成功，data 信封展开。"""
+    if not isinstance(response, dict):
+        raise JuyingError("business_error", "聚影%s响应格式异常。" % what)
+    failure = _business_failure(response)
+    if failure:
+        raise JuyingError("business_error",
+                          "聚影%s返回失败：%s" % (what, failure))
+    data = response.get("data")
+    if isinstance(data, dict):
+        merged = {**response, **data}
+        merged.pop("data", None)
+        return merged
+    return response
+
+
+def _truthy(v):
+    if isinstance(v, str):
+        return v.strip().lower() in ("true", "1", "yes", "on")
+    return bool(v)
+
+
 def _checkin(params, context, scheduled=False, quick=False,
              deadline=None):
     params = params or {}
-    if scheduled and not params.get("auto_checkin", True):
+    if scheduled and not _bool(params, "auto_checkin", True):
         return "自动签到已关闭，跳过。"
     if scheduled and not _api_key(params, context):
         return "跳过自动签到。" + KEY_HINT
@@ -1520,14 +1551,14 @@ def _checkin(params, context, scheduled=False, quick=False,
         return max(0.1, min(default, deadline - time.time())) \
             if deadline else default
     try:
-        stats = _api("GET", KEY_CHECKIN_STATS, key,
-                     timeout=_tmo(3 if quick else 8), context=context,
-                     deadline=deadline)
+        stats = _unwrap(_api("GET", KEY_CHECKIN_STATS, key,
+                             timeout=_tmo(3 if quick else 8),
+                             context=context, deadline=deadline), "签到状态")
     except JuyingError as e:
         if e.code in ("invalid_api_key", "api_key_disabled", "HTTP_401", "HTTP_403"):
             raise RuntimeError("聚影 API Key 无效或已停用，请在插件设置里更新 Key。") from None
         raise
-    if stats.get("checked_today"):
+    if _truthy(stats.get("checked_today")):
         _save_json(state_path, {**state, "last_date": today,
                                 "at": int(time.time()),
                                 "total_days": stats.get("my_total_days")})
@@ -1543,11 +1574,14 @@ def _checkin(params, context, scheduled=False, quick=False,
             msg += " 补发通知：" + note
         return msg
     try:
-        do_data = _api("POST", KEY_CHECKIN_DO, key, body={},
-                       timeout=_tmo(4 if quick else 10), context=context,
-                       deadline=deadline)
+        do_data = _unwrap(_api("POST", KEY_CHECKIN_DO, key, body={},
+                               timeout=_tmo(4 if quick else 10),
+                               context=context, deadline=deadline), "签到")
     except JuyingError as e:
-        if e.code == "HTTP_400" and ("已签到" in str(e) or "already" in str(e).lower()):
+        if (e.code in ("HTTP_400", "HTTP_409", "already_checked_in",
+                       "already_checkin", "checked_in")
+                and ("已签到" in str(e) or "already" in str(e).lower()
+                     or "checked" in str(e.code))):
             _save_json(state_path, {**state, "last_date": today,
                                     "at": int(time.time()),
                                     "total_days": stats.get("my_total_days")})
@@ -1593,7 +1627,7 @@ def _maybe_checkin(params, context, deadline=None):
     30 分钟内不重试，冷静期内不发请求，并发入口靠本地记录抢占只签一次。"""
     try:
         params = _ctx_params(params, context)
-        if not params.get("auto_checkin", True):
+        if not _bool(params, "auto_checkin", True):
             return
         now = datetime.now(CST)
         if (now.hour, now.minute) < _checkin_time(params):
@@ -1649,7 +1683,7 @@ def _reset_saved_action(context):
             params["action"] = "scheduled"
             doc["params"] = params
             path = _page_settings_path(context)
-            tmp = path.with_suffix(".tmp.%s" % os.getpid())
+            tmp = path.with_suffix(".tmp.%s" % secrets.token_hex(4))
             tmp.write_text(json.dumps(doc, ensure_ascii=False),
                            encoding="utf-8")
             os.chmod(tmp, 0o600)
@@ -1660,7 +1694,8 @@ def _reset_saved_action(context):
 
 def _notify_test(params, context):
     key = _require_key(params, context)
-    stats = _api("GET", KEY_CHECKIN_STATS, key, timeout=10, context=context)
+    stats = _unwrap(_api("GET", KEY_CHECKIN_STATS, key, timeout=10,
+                         context=context), "签到状态")
     text = _notify_text(stats, test=True)
     return "通知测试：" + _send_notify(params, text) + "\n" + text
 
@@ -1679,22 +1714,25 @@ def run(params, context):
             msg = _checkin(params, context, scheduled=True)
         elif action == "notify_test":
             msg = _notify_test(params, context)
-        else:  # test
+        elif action == "test":
             key = _require_key(params, context)
-            stats = _api("GET", KEY_CHECKIN_STATS, key, timeout=10,
-                         context=context)
-            if stats.get("checked_today"):
+            stats = _unwrap(_api("GET", KEY_CHECKIN_STATS, key, timeout=10,
+                                 context=context), "签到状态")
+            if _truthy(stats.get("checked_today")):
                 _remember_checkin_today(context, stats.get("my_total_days"),
                                         params=params)
             msg = ("连接正常：聚影今日%s签到，累计 %s 天，每次签到奖励 %s 积分，"
                    "全站累计签到 %s 人、今日 %s 次，下次重置 %s（%s）。" % (
-                       "已" if stats.get("checked_today") else "未",
+                       "已" if _truthy(stats.get("checked_today")) else "未",
                        stats.get("my_total_days"), stats.get("reward_points"),
                        stats.get("total_checkin_users"), stats.get("today_checkin_count"),
                        stats.get("next_reset_at"),
                        stats.get("timezone") or "Asia/Shanghai"))
     except (JuyingError, RuntimeError) as e:
         msg = str(e)
+        tone = "warning"
+    if action not in ("checkin", "scheduled", "notify_test", "test"):
+        msg = "未知运行动作：%s" % action
         tone = "warning"
     if action != "scheduled":
         _reset_saved_action(context)
@@ -1881,7 +1919,7 @@ def _page_save(payload, context):
     doc["saved_at"] = int(time.time())
     path = _page_settings_path(context)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp.%s" % os.getpid())
+    tmp = path.with_suffix(".tmp.%s" % secrets.token_hex(4))
     tmp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)
@@ -1899,12 +1937,13 @@ def handle_page_action(action, payload, context):
     params = _page_params(context)
     if action == "test":
         key = _require_key(params, context)
-        stats = _api("GET", KEY_CHECKIN_STATS, key, timeout=10, context=context)
-        if stats.get("checked_today"):
+        stats = _unwrap(_api("GET", KEY_CHECKIN_STATS, key, timeout=10,
+                             context=context), "签到状态")
+        if _truthy(stats.get("checked_today")):
             _remember_checkin_today(context, stats.get("my_total_days"),
                                         params=params)
         return {"message": "连接正常：聚影今日%s签到，累计 %s 天，每次签到奖励 %s 积分。"
-                % ("已" if stats.get("checked_today") else "未",
+                % ("已" if _truthy(stats.get("checked_today")) else "未",
                    stats.get("my_total_days"), stats.get("reward_points")),
                 "status": _page_status(params, context)}
     if action == "checkin":
