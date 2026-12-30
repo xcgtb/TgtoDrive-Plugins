@@ -900,7 +900,8 @@ def _resource_title(movie_title, r, spec=None):
 
 
 def _map_resource(r, movie_title, params, require_provider=False,
-                  movie_id=None, context=None, want_provider=""):
+                  movie_id=None, context=None, want_provider="",
+                  movie=None):
     """返回 (item, provider)；分享条目写规范 provider，光鸭裸链接+password。
 
     离线条目 provider 返回空（类型字段标 magnet/ed2k），离线目标写
@@ -952,6 +953,26 @@ def _map_resource(r, movie_title, params, require_provider=False,
         item["target_provider"] = _offline_target(params, want or None, typ)
     if movie_id not in (None, ""):
         item["source_url"] = "https://jying.top/movie/%s" % movie_id
+    # 条目身份：带影片 TMDB/年份/类型/片名，供追更做精确匹配
+    # （TMDB 精确命中免剧名校验、年份冲突拒绝），不靠标题猜。
+    if isinstance(movie, dict):
+        _tmdb = str(movie.get("tmdb_id") or "").strip()
+        if _tmdb.isdigit():
+            item["tmdb_id"] = int(_tmdb)
+        _year = str(movie.get("release_year")
+                    or movie.get("year") or "").strip()
+        if _year.isdigit() and len(_year) == 4:
+            item["year"] = _year
+        _mtype = str(movie.get("movie_type")
+                     or movie.get("category") or "").strip().lower()
+        if _mtype in ("movie", "film", "电影"):
+            item["media_type"] = "movie"
+        elif _mtype in ("tv", "series", "电视剧", "剧集",
+                        "anime", "variety", "doc"):
+            item["media_type"] = "tv"
+        _mtitle = _clean_text(movie.get("title"), 160)
+        if _mtitle:
+            item["movie_title"] = _mtitle
     item["slug"] = _make_slug(
         movie_id, _pick(r, "id", "resource_id", "pk"), link,
         code if kind == "share" else "", params, context)
@@ -1170,6 +1191,13 @@ def search_resources(query, params, context, keep_slug=False):
                     key=lambda pair: _rank_movie(pair[1], query, pair[0]),
                     reverse=True)
     candidates = ranked[:MAX_MOVIES]
+    _tmdb_q = str(query.get("tmdb_id") or "").strip()
+    if _tmdb_q:
+        _exact = [pair for pair in ranked
+                  if isinstance(pair[1], dict)
+                  and str(pair[1].get("tmdb_id") or "").strip() == _tmdb_q]
+        if _exact:
+            candidates = _exact[:1]
     items, seen, failures, unfetched = [], set(), 0, 0
     for pos, (_, movie) in enumerate(candidates):
         if time.time() >= deadline:
@@ -1198,7 +1226,7 @@ def search_resources(query, params, context, keep_slug=False):
                 continue
             mapped = _map_resource(r, mtitle, params, movie_id=mid,
                                    context=context,
-                                   want_provider=provider)
+                                   want_provider=provider, movie=movie)
             if not mapped:
                 continue
             item, item_provider = mapped

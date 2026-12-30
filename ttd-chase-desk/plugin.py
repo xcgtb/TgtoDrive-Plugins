@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.69"
+__version__ = "1.10.70"
 import contextlib
 import fcntl
 import hashlib
@@ -2858,6 +2858,52 @@ def _norm_title(text):
                   str(text or '').lower())
 
 
+def _sub_year(sub):
+    md = (sub or {}).get('metadata') or {}
+    y = str(md.get('year') or (sub or {}).get('year') or '').strip()
+    return y if re.fullmatch(r'\d{4}', y) else ''
+
+
+def _sub_aliases(sub):
+    md = (sub or {}).get('metadata') or {}
+    out = []
+    for v in (md.get('original_title'), (sub or {}).get('original_title'),
+              md.get('aliases'), (sub or {}).get('aliases')):
+        for a in (v if isinstance(v, (list, tuple)) else [v]):
+            a = str(a or '').strip()
+            if a and a != str((sub or {}).get('title') or '').strip() \
+                    and a not in out:
+                out.append(a)
+    return out[:5]
+
+
+def _juying_identity_ok(sub, row):
+    """聚影条目身份校验：返回 (ok, reason)。
+    TMDB 精确命中免剧名校验（繁简/别名写法不同不误杀）；
+    条目 TMDB 与订阅明确不同、或年份差>1 直接拒（防同名翻拍误转）；
+    无身份字段（旧版聚影/本体裁剪）退回剧名包含校验。"""
+    row = row if isinstance(row, dict) else {}
+    want_tmdb = str((sub or {}).get('tmdb_id')
+                    or (sub or {}).get('external_id') or '').strip()
+    row_tmdb = str(row.get('tmdb_id') or '').strip()
+    if want_tmdb.isdigit() and row_tmdb.isdigit():
+        if want_tmdb == row_tmdb:
+            return True, ''
+        return False, 'TMDB不符'
+    want_year, row_year = _sub_year(sub), str(row.get('year') or '').strip()
+    if want_year.isdigit() and row_year.isdigit() \
+            and abs(int(want_year) - int(row_year)) > 1:
+        return False, '年份不符'
+    title = _norm_title((sub or {}).get('title'))
+    hay = _norm_title(row.get('title')) + _norm_title(row.get('movie_title'))
+    if title and title in hay:
+        return True, ''
+    for alias in _sub_aliases(sub):
+        if _norm_title(alias) and _norm_title(alias) in hay:
+            return True, ''
+    return False, '剧名不符'
+
+
 def _pansou_fetch(params, context, subs, req, manual):
     """盘搜检索（与 Re0/栖影同轮并行）：经本体 resources/search
     查 plugin:ttd-pansou:pansou，集数由本体结构化返回。
@@ -3046,6 +3092,12 @@ def _juying_fetch(params, context, subs, req, manual):
             body['tmdb_id'] = int(tmdb)
         except (TypeError, ValueError):
             pass
+        # 年份+别名（原名）一并传，聚影据此打分/排除同名翻拍；
+        # 本体不透传时聚影条目身份校验仍兜底
+        if _sub_year(sub):
+            body['year'] = _sub_year(sub)
+        if _sub_aliases(sub):
+            body['aliases'] = _sub_aliases(sub)
         try:
             resp = req('/api/media/resources/search', 'POST', body)
         except Exception as exc:
@@ -3840,9 +3892,9 @@ def chase_fix(params, context=None):
                     elif prov != target or not url:
                         continue
                     st['count'] += 1
-                    if _norm_title(sub.get('title')) not in _norm_title(
-                            row.get('title')):
-                        _reason(st, '剧名不符')
+                    _ok, _why = _juying_identity_ok(sub, row)
+                    if not _ok:
+                        _reason(st, _why)
                         continue
                     info = _movie_info(_row_episode(row), sub)
                     e = info['end']
