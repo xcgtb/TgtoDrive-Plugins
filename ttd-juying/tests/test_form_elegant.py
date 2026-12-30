@@ -47,7 +47,7 @@ class TestFormElegant(unittest.TestCase):
     def test_no_secret_fields_in_sidebar(self):
         # Key/令牌只在实用工具填，侧栏不重复映射、不造假掩码
         names = {f["name"] for f in CONFIG["fields"]}
-        self.assertIn("api_key", names)  # v1.1.15+ 侧栏可填 Key
+        self.assertNotIn("api_key", names)  # v1.2.6+ Key 只在实用工具填
         self.assertNotIn("ttd_token", names)
         self.assertNotIn("data-eye", JS)
         self.assertNotIn("clear_", JS)

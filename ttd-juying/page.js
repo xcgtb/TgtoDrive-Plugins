@@ -2,12 +2,6 @@
 const CONFIG = {
   "fields": [
     {
-      "name": "api_key",
-      "label": "聚影 API Key",
-      "type": "password",
-      "help": "安装可留空，搜索和签到前填写，留空保留原值。"
-    },
-    {
       "name": "enable_115",
       "label": "115 资源",
       "type": "boolean"
@@ -224,7 +218,7 @@ function collect() {
 }
 function snapshot() { return JSON.stringify(collect()); }
 function isDirty() {
-  return baseline !== null && (snapshot() !== baseline || !!($('#f-api_key') && $('#f-api_key').value.trim()));
+  return baseline !== null && snapshot() !== baseline;
 }
 function fieldError(f) {
   const el = $('#f-' + f.name);
@@ -392,10 +386,7 @@ async function save() {
     const e = new Error(err.msg); e.isValidation = true; throw e;
   }
   const payload = collect();
-  const keyInput = $('#f-api_key');
-  if (keyInput && keyInput.value.trim()) payload.api_key = keyInput.value.trim();
   const r = await call('save_settings', payload);
-  if (keyInput) keyInput.value = '';
   secretSaved = r.secret_saved || secretSaved;
   baseline = snapshot(); attempted = false;
   renderStatus(r.status); renderKpis(r.kpis); renderChips(collect()); renderPill();
@@ -470,7 +461,7 @@ CONFIG.buttons.forEach((b) => {
       if (b.saveFirst && isDirty()) await save();
       await load(true); // 静默刷新已保存/未填，展开不折叠不闪
       if (!secretSaved.api_key) {
-        banner('请先在下方设置中填写聚影 API Key 并保存。', 'err');
+        banner('请先在实用工具填写聚影 API Key 并保存。', 'err');
         return;
       }
       const r = await call(b.action, collect());

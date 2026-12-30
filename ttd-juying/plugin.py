@@ -48,8 +48,7 @@ REQUEST_GAP = 1.0     # 同 Key 相邻请求最小间隔（60 次/分、单并�
 CACHE_TTL = 300       # 检索正常缓存 5 分钟
 RESOURCE_PAGE_SIZE = 50  # 官方每页上限，实测默认只回 20 条会漏资源
 MAX_RESOURCE_PAGES = 4   # 单片最多翻 4 页（200 条），受总预算约束
-KEY_HINT = ("聚影未配置个人 API Key，请在侧栏「聚影资源」的设置或"
-            "实用工具「聚影 Juying」填写并保存。")
+KEY_HINT = "聚影未配置个人 API Key，请在实用工具「聚影 Juying」填写并保存。"
 STALE_TTL = 900       # 接口异常时旧缓存兜底 15 分钟
 
 
@@ -1941,7 +1940,7 @@ def _page_kpis(params, context):
          "sub": ("累计 %s 天" % days) if days is not None else "本地记录",
          "cls": "ok" if done else "warn"},
         {"label": "API Key", "value": "已保存" if key_saved else "未填",
-         "sub": "个人 Key" if key_saved else "设置里填写", "cls": "ok" if key_saved else "warn"},
+         "sub": "个人 Key" if key_saved else "实用工具填写", "cls": "ok" if key_saved else "warn"},
         {"label": "资源来源", "value": "%d/5" % len(on),
          "sub": target if (on and target) else "未开启来源", "cls": "ok" if on else "warn"},
         {"label": "心跳", "value": hb_value, "sub": hb_sub, "cls": hb_cls},
@@ -1952,7 +1951,7 @@ def _page_status(params, context):
     lines = []
     # Key/令牌只在实用工具填，侧栏只显性标注已保存/未填，不回显不造假掩码
     lines.append("API Key：" + ("已保存 ✓" if str(params.get("api_key") or "").strip()
-                                 else "未填，展开下方设置或前往实用工具填写并保存"))
+                                 else "未填，去实用工具填写并保存"))
     left = _cooldown_left(context, _api_key(params, context)) \
         if _api_key(params, context) else 0
     if left:
@@ -2008,10 +2007,8 @@ def _page_save(payload, context):
             continue
         v = payload[name]
         if kind == "secret":
-            # 侧栏可填 API Key（安装留空后在此补），空值保留原 Key；
-            # TTD 令牌仍只在实用工具改，侧栏带了也忽略
-            if name == "api_key" and isinstance(v, str) and v.strip():
-                new[name] = v.strip()
+            # Key/令牌只在实用工具改，侧栏带了也忽略、不覆盖已存值
+            pass
         elif kind == "boolean":
             if isinstance(v, str):
                 v = v.strip().lower() in ("true", "1", "yes", "on")

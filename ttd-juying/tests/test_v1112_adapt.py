@@ -34,7 +34,7 @@ class AdaptTest(unittest.TestCase):
 
     def test_sidebar_no_secret_mapping(self):
         names = [f["name"] for f in CONFIG["fields"]]
-        self.assertIn("api_key", names)  # v1.1.15+ 侧栏可填 Key
+        self.assertNotIn("api_key", names)  # v1.2.6+ Key 只在实用工具填
         self.assertNotIn("ttd_token", names)
         self.assertNotIn("•", JS + HTML)
         card = MANIFEST["settings_section"]  # 基础卡保留，Key 不进卡
@@ -97,7 +97,7 @@ class AdaptTest(unittest.TestCase):
                  "ttd_token": "evil", "clear_ttd_token": True,
                  "enable_115": False}, ctx)
             saved = json.loads(settings.read_text(encoding="utf-8"))["params"]
-            self.assertEqual(saved["api_key"], "evil")  # 侧栏填 Key 生效
+            self.assertEqual(saved["api_key"], "keep-key")  # v1.2.6 侧栏带 Key 也忽略
             self.assertEqual(saved["ttd_token"], "keep-token")
             self.assertFalse(saved["enable_115"])
             self.assertEqual(out["secret_saved"],

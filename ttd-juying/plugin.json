@@ -2,8 +2,8 @@
   "schema_version": 1,
   "id": "ttd-juying",
   "name": "聚影 Juying",
-  "version": "1.2.5",
-  "description": "作者：β。聚影检索转存与每日签到，115/光鸭/123/磁力/ED2K 按开关，安装可留空、使用前填自己的 API Key。",
+  "version": "1.2.6",
+  "description": "作者：β。聚影检索转存与每日签到，115/光鸭/123/磁力/ED2K 按开关，安装可留空、使用前在实用工具填自己的 API Key。",
   "author": "β",
   "entry": "plugin.py",
   "timeout": 120,
@@ -35,7 +35,7 @@
   },
   "settings_section": {
     "title": "聚影签到与资源",
-    "description": "签到与资源开关。API Key 可在侧栏「聚影资源」或实用工具填写。",
+    "description": "签到与资源开关。API Key 只在实用工具填写。",
     "fields": [
       "auto_checkin",
       "checkin_time",
@@ -102,7 +102,7 @@
       "type": "password",
       "required": false,
       "default": "",
-      "help": "安装可留空，搜索和签到前填写，留空保留原值。"
+      "help": "安装可留空，实用工具填写。"
     },
     {
       "name": "action",
@@ -236,7 +236,7 @@
         "style": {
           "tone": "warning"
         },
-        "text": "也可在侧栏「聚影资源」设置 Key，留空保留原值。"
+        "text": "API Key 只在实用工具填，侧栏不显示。"
       },
       {
         "type": "field",
@@ -333,7 +333,7 @@
       },
       {
         "type": "text",
-        "text": "自动心跳每 5 分钟签到；机器人 /juying 片名。"
+        "text": "机器人 /juying 需在我的插件开启机器人。"
       }
     ]
   },
