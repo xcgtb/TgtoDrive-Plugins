@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "ttd-juying",
   "name": "聚影 Juying",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "作者：β。聚影检索转存与每日签到，115/光鸭/123/磁力/ED2K 按开关，安装可留空、使用前填自己的 API Key。",
   "author": "β",
   "entry": "plugin.py",
@@ -26,7 +26,8 @@
       "message_patterns": [
         "jying.top/movie/*",
         "www.jying.top/movie/*"
-      ]
+      ],
+      "icon": "plugin://icons/juying.svg"
     }
   ],
   "heartbeat": {
@@ -153,14 +154,14 @@
       "label": "ED2K 资源",
       "type": "boolean",
       "default": true,
-      "help": "离线到下方目标网盘。"
+      "help": "离线到目标网盘，123自动落115。"
     },
     {
       "name": "ed2k_target",
       "label": "离线目标网盘",
       "type": "select",
       "default": "115",
-      "help": "磁力/ED2K 离线到这里。",
+      "help": "磁力可选123，ED2K自动落115。",
       "options": [
         {
           "label": "115",
@@ -169,6 +170,10 @@
         {
           "label": "光鸭",
           "value": "guangya"
+        },
+        {
+          "label": "123",
+          "value": "123"
         }
       ]
     },
@@ -308,7 +313,7 @@
   },
   "sidebar": {
     "label": "聚影资源",
-    "icon": "🎬",
+    "icon": "plugin://icons/juying.svg",
     "group": "影视发现",
     "order": 13,
     "page_js": "page.js",

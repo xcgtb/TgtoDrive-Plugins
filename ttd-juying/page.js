@@ -32,13 +32,13 @@ const CONFIG = {
       "name": "enable_ed2k",
       "label": "ED2K 资源",
       "type": "boolean",
-      "help": "离线到下方目标网盘。"
+      "help": "离线到目标网盘，123自动落115。"
     },
     {
       "name": "ed2k_target",
       "label": "离线目标网盘",
       "type": "select",
-      "help": "磁力/ED2K 离线到这里。",
+      "help": "磁力可选123，ED2K自动落115。",
       "options": [
         {
           "label": "115",
@@ -47,6 +47,10 @@ const CONFIG = {
         {
           "label": "光鸭",
           "value": "guangya"
+        },
+        {
+          "label": "123",
+          "value": "123"
         }
       ]
     },
@@ -139,7 +143,7 @@ function sourceText(v) {
   if (!on.length) return '未开启任何来源，在下方设置里打开';
   let text = '当前来源：' + on.join('、');
   if (v.enable_magnet !== false || v.enable_ed2k !== false) {
-    text += '（离线到' + (v.ed2k_target === 'guangya' ? '光鸭' : '115') + '）';
+    text += '（离线到' + ({ guangya: '光鸭', '123': '123' }[v.ed2k_target] || '115') + '）';
   }
   return text;
 }
@@ -272,6 +276,34 @@ function refreshSaveBar() {
   hint.textContent = hintText;
   hint.className = 'sp-save-hint' + hintCls;
 }
+
+function renderKpis(kpis) {
+  const el = $('#sp-kpis');
+  if (!el || !kpis || !kpis.length) return;
+  el.innerHTML = kpis.map((k) =>
+    '<div class="sp-kpi' + (k.cls ? ' ' + esc(k.cls) : '') + '">' +
+    '<div class="sp-kpi-label">' + esc(k.label) + '</div>' +
+    '<div class="sp-kpi-value">' + esc(k.value) + '</div>' +
+    (k.sub ? '<div class="sp-kpi-sub">' + esc(k.sub) + '</div>' : '') + '</div>').join('');
+  el.hidden = false;
+}
+function renderChips(v) {
+  const panel = $('#sp-res-panel'), el = $('#sp-resources');
+  if (!panel || !el) return;
+  const labels = [['enable_115', '115'], ['enable_guangya', '光鸭'], ['enable_123', '123'],
+    ['enable_magnet', '磁力'], ['enable_ed2k', 'ED2K']];
+  el.innerHTML = labels.map(([n, t]) =>
+    '<span class="sp-chip' + (v[n] !== false ? ' on' : '') + '"><i></i>' + esc(t) + '</span>').join('');
+  panel.hidden = false;
+}
+function renderPill() {
+  const el = $('#sp-key-pill');
+  if (!el) return;
+  const ok = !!secretSaved.api_key;
+  el.textContent = ok ? 'Key 已保存' : 'Key 未填';
+  el.className = 'sp-pill ' + (ok ? 'ok' : 'warn');
+  el.hidden = false;
+}
 function renderStatus(lines) {
   const el = $('#sp-status');
   if (!lines || !lines.length) { el.hidden = true; return; }
@@ -316,6 +348,7 @@ async function load(silent) {
     }
     baseline = snapshot(); touched.clear(); attempted = false; loaded = true; loadFailed = false;
     renderStatus(r.status);
+    renderKpis(r.kpis); renderChips(r.values || {}); renderPill();
     updateSources(r.values || {});
     const cfg = $('#sp-config');
     if (cfg && cfg.open !== configOpen) cfg.open = configOpen;
@@ -342,7 +375,7 @@ async function save() {
   if (keyInput) keyInput.value = '';
   secretSaved = r.secret_saved || secretSaved;
   baseline = snapshot(); attempted = false;
-  renderStatus(r.status);
+  renderStatus(r.status); renderKpis(r.kpis); renderChips(collect()); renderPill();
   updateSources();
   banner(r.message || '设置已保存', 'ok', true);
   refreshSaveBar();
@@ -420,6 +453,7 @@ CONFIG.buttons.forEach((b) => {
       const r = await call(b.action, collect());
       showResult(r);
       if (r && r.status) renderStatus(r.status);
+      if (r && r.kpis) renderKpis(r.kpis);
       banner((r && r.message) || '完成', 'ok');
       if (b.reload) await load(true);
     } catch (e) {

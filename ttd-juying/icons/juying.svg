@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+<stop offset="0" stop-color="#175cd3"/><stop offset="1" stop-color="#2f9bff"/>
+</linearGradient></defs>
+<rect x="8" y="8" width="496" height="496" rx="112" fill="url(#g)"/>
+<rect x="39" y="64" width="26" height="44" rx="8" fill="#ffffff" opacity="0.28"/><rect x="39" y="150" width="26" height="44" rx="8" fill="#ffffff" opacity="0.28"/><rect x="39" y="236" width="26" height="44" rx="8" fill="#ffffff" opacity="0.28"/><rect x="39" y="322" width="26" height="44" rx="8" fill="#ffffff" opacity="0.28"/><rect x="39" y="408" width="26" height="44" rx="8" fill="#ffffff" opacity="0.28"/><rect x="447" y="64" width="26" height="44" rx="8" fill="#ffffff" opacity="0.28"/><rect x="447" y="150" width="26" height="44" rx="8" fill="#ffffff" opacity="0.28"/><rect x="447" y="236" width="26" height="44" rx="8" fill="#ffffff" opacity="0.28"/><rect x="447" y="322" width="26" height="44" rx="8" fill="#ffffff" opacity="0.28"/><rect x="447" y="408" width="26" height="44" rx="8" fill="#ffffff" opacity="0.28"/>
+<text x="256" y="262" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="300" font-weight="700" fill="#ffffff" text-anchor="middle" dominant-baseline="middle">聚</text>
+</svg>

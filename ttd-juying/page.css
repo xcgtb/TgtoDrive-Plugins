@@ -22,7 +22,6 @@ border-color:color-mix(in srgb,#ef4444 35%,transparent)}
 .sp-card{margin-top:14px;padding:6px 14px;background:var(--sp-surface);
 border:1px solid var(--sp-line);border-radius:18px}
 .sp-field{padding:12px 0;border-bottom:1px solid var(--sp-line)}
-.sp-field[data-field="api_key"]{grid-column:1/-1}
 .sp-field:last-child{border-bottom:0}
 .sp-field label{display:block;font-weight:600;font-size:14.5px;margin-bottom:6px}
 .sp-field .help{color:var(--ttd-sub);font-size:13px;margin-top:5px}
@@ -111,3 +110,32 @@ list-style:none;-webkit-tap-highlight-color:transparent}
 .sp-config[open]>summary::after{content:'收起'}
 .sp-config .sp-card{margin-top:10px}
 #sp-actions{margin-top:16px}
+
+/* 学栖影：四 KPI 卡 + 资源 chips + 状态胶囊 */
+.sp{--sp-ok:#34c759;--sp-warn:#f59e0b}
+.sp-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px}
+.sp-pill{flex:none;margin-top:4px;padding:3px 12px;border-radius:999px;font-size:12.5px;
+border:1px solid var(--sp-line);color:var(--ttd-sub)}
+.sp-pill.ok{color:var(--sp-ok);border-color:color-mix(in srgb,var(--sp-ok) 40%,transparent);
+background:color-mix(in srgb,var(--sp-ok) 10%,transparent)}
+.sp-pill.warn{color:var(--sp-warn);border-color:color-mix(in srgb,var(--sp-warn) 40%,transparent);
+background:color-mix(in srgb,var(--sp-warn) 10%,transparent)}
+.sp-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:18px}
+@media(min-width:760px){.sp-kpis{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.sp-kpi{padding:14px 16px;background:linear-gradient(160deg,var(--sp-surface-2),var(--sp-surface));
+border:1px solid var(--sp-line);border-radius:16px}
+.sp-kpi-label{font-size:12.5px;color:var(--ttd-sub);letter-spacing:.06em}
+.sp-kpi-value{font-size:22px;font-weight:700;line-height:1.35;margin-top:2px}
+.sp-kpi.ok .sp-kpi-value{color:var(--sp-ok)}
+.sp-kpi.warn .sp-kpi-value{color:var(--sp-warn)}
+.sp-kpi-sub{font-size:12.5px;color:var(--ttd-sub);margin-top:2px}
+.sp-panel{margin-top:14px;padding:14px;background:var(--sp-surface);
+border:1px solid var(--sp-line);border-radius:16px}
+.sp-panel h2{font-size:15px;margin:0 0 10px}
+.sp-chips{display:flex;flex-wrap:wrap;gap:8px}
+.sp-chip{display:inline-flex;align-items:center;gap:7px;padding:6px 14px;border-radius:999px;
+border:1px solid var(--sp-line);color:var(--ttd-sub);font-size:13.5px}
+.sp-chip i{width:7px;height:7px;border-radius:50%;
+background:color-mix(in srgb,var(--ttd-text,#e2e8f0) 25%,transparent)}
+.sp-chip.on{color:var(--ttd-text);background:var(--sp-surface-2)}
+.sp-chip.on i{background:var(--sp-ok)}

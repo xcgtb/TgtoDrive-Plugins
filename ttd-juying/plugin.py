@@ -510,13 +510,21 @@ def _bool(params, name, default=True):
     return default if v is None else bool(v)
 
 
-def _offline_target(params, override=None):
-    """离线目标网盘：指定（频道/检索）优先，否则设置 ed2k_target。"""
+def _offline_target(params, override=None, typ=None):
+    """离线目标网盘：指定（频道/检索）优先，否则设置 ed2k_target。
+
+    磁力可离线到 115/光鸭/123；ED2K 不支持 123，目标为 123 时
+    自动改落 115，不把 ED2K 交给 123。
+    """
     override = _canonical_provider(override)
     if override in ("115", "guangya", "123"):
-        return override
-    t = _canonical_provider((params or {}).get("ed2k_target"))
-    return t if t in ("115", "guangya") else "115"
+        target = override
+    else:
+        t = _canonical_provider((params or {}).get("ed2k_target"))
+        target = t if t in ("115", "guangya", "123") else "115"
+    if typ == "ed2k" and target == "123":
+        return "115"
+    return target
 
 
 def _offline_enabled(params, kind):
@@ -910,7 +918,7 @@ def _map_resource(r, movie_title, params, require_provider=False,
         item["link_type"] = "offline"
         item["resource_type"] = typ
         item["pan_type"] = typ
-        item["target_provider"] = _offline_target(params, want or None)
+        item["target_provider"] = _offline_target(params, want or None, typ)
     if movie_id not in (None, ""):
         item["source_url"] = "https://jying.top/movie/%s" % movie_id
     item["slug"] = _make_slug(
@@ -1278,7 +1286,8 @@ def handle_command(command, args, context):
                 it.get("target_provider") or it.get("provider"))
             if provider not in ("115", "guangya", "123") or (
                     ED2K_RE.match(url) and provider == "123"):
-                provider = _offline_target(params)
+                provider = _offline_target(
+                    params, typ="ed2k" if ED2K_RE.match(url) else "magnet")
         else:
             provider = _share_provider(it, url)
         if provider not in ("115", "guangya", "123"):
@@ -1320,7 +1329,8 @@ def resolve_resource(item, action, context):
             item.get("provider") or item.get("target_provider"))
         if provider not in ("115", "guangya", "123") or (
                 ED2K_RE.match(url) and provider == "123"):
-            provider = _offline_target(params)
+            provider = _offline_target(
+                params, typ="ed2k" if ED2K_RE.match(url) else "magnet")
         if action == "copy_link":
             return {"share_url": url, "link_type": "offline",
                     "points_spent": 0}
@@ -1749,7 +1759,7 @@ _PAGE_FIELDS = [
     ('enable_123', 'boolean', True, None),
     ('enable_magnet', 'boolean', True, None),
     ('enable_ed2k', 'boolean', True, None),
-    ('ed2k_target', 'select', '115', ['115', 'guangya']),
+    ('ed2k_target', 'select', '115', ['115', 'guangya', '123']),
     ('auto_checkin', 'boolean', True, None),
     ('checkin_time', 'text', '00:05', None),
     ('notify_checkin', 'boolean', True, None),
@@ -1832,9 +1842,47 @@ def _enabled_sources(params):
         return "未开启任何来源，在下方设置里打开"
     text = "、".join(on)
     if _offline_enabled(params, "magnet") or _offline_enabled(params, "ed2k"):
-        text += "（离线到%s）" % ("光鸭" if _offline_target(params) == "guangya"
-                                  else "115")
+        text += "（离线到%s）" % {"guangya": "光鸭", "123": "123"}.get(
+            _offline_target(params), "115")
     return text
+
+
+
+def _page_kpis(params, context):
+    """侧栏四 KPI（学栖影布局，数据全读本地真实状态不编造）。"""
+    state = _load_json(_scoped_path(context, "checkin.json", params=params), {})
+    if not isinstance(state, dict):
+        state = {}
+    today = datetime.now(CST).strftime("%Y-%m-%d")
+    done = state.get("last_date") == today
+    days = state.get("total_days")
+    hb = _load_json(_data_dir(context) / "heartbeat.json", {})
+    at = hb.get("at") if isinstance(hb, dict) else None
+    if at and time.time() - at < 660:
+        hb_value, hb_sub, hb_cls = "正常", "%d 分钟前跑过" % max(0, int((time.time() - at) // 60)), "ok"
+    elif at:
+        hb_value, hb_sub, hb_cls = "异常", "%d 分钟没跑" % int((time.time() - at) // 60), "warn"
+    else:
+        hb_value, hb_sub, hb_cls = "待运行", "启用后等一个心跳周期", "warn"
+    labels = [("enable_115", "115"), ("enable_guangya", "光鸭"),
+              ("enable_123", "123"), ("enable_magnet", "磁力"),
+              ("enable_ed2k", "ED2K")]
+    on = [label for name, label in labels
+          if (_offline_enabled(params, name[len("enable_"):])
+              if name in ("enable_magnet", "enable_ed2k")
+              else _bool(params, name, True))]
+    target = {"guangya": "光鸭", "123": "123"}.get(_offline_target(params), "115")
+    key_saved = bool(str(params.get("api_key") or "").strip())
+    return [
+        {"label": "今日签到", "value": "已签" if done else "未签",
+         "sub": ("累计 %s 天" % days) if days is not None else "本地记录",
+         "cls": "ok" if done else "warn"},
+        {"label": "API Key", "value": "已保存" if key_saved else "未填",
+         "sub": "个人 Key" if key_saved else "设置里填写", "cls": "ok" if key_saved else "warn"},
+        {"label": "资源来源", "value": "%d/5" % len(on),
+         "sub": ("离线到" + target) if on else "未开启来源", "cls": "ok" if on else "warn"},
+        {"label": "心跳", "value": hb_value, "sub": hb_sub, "cls": hb_cls},
+    ]
 
 
 def _page_status(params, context):
@@ -1882,7 +1930,8 @@ def _page_get(context):
     if _page_settings_error(context):
         status = ["设置文件损坏：原文件已保留未覆盖，请修复或删除 "
                   "settings.json 后再保存。"] + status
-    return {"values": values, "secret_saved": saved, "status": status}
+    return {"values": values, "secret_saved": saved, "status": status,
+            "kpis": _page_kpis(params, context)}
 
 
 def _page_save(payload, context):
@@ -1925,7 +1974,8 @@ def _page_save(payload, context):
     os.replace(tmp, path)
     values, saved = _page_public(new)
     return {"message": "设置已保存", "values": values, "secret_saved": saved,
-            "status": _page_status(new, context)}
+            "status": _page_status(new, context),
+            "kpis": _page_kpis(new, context)}
 
 
 def handle_page_action(action, payload, context):
@@ -1945,10 +1995,12 @@ def handle_page_action(action, payload, context):
         return {"message": "连接正常：聚影今日%s签到，累计 %s 天，每次签到奖励 %s 积分。"
                 % ("已" if _truthy(stats.get("checked_today")) else "未",
                    stats.get("my_total_days"), stats.get("reward_points")),
-                "status": _page_status(params, context)}
+                "status": _page_status(params, context),
+                "kpis": _page_kpis(params, context)}
     if action == "checkin":
         return {"message": _checkin(params, context, scheduled=False),
-                "status": _page_status(params, context)}
+                "status": _page_status(params, context),
+                "kpis": _page_kpis(params, context)}
     if action == "notify_test":
         return {"message": _notify_test(params, context)}
     raise ValueError("未知页面动作：%s" % action)
