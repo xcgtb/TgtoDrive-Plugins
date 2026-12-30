@@ -8,7 +8,7 @@ const STATUS = { running: '检查中', success: '已完成', done: '已完成', 
   failed: '检查失败', skipped: '已跳过', partial: '部分完成',
   no_update: '暂无更新', transferred: '已转存' };
 
-const READ_ACTIONS = new Set(['list_subs', 'history', 'search_media', 'providers', 'edit_meta', 'pending_add', 'get_settings']);
+const READ_ACTIONS = new Set(['list_subs', 'list_subs_patch', 'history', 'search_media', 'providers', 'edit_meta', 'pending_add', 'get_settings']);
 // 本体同一插件同时只处理一个操作：页面请求串行排队，撞上心跳/检查
 // 正在跑时自动等它结束再发，不弹红叉报错。
 let callChain = Promise.resolve();
@@ -18,8 +18,13 @@ function call(action, payload) {
       try { return await TTD.call(action, payload); }
       catch (e) {
         const msg = String((e && e.message) || e || '');
-        if (/正在处理其他操作|稍后重试|busy/i.test(msg) && i < 20) {
-          await new Promise((r) => setTimeout(r, 1500));
+        if (/正在处理其他操作|稍后重试|busy/i.test(msg) && i < 24) {
+          // busy 重试缩短：500ms 起步，骨架期提示检查运行中
+          if (!data) {
+            const el = $('#cd-summary');
+            if (el) el.textContent = '检查运行中，稍等…';
+          }
+          await new Promise((r) => setTimeout(r, 500));
           continue;
         }
         if (READ_ACTIONS.has(action) && /跨站|revision|版本|过期/.test(msg) && i < 1) {
@@ -46,7 +51,7 @@ let historyData = null;
 const histExpanded = new Set();
 const histCandExpanded = new Set();
 // 自动刷新/局部刷新状态：写操作进行中或刚完成时，自动刷新不覆盖本地结果
-let refreshing = false, activeOps = 0, mutationSeq = 0;
+let refreshing = false, activeOps = 0, mutationSeq = 0, listSeq = 0;
 let searchSeq = 0, searchTimer = null;
 const AUTO_REFRESH_MS = 45000; // 45 秒，只刷订阅列表局部
 
@@ -72,8 +77,9 @@ function posterSrc(u, size) {
     '/t/p/' + (size || 'w342') + '/') : '';
 }
 function posterImg(u) {
+  // 海报直接 w342（卡片尺寸够用），不再先拉原图
   return u ? '<img loading="lazy" decoding="async" referrerpolicy="no-referrer" data-poster="' +
-    esc(u) + '" src="' + esc(u) + '" alt="">' : '';
+    esc(u) + '" src="' + esc(posterSrc(u, 'w342')) + '" alt="">' : '';
 }
 function updateSummary() {
   if (tab === 'settings') { $('#cd-summary').textContent = '插件设置'; return; }
@@ -183,7 +189,8 @@ function skeletonHtml(kind) {
     return '<div class="cd-skel" role="status" aria-label="正在加载记录">' +
       '<div class="cd-skel-log"><i></i><i></i></div>'.repeat(5) + '</div>';
   }
-  return '<div class="cd-grid cd-skel" role="status" aria-label="正在加载订阅">' +
+  return '<p class="cd-hint" role="status">加载中，检查运行中时稍等…</p>' +
+    '<div class="cd-grid cd-skel" role="status" aria-label="正在加载订阅">' +
     ('<div class="cd-skel-card"><span class="cd-skel-poster"></span>' +
      '<span class="cd-skel-lines"><i></i><i></i><i></i></span></div>').repeat(6) +
     '</div>';
@@ -1162,12 +1169,27 @@ function renderSettings() {
   });
 }
 
-async function loadProviders() {
-  if (!providers) {
-    try { providers = (await call('providers')).targets || {}; }
-    catch (e) { providers = {}; }
+let providersPromise = null;
+function loadProviders() {
+  // 预取不进串行队列、不挡列表/编辑：直发只读请求，busy 短重试
+  if (providers) return Promise.resolve(providers);
+  if (!providersPromise) {
+    providersPromise = (async () => {
+      for (let i = 0; i < 6; i++) {
+        try {
+          providers = (await TTD.call('providers')).targets || {};
+          return providers;
+        } catch (e) {
+          const msg = String((e && e.message) || e || '');
+          if (!/正在处理其他操作|稍后重试|busy/i.test(msg)) break;
+          await new Promise((r) => setTimeout(r, 500));
+        }
+      }
+      providersPromise = null;
+      return providers || {};
+    })();
   }
-  return providers;
+  return providersPromise;
 }
 
 const editMetaCache = {};
@@ -1562,6 +1584,40 @@ function subsSig(d) {
 }
 // 只刷订阅列表局部：数据没变不重渲染（不闪海报/不丢滚动/不关菜单）；
 // 弹窗/输入/菜单/后台标签页/写操作中一律跳过（force 仅手动刷新与添加后用）
+// 异步补丁：库存对账/TMDB 下次更新后到，只补进度类字段，
+// seq 守卫防过期补丁覆盖用户已改设置
+function applyListPatch(patch, seq, mseq) {
+  if (seq !== listSeq || mseq !== mutationSeq || !data) return false;
+  const byId = new Map((data.subs || []).map((x) => [x.id, x]));
+  let changed = false;
+  for (const p of (patch && patch.subs) || []) {
+    const cur = byId.get(p.id);
+    if (!cur) continue;
+    for (const k of ['targets', 'next_episode', 'pending',
+                     'finished_stopped', 'pending_finish',
+                     'finished_seasons', 'next_check_at', 'status']) {
+      if (JSON.stringify(cur[k]) !== JSON.stringify(p[k])) {
+        cur[k] = p[k]; changed = true;
+      }
+    }
+    if (!cur.poster_url && p.poster_url) {
+      cur.poster_url = p.poster_url; changed = true;
+    }
+  }
+  data.patch_pending = false;
+  if (changed && tab === 'subs' && !isEditing()) {
+    const y = window.scrollY || 0;
+    renderSubs();
+    if (y) window.scrollTo(0, y);
+  }
+  return changed;
+}
+async function fetchListPatch(seq, mseq) {
+  try {
+    const patch = await call('list_subs_patch');
+    applyListPatch(patch, seq, mseq);
+  } catch (e) { /* 补丁失败保留轻量进度，下次刷新再补 */ }
+}
 async function refreshSubs(opts) {
   opts = opts || {};
   if (refreshing || activeOps > 0) return false;
@@ -1570,8 +1626,9 @@ async function refreshSubs(opts) {
   }
   refreshing = true;
   const seq = mutationSeq;
+  const lseq = ++listSeq;
   try {
-    const next = await call('list_subs');
+    const next = await call('list_subs', { light: true });
     if (seq !== mutationSeq) return false; // 期间有写操作，旧结果作废
     const changed = subsSig(next) !== subsSig(data);
     data = next;
@@ -1586,6 +1643,7 @@ async function refreshSubs(opts) {
       pendingChecked = true;
       openAdd(next.pending);
     }
+    fetchListPatch(lseq, seq);
     return true;
   } catch (e) {
     if (opts.manual) TTD.notify(e.message || '刷新失败', 'error');
@@ -1636,8 +1694,9 @@ async function load() {
     $('#cd-main').innerHTML = skeletonHtml(tab === 'history' ? 'logs' : 'cards');
   }
   try {
-    data = await call('list_subs');
-    loadProviders(); // 预取目录配置，点编辑不再等这一路
+    loadProviders(); // 预取与轻量列表并行，不挡串行队列
+    data = await call('list_subs', { light: true });
+    fetchListPatch(++listSeq, mutationSeq);
     banner(data.settings);
     if (tab === 'subs') renderSubs();
     else if (tab === 'settings') renderSettings();
@@ -1732,12 +1791,12 @@ const histTimer = setInterval(() => {
 root.addEventListener('error', (e) => {
   const img = e.target;
   if (!img || img.tagName !== 'IMG') return;
-  // 海报同影视探索用原图，失败逐级重试 w500 -> w342，仍失败才移除露标题
+  // 海报 w342 首图，失败逐级重试 w500 -> 原图，仍失败才移除露标题
   const orig = img.dataset.poster || '';
   const step = Number(img.dataset.retry || 0);
   if (orig && step < 2) {
     img.dataset.retry = step + 1;
-    img.src = posterSrc(orig, step === 0 ? 'w500' : 'w342');
+    img.src = step === 0 ? posterSrc(orig, 'w500') : orig;
   } else img.remove();
 }, true);
 

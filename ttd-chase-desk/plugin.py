@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.88"
+__version__ = "1.10.89"
 import contextlib
 import fcntl
 import logging
@@ -2308,7 +2308,11 @@ def _inventory_roots(subs, bases, params):
     return roots, mapped, reasons
 
 
-def _inventory_eps(subs, bases=None, *, params=None, incomplete=None):
+_INVENTORY_CACHE = {}
+
+
+def _inventory_eps(subs, bases=None, *, params=None, incomplete=None,
+                   cache_ttl=0):
     """真实库存扫描：strm 目录（分享影视库+网盘侧影视媒体库都算）
     按片目目录名 {tmdb-id} 定位订阅，解析 .strm 文件名季集。
     返回 {(tmdb_id, target或None): {季: {集}}}。只扫目录名定位
@@ -2332,6 +2336,19 @@ def _inventory_eps(subs, bases=None, *, params=None, incomplete=None):
         return {}
     bases = [Path(b) for b in (bases or _STRM_BASES)]
     roots, mapped, reasons = _inventory_roots(shows, bases, params)
+    # 库存缓存 TTL：列表补丁短时间内重复打开不重扫；追更轮次
+    # cache_ttl=0 永远现扫，准确性不靠缓存。键含订阅集+映射根。
+    import time as _ct
+    _cache_key = (tuple(sorted(want)),
+                  tuple(sorted(str(r) for r in roots)),
+                  tuple(sorted(str(b) for b in bases)))
+    if cache_ttl:
+        _hit = _INVENTORY_CACHE.get(_cache_key)
+        if _hit and _ct.time() - _hit[0] < cache_ttl:
+            if incomplete is not None:
+                incomplete.update(_hit[2])
+            return {k: {sn: set(es) for sn, es in v.items()}
+                    for k, v in _hit[1].items()}
     found = {}
     failures = incomplete if incomplete is not None else set()
 
@@ -2430,12 +2447,20 @@ def _inventory_eps(subs, bases=None, *, params=None, incomplete=None):
             except OSError as exc:
                 _failed(e.path, exc)
 
-    # 优先扫描映射，其次补扫普通库与分享库。排除不存在的默认别名后分配预算。
+    # 只扫映射根：/app/strm 与 /vol1/.../strm 是同一挂载双入口，
+    # 映射根已定位时再扫双入口纯重复（实测库存扫描 1.23 秒大头）。
+    # 无映射根才回退扫入口，且同设备同 inode 的别名只扫一个。
     candidates = []
-    for base in dict.fromkeys([*roots, *bases]):
+    _seen_alias = set()
+    for base in dict.fromkeys([*roots] if roots else [*bases]):
         try:
-            if not stat.S_ISDIR(base.stat().st_mode) or base.is_symlink():
+            _st = base.stat()
+            if not stat.S_ISDIR(_st.st_mode) or base.is_symlink():
                 raise NotADirectoryError
+            _alias = (_st.st_dev, _st.st_ino)
+            if _alias in _seen_alias:
+                continue
+            _seen_alias.add(_alias)
             candidates.append(base)
         except FileNotFoundError as exc:
             if base in roots:
@@ -2455,11 +2480,16 @@ def _inventory_eps(subs, bases=None, *, params=None, incomplete=None):
     if not scanned or (failures and not found):
         _inventory_log.warning('库存扫描未取得可用结果，跳过本轮对账（%s）',
                                '、'.join(sorted(failures)) or '候选目录均不存在')
+    if cache_ttl and scanned:
+        _INVENTORY_CACHE[_cache_key] = (
+            _ct.time(),
+            {k: {sn: set(es) for sn, es in v.items()}
+             for k, v in found.items()}, set(failures))
     return found
 
 
 def _merge_inventory(context, subs, have, episodes, progress=None,
-                     now=None, persist=True, params=None):
+                     now=None, persist=True, params=None, cache_ttl=0):
     """库存同步：真实库存集数并入 have/episodes（及 progress 落盘），
     进度与下次更新以库存为准；集数集合最大值也并入 have，防卡片
     进度只认进度桶、漏了集数集合里已有的集（如已到E33显30）。"""
@@ -2473,7 +2503,9 @@ def _merge_inventory(context, subs, have, episodes, progress=None,
     subs = list(subs.values()) if isinstance(subs, dict) else list(subs or [])
     try:
         incomplete = set()
-        inventory = _inventory_eps(subs, params=params, incomplete=incomplete)
+        inventory = _inventory_eps(subs, params=params,
+                                   incomplete=incomplete,
+                                   cache_ttl=cache_ttl)
     except Exception as exc:
         _inventory_log.warning('库存对账异常，跳过本轮（%s）', type(exc).__name__)
         inventory = {}
@@ -2649,6 +2681,9 @@ def _tmdb_direct(tmdb):
             'last_air_date': d.get('last_air_date'),
             'seasons': seasons, 'direct': True}
 
+_TMDB_MEMO = {}
+
+
 def _tmdb_detail(context, sub, fetch):
     """经本体详情接口读 TMDB 状态/总季/总集，缓存 6 小时到
     data_dir（列表页/心跳不反复打接口）；读不到用旧缓存，
@@ -2673,14 +2708,17 @@ def _tmdb_detail(context, sub, fetch):
         cache = {}
     key = 'tv:%d' % tmdb
     ent = cache.get(key) if isinstance(cache.get(key), dict) else {}
-    if ent.get('detail') and 'upcoming' in ent['detail'] \
-            and 'last_episode' in ent['detail'] and (
-            ent['detail'].get('direct')
-            or str(ent['detail'].get('status') or '').lower()
-            in ('ended', 'canceled', 'cancelled')
-            or (ent['detail'].get('next_episode')
-                and ent['detail'].get('seasons'))) \
+    # 缓存放宽：derive 与 next 共用同一份 6 小时缓存，不因缺
+    # direct/next 字段在同一轮里反复打接口（旧口径列表页每开
+    # 一次 derive+next 各打一遍）。进程内 memo 再挡同轮重复读盘。
+    _memo = _TMDB_MEMO.get((str(path), key))
+    if _memo and time.time() - _memo[0] < 600:
+        return _memo[1]
+    if ent.get('detail') and ent['detail'].get('status') \
+            and 'upcoming' in ent['detail'] \
+            and 'last_episode' in ent['detail'] \
             and time.time() - (ent.get('at') or 0) < 21600:
+        _TMDB_MEMO[(str(path), key)] = (time.time(), ent['detail'])
         return ent['detail']
     try:
         payload = fetch('/api/media/details/tmdb/tv/%d' % tmdb)
@@ -2697,6 +2735,7 @@ def _tmdb_detail(context, sub, fetch):
                 _save_json_locked(path, cache)
             except Exception:
                 pass
+            _TMDB_MEMO[(str(path), key)] = (time.time(), direct)
             return direct
         return ent.get('detail') or {}
     keep = {k: detail.get(k) for k in (
@@ -2726,6 +2765,7 @@ def _tmdb_detail(context, sub, fetch):
         _save_json_locked(path, cache)
     except Exception:
         pass
+    _TMDB_MEMO[(str(path), key)] = (time.time(), keep)
     return keep
 
 
@@ -6617,21 +6657,48 @@ def _quality_display(sub):
                    [only, '1080p' if only == '2160p' else '2160p']), values
 
 
-def _list_subs(params, context):
+def _candidates_for_subs(params, subs):
+    """候选按订阅过滤拉：每部 limit=50 并行，不拉 300 全量再
+    本地筛。接口若不支持 subscription_id 参数返回空/他人候选，
+    本地再按订阅过滤；全空时回退一次全量防漏（准确性优先）。"""
+    from concurrent.futures import ThreadPoolExecutor
+    ids = [s.get('id') for s in subs or [] if s.get('id') is not None]
+    if not ids:
+        return []
+    def one(sid):
+        try:
+            rows = _rows(_page_req(
+                params,
+                '/api/media/subscriptions/candidates'
+                '?limit=50&subscription_id=%s' % sid))
+        except Exception:
+            return []
+        return [c for c in rows if isinstance(c, dict)
+                and c.get('subscription_id') == sid]
+    with ThreadPoolExecutor(max_workers=min(4, len(ids))) as ex:
+        out = [c for rows in ex.map(one, ids) for c in rows]
+    if not out:
+        try:
+            rows = _rows(_page_req(
+                params,
+                '/api/media/subscriptions/candidates?limit=300'))
+            out = [c for c in rows if isinstance(c, dict)
+                   and c.get('subscription_id') in set(ids)]
+        except Exception:
+            out = []
+    return out
+
+
+def _list_subs(params, context, light=False):
     import json
     from concurrent.futures import ThreadPoolExecutor
     def _subs():
         # 接口报错/格式异常直接抛错给页面显示，不吞成「还没有订阅」
         return _rows(_page_req(params, '/api/media/subscriptions'))
-    def _cands():
-        try:
-            return _rows(_page_req(
-                params, '/api/media/subscriptions/candidates?limit=300'))
-        except Exception:
-            return []
-    with ThreadPoolExecutor(max_workers=2) as ex:
-        f_subs, f_cands = ex.submit(_subs), ex.submit(_cands)
-        subs, cands = f_subs.result(), f_cands.result()
+    # 轻量列表先返回账本进度秒开：不拉候选、不扫库存、不查
+    # TMDB；库存对账/下次更新/完结派生走 list_subs_patch 异步补。
+    subs = _subs()
+    cands = [] if light else _candidates_for_subs(params, subs)
     # 打开页面就压护栏并恢复 intended 状态/原始上限显示，
     # 存量订阅不用等下一轮追更才被纠正；护栏失败不挡列表
     try:
@@ -6716,8 +6783,10 @@ def _list_subs(params, context):
                                       ent.get('season')) else set()),
                         stock_floor=_progress0.get(key, 0),
                         transferred_at=ent.get('at'), persist=False)
-    _merge_inventory(context, subs, have, episodes, persist=False, params=params)
-    if _complete_auto_stop(params):
+    if not light:
+        _merge_inventory(context, subs, have, episodes, persist=False,
+                         params=params, cache_ttl=60)
+    if not light and _complete_auto_stop(params):
         # 存量已转全集从严派生（缺口未补齐不停止）；
         # 本体漏标完结的包再用 TMDB 权威状态交叉验证
         _derive_stopped(
@@ -6738,6 +6807,18 @@ def _list_subs(params, context):
     from concurrent.futures import ThreadPoolExecutor as _TPE
     def _poster_of(s):
         try:
+            if light:
+                md = s.get('metadata') or {}
+                for v in (s.get('poster_url'), s.get('poster_path'),
+                          s.get('poster'), md.get('poster_url'),
+                          md.get('poster_path')):
+                    poster = _norm_poster(v)
+                    if poster:
+                        return s['id'], poster
+                tmdb = s.get('tmdb_id') or s.get('external_id')
+                media_type = s.get('media_type') or s.get('entity_type') or 'tv'
+                return s['id'], poster_cache.get(
+                    '%s:%s' % (media_type, tmdb), '')
             return s['id'], _sub_poster(params, s, poster_cache, cache_path)
         except Exception:
             return s['id'], ''
@@ -6755,8 +6836,9 @@ def _list_subs(params, context):
     _floor = _dt.date.today().isoformat()
     def _next_of(s):
         try:
-            if (s.get('media_type') or s.get('entity_type')) == 'movie':
-                return s['id'], None
+            if light or (s.get('media_type')
+                         or s.get('entity_type')) == 'movie':
+                return s['id'], (None, {})
             detail = _tmdb_detail(
                 context, s,
                 lambda p: _page_req(params, p, timeout=3))
@@ -6859,6 +6941,8 @@ def _list_subs(params, context):
         'pending': pending_add,
         'subs': out,
         'settings': _settings_dict(params, context),
+        'light': bool(light),
+        'patch_pending': bool(light),
     }
 
 
@@ -8507,10 +8591,12 @@ def handle_page_action(action, payload, context):
     payload = payload or {}
     if action == 'pending_add':
         return _pending_add(payload, context)
-    if action == 'list_subs':
+    if action in ('list_subs', 'list_subs_patch'):
         # 打开追更页也自愈注入（本体升级后不必等心跳）；失败不挡列表
         ensure_detail(context)
-        return _list_subs(params, context)
+        return _list_subs(params, context,
+                          light=bool(payload.get('light'))
+                          and action == 'list_subs')
     if action == 'toggle_sub':
         sid = payload.get('id')
         if not isinstance(sid, int) or sid <= 0:

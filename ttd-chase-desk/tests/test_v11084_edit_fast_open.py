@@ -45,8 +45,9 @@ class EditFastOpen(unittest.TestCase):
         self.assertIn("[data-disk]:checked", body)
 
     def test_providers_preloaded_after_list(self):
-        self.assertIn("data = await call('list_subs');\n"
-                      "    loadProviders();", PAGE)
+        # v1.10.89：providers 预取与轻量列表并行，不挡串行队列
+        self.assertIn("loadProviders();", PAGE)
+        self.assertIn("call('list_subs', { light: true })", PAGE)
 
     def test_edit_meta_parallel(self):
         # 两路各睡 0.4 秒：串行 >=0.8，并行应明显更短
