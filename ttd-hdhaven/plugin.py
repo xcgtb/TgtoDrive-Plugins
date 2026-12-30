@@ -2112,17 +2112,18 @@ def _tmdb_parse_args(args):
     return text, ""
 
 
-def _tmdb_match(args):
-    """命令先 TMDB 匹配：/search/multi 只取 movie/tv，按年份吻合、
-    标题/原名精确或包含、popularity 选最佳。无 Key、接口失败/超时
+def _tmdb_candidates(args):
+    """命令先 TMDB 候选：/search/multi 只取 movie/tv，按年份吻合、
+    标题/原名精确或包含、popularity 排序。无 Key、接口失败/超时
     （5 秒）、无可信命中（无精确/包含命中，或年份明确冲突）一律
-    返回 None，调用方回退原片名直搜，绝不报错卡住。"""
+    返回空表，调用方回退原片名直搜，绝不报错卡住。每条带 exact
+    标记（标题/原名与片名完全一致），供同名多作分组点选。"""
     title, year = _tmdb_parse_args(args)
     if not title:
-        return None
+        return []
     key = _tmdb_host_env("ENV_TMDB_API_KEY")
     if not key:
-        return None
+        return []
     base = (_tmdb_host_env("ENV_TMDB_API_BASE_URL")
             or "https://api.themoviedb.org/3").rstrip("/")
     url = base + "/search/multi?" + urllib.parse.urlencode(
@@ -2135,12 +2136,12 @@ def _tmdb_match(args):
         with urllib.request.urlopen(req, timeout=5) as r:
             data = json.load(r)
     except Exception:
-        return None
+        return []
     rows = data.get("results") if isinstance(data, dict) else None
     if not isinstance(rows, list):
-        return None
+        return []
     nq = _tmdb_norm(title)
-    best = None
+    found = []
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -2163,6 +2164,7 @@ def _tmdb_match(args):
                 score = max(score, 60)
         if not score:
             continue  # 置信不足不硬选
+        exact = score >= 100
         date = str(row.get("release_date")
                    or row.get("first_air_date") or "")
         cyear = date[:4] if re.match(r"^(?:19|20)\d{2}", date) else ""
@@ -2178,19 +2180,48 @@ def _tmdb_match(args):
         except (TypeError, ValueError):
             pop = 0
         score += min(pop, 1000) / 1000.0
-        if best is None or score > best[0]:
-            aliases = [a for a in (orig, title)
-                       if a and _tmdb_norm(a) != _tmdb_norm(name)]
-            best = (score, {"tmdb_id": row["id"], "media_type": mtype,
-                            "title": name, "original_title": orig,
-                            "year": cyear or year, "aliases": aliases})
-    return best[1] if best else None
+        aliases = [a for a in (orig, title)
+                   if a and _tmdb_norm(a) != _tmdb_norm(name)]
+        try:
+            rating = float(row.get("vote_average") or 0)
+        except (TypeError, ValueError):
+            rating = 0
+        found.append((score, {"tmdb_id": row["id"], "media_type": mtype,
+                              "title": name, "original_title": orig,
+                              "year": cyear or year, "aliases": aliases,
+                              "exact": exact, "rating": rating}))
+    found.sort(key=lambda p: -p[0])
+    out, seen = [], set()
+    for _score, cand in found:
+        k = (cand["media_type"], cand["tmdb_id"])
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(cand)
+    return out[:8]
 
 
-def _tmdb_query(args, source_id):
+def _tmdb_match(args):
+    cands = _tmdb_candidates(args)
+    return cands[0] if cands else None
+
+
+def _tmdb_ambiguous(args, cands):
+    """同名多作（≥2 个精确候选且用户没带年份）才分组点选：
+    本体机器人协议只有一层按钮（点选直达转存），没有候选→资源
+    二级菜单，故按候选分组把各作资源同屏列出、标题带年份/类型，
+    用户点哪条就是哪部。带年份已消歧、单精确候选走原单作流程。"""
+    _title, year = _tmdb_parse_args(args)
+    if year:
+        return []
+    exact = [c for c in (cands or []) if c.get("exact")]
+    return exact[:3] if len(exact) >= 2 else []
+
+
+def _tmdb_query(args, source_id, match=None):
     """命令检索 query：TMDB 命中带 tmdb_id/类型/年份/规范片名/别名，
     未命中回退原片名直搜（现有行为）。"""
-    m = _tmdb_match(args)
+    m = match if match is not None else _tmdb_match(args)
     if m:
         return {"source_id": source_id, "title": m["title"],
                 "aliases": m["aliases"], "tmdb_id": m["tmdb_id"],
@@ -2202,7 +2233,7 @@ def _tmdb_query(args, source_id):
 
 
 
-def _bot_title(item, query_title, media_type=""):
+def _bot_title(item, query_title, media_type="", year=""):
     """机器人按钮标题：本体已前缀「网盘 · 积分」，这里不重复。
 
     只在资源类型与本体网盘不同（磁力/ED2K 离线到 115 等）时带
@@ -2214,6 +2245,8 @@ def _bot_title(item, query_title, media_type=""):
     label = labels.get(pan) or labels.get(str(item.get("provider") or "")) or "资源"
     host = labels.get(str(item.get("provider") or "")) or ""
     name = re.sub(r"\s+(?:19|20)\d{2}$", "", str(query_title or "栖影资源").strip())[:24]
+    if year and str(year) not in name:
+        name = "%s(%s)" % (name, year)
     bits = []
     mtype = str(media_type or item.get("media_type") or "").lower()
     if mtype in ("tv", "series", "电视剧", "剧集"): bits.append("剧集")
@@ -2249,33 +2282,57 @@ def handle_command(command, args, context):
     context["read_only"] = True
     context["max_points"] = 0
     params = _ctx_params(None, context)
-    try:
-        query = _tmdb_query(title, context.get("source_id") or "hdhaven")
-        result = search_resources(query, params, context)
-    except HavenError as e:
-        if str(e.code or "").upper() in ("UNAUTHORIZED", "HTTP_401",
-                                         "HTTP_403"):
-            return {"items": [], "error_code": "unauthorized"}
-        raise
-    except RuntimeError as e:
+    cands = _tmdb_candidates(title)
+    groups = _tmdb_ambiguous(title, cands)
+    if groups:
+        queries = [_tmdb_query(title, context.get("source_id") or "hdhaven",
+                               match=g) for g in groups]
+    elif cands:
+        queries = [_tmdb_query(title, context.get("source_id") or "hdhaven",
+                               match=cands[0])]
+    else:
+        queries = [_tmdb_query(title, context.get("source_id") or "hdhaven",
+                               match={})]
+    deduped, seen, first_err = [], set(), None
+    per = max(1, 20 // len(queries)) if len(queries) > 1 else 20
+    for query in queries:
+        try:
+            result = search_resources(query, params, context)
+        except (HavenError, RuntimeError) as e:
+            if first_err is None:
+                first_err = e
+            continue
+        if isinstance(result, dict) and result.get("error_code"):
+            if not deduped:
+                return result
+            continue
+        taken = 0
+        for it in ((result or {}).get("items") or []):
+            if taken >= per:
+                break
+            slug = str((it or {}).get("slug") or "")
+            if slug and slug in seen:
+                continue
+            seen.add(slug)
+            entry = dict(it)
+            entry["title"] = _bot_title(entry, query.get("title") or title,
+                                        query.get("media_type"),
+                                        query.get("year"))
+            deduped.append(entry)
+            taken += 1
+    if deduped:
+        return {"items": deduped[:20]}
+    if first_err is not None:
+        e = first_err
+        if isinstance(e, HavenError):
+            if str(e.code or "").upper() in ("UNAUTHORIZED", "HTTP_401",
+                                             "HTTP_403"):
+                return {"items": [], "error_code": "unauthorized"}
+            raise e
         if "未授权" in str(e):
             return {"items": [], "error_code": "unauthorized"}
-        raise
-    if isinstance(result, dict) and result.get("error_code"):
-        return result
-    items = (result or {}).get("items") or []
-    deduped, seen = [], set()
-    for it in items:
-        slug = str((it or {}).get("slug") or "")
-        if slug and slug in seen:
-            continue
-        seen.add(slug)
-        entry = dict(it)
-        entry["title"] = _bot_title(entry, query.get("title") or title,
-                                    query.get("media_type"))
-        deduped.append(entry)
-    return {"items": deduped[:30]}
-
+        raise e
+    return {"items": []}
 
 def handle_message(message, context):
     """机器人/频道转发栖影资源：只识别查价返回 item，不在消息内解锁。

@@ -32,14 +32,13 @@ class BotOptionDedupTest(unittest.TestCase):
 
     def test_command_dedupes_and_caps(self):
         items = [{"slug": "s%d" % (i % 40)} for i in range(50)]
-        with mock.patch.object(m, "_tmdb_query",
-                               lambda t, s: {"title": t}), \
+        with mock.patch.object(m, "_tmdb_candidates", lambda t: []), \
                 mock.patch.object(m, "search_resources",
                                   lambda q, p, c: {"items": items}):
             out = m.handle_command("hdhaven", "金色", {"params": {}})
         slugs = [i["slug"] for i in out["items"]]
-        self.assertEqual(len(slugs), 30)
-        self.assertEqual(len(set(slugs)), 30)
+        self.assertEqual(len(slugs), 20)
+        self.assertEqual(len(set(slugs)), 20)
 
     def test_version_aligned(self):
         root = pathlib.Path(__file__).parents[1]

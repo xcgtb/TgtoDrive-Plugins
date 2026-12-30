@@ -320,7 +320,7 @@
         "type": "alert"
       },
       {
-        "text": "机器人 /hdhaven 先 TMDB 匹配再搜索，匹配不到按片名搜。",
+        "text": "机器人 /hdhaven 先 TMDB 匹配，同名多作分组点选。",
         "type": "text"
       },
       {
@@ -345,5 +345,5 @@
     ],
     "layout": "stack"
   },
-  "version": "0.7.37"
+  "version": "0.7.38"
 }
