@@ -28,7 +28,7 @@ class SidebarSlim(unittest.TestCase):
         self.assertNotIn("<ol", self.html)
         self.assertNotIn("sp-timer", self.html)
         self.assertNotIn("sp-timer", self.css)
-        self.assertEqual(self.html.count("sp-hint"), 1)  # 一句小字
+        self.assertEqual(self.html.count("sp-hint"), 0)
 
     def test_sidebar_status_summary_and_shortcut(self):
         for token in ("sp-status", "sp-checkin", "sp-config", "sp-form", "sp-save"):

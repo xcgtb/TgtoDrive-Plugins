@@ -1,4 +1,4 @@
-"""栖影 v0.7.29 侧栏设置区（聚影同款）：字段/动作对齐后端，保存真落盘。"""
+"""栖影 v0.7.30 侧栏设置区（聚影同款）：字段/动作对齐后端，保存真落盘。"""
 import importlib.util
 import json
 import pathlib
@@ -24,12 +24,12 @@ class SidebarSettings(unittest.TestCase):
         cls.css = (ROOT / "page.css").read_text(encoding="utf-8")
 
     def test_version_and_actions(self):
-        self.assertEqual(self.m["version"], "0.7.29")
+        self.assertEqual(self.m["version"], "0.7.30")
         self.assertEqual(self.m["sidebar"]["actions"],
                          ["get_settings", "save_settings", "test",
                           "checkin", "notify_test"])
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertTrue(readme.startswith("# 栖影 HDHaven 站点适配插件 v0.7.29"))
+        self.assertTrue(readme.startswith("# 栖影 HDHaven 站点适配插件 v0.7.30"))
 
     def test_fields_match_backend_and_inputs(self):
         for name in FIELDS:
