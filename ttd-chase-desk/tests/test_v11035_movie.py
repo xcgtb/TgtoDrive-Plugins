@@ -30,13 +30,15 @@ def test_movie_unknown_quality_then_wash():
         m._record_segments({"data_dir":d},eps,have,prog,comp,quality,29,"115",i,"",{None:{1}},qual=qual(0),source="盘搜")
         kind,_,_=m._classify_segments(i,"",eps,29,"115",have,qual(2160),quality,comp,sub=SUB)
         assert kind=="wash"
-def test_movie_zero_first_quality():
+def test_movie_quality_before_points():
+    # 追新第一、画质第二、积分第三：付费4K压零分1080p，
+    # 同画质低分优先，上限内不为省分降画质
     i=info()
     zero_hd=m._pool_key(None,i,0,qual(1080),movie=True)
     paid_4k=m._pool_key(None,i,5,qual(2160),movie=True)
     zero_4k=m._pool_key(None,i,0,qual(2160),movie=True)
     paid_4k_cheap=m._pool_key(None,i,1,qual(2160),movie=True)
-    assert zero_hd<paid_4k and zero_4k<zero_hd and paid_4k_cheap<paid_4k
+    assert paid_4k<zero_hd and zero_4k<zero_hd and paid_4k_cheap<paid_4k
     # 离线零分不压分享付费
     assert m._pool_key(None,i,5,qual(2160),movie=True)<m._pool_key(None,i,0,qual(2160),movie=True,offline=True)
 def test_tv_unchanged():

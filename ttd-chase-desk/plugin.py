@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.78"
+__version__ = "1.10.79"
 import contextlib
 import fcntl
 import hashlib
@@ -263,6 +263,41 @@ def _effective_quality(quality, sid, target, season):
                                     e.get('tag') or 0,
                                     e.get('size') or 0,
                                     e.get('episode') or 0))
+
+
+def _effective_episode_quality(quality, sid, target, season):
+    """按集画质账本 {集: 画质}：S01/季未知跨桶合并，同集取
+    画质更高一份。旧账本只有每季最新一集（顶层 episode 字段）
+    时迁移为该集一条回退，防升级后旧账认不出、洗版漏判。"""
+    season = _season_key(season)
+    keys = [_have_key(sid, target, season)]
+    if season in (1, None):
+        keys += [_have_key(sid, target, None),
+                 _have_key(sid, target, 1)]
+    out = {}
+    for k in dict.fromkeys(keys):
+        ent = (quality or {}).get(k)
+        if not isinstance(ent, dict):
+            continue
+        per_ep = ent.get('eps') if isinstance(ent.get('eps'), dict) \
+            else {}
+        items = []
+        for ep, q in per_ep.items():
+            ep = _ep_int(ep)
+            if ep and isinstance(q, dict):
+                items.append((ep, q))
+        top_ep = _ep_int(ent.get('episode'))
+        if top_ep and top_ep not in per_ep \
+                and str(top_ep) not in per_ep:
+            items.append((top_ep, ent))
+        for ep, q in items:
+            old = out.get(ep)
+            if old is None or (q.get('res') or 0, q.get('tag') or 0,
+                               q.get('size') or 0) > (
+                    old.get('res') or 0, old.get('tag') or 0,
+                    old.get('size') or 0):
+                out[ep] = q
+    return out
 
 
 def _have_text(have, sid, target, complete=None, sub=None):
@@ -652,23 +687,58 @@ def _save_quality(context, quality):
     _save_json_locked(path, doc)
 
 
+def _quality_ent(qual, source):
+    return {'res': qual.get('res', 0), 'tag': qual.get('tag', 0),
+            'size': qual.get('size', 0), 'source': source,
+            'rank': list(qual.get('rank') or []),
+            'attrs': qual.get('attrs') or {}}
+
+
 def _record_quality(context, quality, key, ep, qual, source,
-                    complete_unknown=False):
-    """转存成功记画质账；同集洗版覆盖、更高集覆盖，旧集不回写。
+                    complete_unknown=False, eps=None):
+    """转存成功记画质账：按集记（eps 覆盖集逐集入账），顶层
+    保留最新一集兼容旧读法。旧账只有顶层最新一集时先迁移进
+    按集账本再合并，防进度涨过低画质集后那集账被覆盖丢失
+    （如 E33 1080p 入账、E34 入库后 E33 再也洗不掉）。
+    按集只升不降：低画质合包覆盖已记高画质集不回写降档，
+    防本体整理保留高画质、账本却降档触发连环洗版花分。
 
     未知全集 ep=0 洗版时用旧账终点集记账：旧账 30 集不能因
     ep=0 被挡下不更新，否则每轮心跳都判更好、连环洗版花分。"""
     old = quality.get(key) or {}
     if not ep and (old.get('episode') or 0):
         ep = old['episode']
-    if (old.get('episode') or 0) > (ep or 0):
-        return
-    quality[key] = {'episode': ep or 0, 'res': qual.get('res', 0),
-                    'tag': qual.get('tag', 0),
-                    'size': qual.get('size', 0), 'source': source,
-                    'rank': list(qual.get('rank') or []),
-                    'attrs': qual.get('attrs') or {},
-                    'complete_unknown': bool(complete_unknown)}
+    per_ep = {}
+    if isinstance(old.get('eps'), dict):
+        for k, q in old['eps'].items():
+            k = _ep_int(k)
+            if k and isinstance(q, dict):
+                per_ep[str(k)] = q
+    top_ep = _ep_int(old.get('episode'))
+    if top_ep and str(top_ep) not in per_ep:
+        per_ep[str(top_ep)] = _quality_ent(old, old.get('source', ''))
+    covered = {x for x in (_ep_int(x) for x in (eps or []))
+               if x and x != COMPLETE_UNKNOWN_EP}
+    if not covered and ep:
+        covered = {ep}
+    ent = _quality_ent(qual, source)
+    for x in covered:
+        prev = per_ep.get(str(x))
+        if prev is None or _quality_better(qual, prev) or (
+                (qual.get('res') or 0, qual.get('tag') or 0)
+                >= (prev.get('res') or 0, prev.get('tag') or 0)
+                and not _quality_better(prev, qual)):
+            per_ep[str(x)] = ent
+    new_top = max([ep or 0] + list(covered))
+    if new_top >= (old.get('episode') or 0):
+        merged = dict(ent)
+        merged['episode'] = new_top
+        merged['complete_unknown'] = bool(complete_unknown)
+    else:
+        merged = dict(old)
+        merged.pop('eps', None)
+    merged['eps'] = per_ep
+    quality[key] = merged
     try:
         _save_quality(context, quality)
     except Exception:
@@ -685,10 +755,10 @@ def _pool_key(season, info, pts, qual, pref_rank=0, gap=False, offline=False, mo
     rank = (qual or {}).get('rank') or (
         (qual or {}).get('res', 0), (qual or {}).get('tag', 0))
     if movie:
-        # 电影：分享优先于离线，零分优先，零分内比画质；
-        # 无零分上限内比画质，同画质低分优先
+        # 电影与剧集同口径：追新第一、画质第二、积分第三。
+        # 分享优先于离线，同片先比画质阶梯、同档才比积分低者；
+        # 积分上限是硬护栏（入池前已过滤），上限内不为省分降画质
         return (1 if offline else 0,
-                0 if pts == 0 else 1,
                 pref_rank,
                 tuple(-x for x in rank),
                 pts if pts is not None else 10 ** 9)
@@ -1147,9 +1217,12 @@ def _record_episodes(context, episodes, key, cand_eps,
 
 
 def _classify_episode(info, text, episodes, sid, target, have_end,
-                      qual, old_qual, has_complete):
+                      qual, old_qual, has_complete, ep_quality=None):
     """候选分类：gap 补缺口 / new 追新 / wash 洗版 / skip。
-    覆盖缺口即使终点低于已有也转；同集无更好画质不洗。"""
+    覆盖缺口即使终点低于已有也转；同集无更好画质不洗。
+    洗版按集判：候选覆盖的任一集画质优于该集画质账本即洗，
+    不只看终点集==当前进度（如进度已涨到34，E33 单集 4K
+    仍洗掉 1080p 的 E33）；账本没记的集不猜、不洗。"""
     cand_eps = _candidate_episodes(info, text)
     gaps = _gap_eps(episodes, sid, target, info.get('season'),
                     have_end)
@@ -1168,6 +1241,11 @@ def _classify_episode(info, text, episodes, sid, target, have_end,
         return 'gap', cand_eps, gaps
     if e > (have_end or 0):
         return 'new', cand_eps, gaps
+    if ep_quality:
+        for x in cand_eps:
+            prev = ep_quality.get(x)
+            if prev is not None and _quality_better(qual, prev):
+                return 'wash', cand_eps, gaps
     if e == (have_end or 0) and _quality_better(qual, old_qual):
         return 'wash', cand_eps, gaps
     return 'skip', cand_eps, gaps
@@ -1428,7 +1506,9 @@ def _classify_segments(info, text, episodes, sid, target, have,
             sid, target,
             _classify_have(have, sid, target, season, seg['end']),
             qual, _effective_quality(quality, sid, target, season),
-            _has_complete(complete, sid, target, season))
+            _has_complete(complete, sid, target, season),
+            ep_quality=_effective_episode_quality(
+                quality, sid, target, season))
         kinds.append(kind)
         cand_by_season[season] = cand_eps
         gaps_all |= gaps
@@ -1490,7 +1570,8 @@ def _record_segments(context, episodes, have, progress, complete,
                  or complete.get(key) or 0)
                 if seg['end'] == COMPLETE_UNKNOWN_EP else known,
                 qual, source,
-                seg['end'] == COMPLETE_UNKNOWN_EP)
+                seg['end'] == COMPLETE_UNKNOWN_EP,
+                eps=cand_by_season.get(season) or set())
     if progress_dirty:
         try:
             _save_progress(context, progress)
