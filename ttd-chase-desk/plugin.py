@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.87"
+__version__ = "1.10.88"
 import contextlib
 import fcntl
 import logging
@@ -1889,6 +1889,10 @@ def _tmdb_last_episode(detail):
         if isinstance(raw, dict):
             got = _next_episode({'next_episode_to_air': raw})
             if got:
+                full = str(raw.get('air_date')
+                           or raw.get('airDate') or '')
+                if 'T' in full or ' ' in full:
+                    got['air_date'] = full
                 return got
     air = str(detail.get('last_air_date') or '')[:10]
     if re.fullmatch(r'\d{4}-\d{2}-\d{2}', air):
@@ -1896,26 +1900,62 @@ def _tmdb_last_episode(detail):
     return None
 
 
-def _tmdb_air_age_days(detail, today=None):
-    """末集播出距今天数；无日期/解析不了返回 None。"""
+def _tmdb_air_age_hours(detail, today=None):
+    """末集播出距今小时数；无日期/解析不了返回 None。
+    TMDB 只给日期时按保守口径：播出日次日还不能保证过 24
+    小时（可能昨晚刚播），隔两日才保证过 24 小时。"""
     import datetime
     last = _tmdb_last_episode(detail)
     if not last:
         return None
+    air_raw = str(last['air_date'])
     try:
-        air = datetime.date.fromisoformat(last['air_date'])
+        if 'T' in air_raw or ' ' in air_raw:
+            air = datetime.datetime.fromisoformat(
+                air_raw.replace('Z', '+00:00')).replace(tzinfo=None)
+            if today is None:
+                now = datetime.datetime.now()
+            elif isinstance(today, datetime.datetime):
+                now = today
+            elif isinstance(today, str) and ('T' in today
+                                              or ' ' in today):
+                now = datetime.datetime.fromisoformat(
+                    today.replace('Z', '+00:00')).replace(tzinfo=None)
+            elif isinstance(today, str):
+                now = datetime.datetime.combine(
+                    datetime.date.fromisoformat(today[:10]),
+                    datetime.time.min)
+            else:
+                now = datetime.datetime.combine(today, datetime.time.min)
+            return (now - air).total_seconds() / 3600
+        air = datetime.date.fromisoformat(air_raw[:10])
         if today is None:
-            today = datetime.date.today()
-        elif isinstance(today, str):
-            today = datetime.date.fromisoformat(today[:10])
-        return (today - air).days
+            now = datetime.datetime.now()
+            return ((now.date() - air).days * 24
+                    + now.hour + now.minute / 60 - 24)
+        if isinstance(today, datetime.datetime):
+            return ((today.date() - air).days * 24
+                    + today.hour + today.minute / 60 - 24)
+        if isinstance(today, str) and ('T' in today or ' ' in today):
+            now = datetime.datetime.fromisoformat(
+                today.replace('Z', '+00:00')).replace(tzinfo=None)
+            return ((now.date() - air).days * 24
+                    + now.hour + now.minute / 60 - 24)
+        day = datetime.date.fromisoformat(str(today)[:10]) \
+            if isinstance(today, str) else today
+        return (day - air).days * 24
     except Exception:
         return None
 
 
+def _tmdb_air_age_days(detail, today=None):
+    hours = _tmdb_air_age_hours(detail, today)
+    return None if hours is None else int(hours // 24)
+
+
 def _tmdb_true_finished(detail, season=None, count=None, today=None):
     """TMDB 未标 Ended 的真完结：末集就是该季/整剧最后一集、
-    播出已满 7 天、且没有下一集排期。拿不准一律 False。"""
+    播出已过 24 小时、且没有下一集排期。拿不准一律 False。"""
     detail = detail if isinstance(detail, dict) else {}
     nxt = _next_episode(detail)
     if nxt:
@@ -1937,8 +1977,8 @@ def _tmdb_true_finished(detail, season=None, count=None, today=None):
         return False
     if count and last.get('episode') and last['episode'] < count:
         return False
-    age = _tmdb_air_age_days(detail, today)
-    return age is not None and age >= 7
+    age = _tmdb_air_age_hours(detail, today)
+    return age is not None and age > 24
 
 
 def _tmdb_all_covered(sub, episodes, detail):
@@ -1963,7 +2003,7 @@ def _tmdb_all_covered(sub, episodes, detail):
 
 
 def _tmdb_pending_finish(sub, episodes, detail, today=None):
-    """已集齐但 TMDB 未标完结、末集播出未满 7 天：卡片明示
+    """已集齐但 TMDB 未标完结、末集播出未过 24 小时：卡片明示
     「已集齐，待 TMDB 标完结」，不提前停、也不装作还在追新。"""
     detail = detail if isinstance(detail, dict) else {}
     if str(detail.get('status') or '').strip().lower() in (
@@ -2006,7 +2046,7 @@ def _tmdb_stops(sub, episodes, detail, today=None):
     """TMDB 每季对账停止清单 [(季或None整部, 集数)]：每季
     集数以 TMDB seasons[].episode_count 为权威，已转无缺口
     齐到该季集数、且该季已是过去季（或整剧 Ended/末集播出
-    满 7 天真完结）才停该季；最新季刚播完未满 7 天不误停
+    过 24 小时真完结）才停该季；最新季刚播完未过 24 小时不误停
     （TMDB 可能再加集，加集后 _reactivate_stopped 恢复）；
     整剧 Ended/真完结且各季全齐才整停。无每季数据退回总集对账。"""
     sub = sub or {}
@@ -2046,7 +2086,7 @@ def _tmdb_stops(sub, episodes, detail, today=None):
 
 def _tmdb_ended_ep(sub, episodes, detail, today=None):
     """TMDB 完结交叉验证（纯判定）：TMDB status=Ended，或末集
-    播出满 7 天且无下一集（Returning 未标 Ended 的真完结），
+    播出过 24 小时且无下一集（Returning 未标 Ended 的真完结），
     且已转集数无缺口齐到 TMDB 总集数才算整部完结，返回总集数；
     拿不准返回 None 继续追。有每季集数时逐季对账（各季
     覆盖 1..该季集数）；无每季数据单季覆盖 1..总集数、多季
@@ -2694,7 +2734,7 @@ def _derive_stopped_tmdb(context, subs_by_id, stopped, episodes,
     """存量派生（TMDB 路）：本体没标完结的全集包靠 TMDB
     权威状态对账——每季集数 seasons[].episode_count 逐季
     核，已转无缺口齐集的过去季停该季，整剧 Ended/末集播出
-    满 7 天真完结各季全齐才整停。已停止的也查：TMDB 总集
+    过 24 小时真完结各季全齐才整停。已停止的也查：TMDB 总集
     变大自动恢复追更。读不到 TMDB 不停止不恢复。"""
     changed = False
     for sid, sub in (subs_by_id or {}).items():

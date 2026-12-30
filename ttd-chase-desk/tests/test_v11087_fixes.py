@@ -21,13 +21,13 @@ def detail(age_air='2026-12-20', status='Returning Series', **kw):
 
 
 class TrueFinish(unittest.TestCase):
-    def test_returning_full_7days_stops(self):
+    def test_returning_full_stops(self):
         stops = M._tmdb_stops(SUB, EPS, detail(), today='2026-12-31')
         self.assertIn((None, 36), stops)
         self.assertIn((1, 36), stops)
 
-    def test_under_7days_pending_not_stop(self):
-        d = detail('2026-12-28')
+    def test_just_aired_pending_not_stop(self):
+        d = detail('2026-12-31')
         self.assertEqual(M._tmdb_stops(SUB, EPS, d, today='2026-12-31'), [])
         self.assertTrue(M._tmdb_pending_finish(
             SUB, EPS, d, today='2026-12-31'))
