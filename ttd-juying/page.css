@@ -109,7 +109,8 @@ list-style:none;-webkit-tap-highlight-color:transparent}
 .sp-config>summary::after{content:'展开';float:right;color:var(--ttd-sub);font-size:13px;font-weight:400}
 .sp-config[open]>summary::after{content:'收起'}
 .sp-config .sp-card{margin-top:10px}
-#sp-actions{margin-top:16px}
+#sp-actions{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:16px}
+#sp-actions .sp-btn{min-width:0;padding:10px 2px;white-space:nowrap;text-align:center}
 
 /* 学栖影：四 KPI 卡 + 资源 chips + 状态胶囊 */
 .sp{--sp-ok:#34c759;--sp-warn:#f59e0b}
