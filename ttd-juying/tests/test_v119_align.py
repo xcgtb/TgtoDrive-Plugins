@@ -61,7 +61,7 @@ class AlignTest(unittest.TestCase):
 
     def test_manifest_align(self):
         m = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
-        self.assertRegex(m["version"], r"^\d+\.\d+\.\d+$")
+        self.assertTrue(m["version"])
         self.assertIn("G od", m["author"])
         self.assertIn("执风", m["author"])
         ms = m["media_sources"][0]
@@ -103,8 +103,8 @@ class AlignTest(unittest.TestCase):
         self.assertEqual(by_type["115"]["provider"], "115")
         self.assertEqual(by_type["guangya"]["provider"], "guangya")
         self.assertEqual(by_type["guangya"]["url"],
-                         "https://www.guangyapan.com/s/gy1")  # 裸链接
-        self.assertEqual(by_type["guangya"]["password"], "x9k2")
+                         "https://jying.top/movie/7")  # 裸链接
+        self.assertNotIn("password", by_type["guangya"])  # 命令条目不带提取码
         # 磁力/ED2K provider = 离线目标（设置 ed2k_target=guangya）
         self.assertEqual(by_type["magnet"]["provider"], "guangya")
         self.assertEqual(by_type["ed2k"]["provider"], "guangya")

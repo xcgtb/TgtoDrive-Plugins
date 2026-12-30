@@ -18,6 +18,11 @@ const CONFIG = {
       "type": "boolean"
     },
     {
+      "name": "enable_123",
+      "label": "123 资源",
+      "type": "boolean"
+    },
+    {
       "name": "enable_magnet",
       "label": "磁力资源",
       "type": "boolean",
@@ -128,7 +133,7 @@ function banner(msg, cls, autoHide) {
 }
 // 来源文案按开关动态生成，不写死来源清单
 function sourceText(v) {
-  const labels = [['enable_115', '115'], ['enable_guangya', '光鸭'],
+  const labels = [['enable_115', '115'], ['enable_guangya', '光鸭'], ['enable_123', '123'],
     ['enable_magnet', '磁力'], ['enable_ed2k', 'ED2K']];
   const on = labels.filter(([n]) => v[n] !== false).map(([, t]) => t);
   if (!on.length) return '未开启任何来源，在下方设置里打开';
@@ -192,7 +197,7 @@ function collect() {
 }
 function snapshot() { return JSON.stringify(collect()); }
 function isDirty() {
-  return baseline !== null && (snapshot() !== baseline || !!$('#f-api_key').value.trim());
+  return baseline !== null && (snapshot() !== baseline || !!($('#f-api_key') && $('#f-api_key').value.trim()));
 }
 function fieldError(f) {
   const el = $('#f-' + f.name);
@@ -235,8 +240,6 @@ function focusField(name) {
   let el = $('#f-' + name);
   if (el && el.type === 'hidden') el = root.querySelector('[data-seg="' + name + '"]');
   if (!el) return;
-  configBox.open = true;
-  form.inert = false;
   try { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { /* 忽略 */ }
   el.focus({ preventScroll: true });
 }
@@ -332,12 +335,11 @@ async function save() {
   if (err) {
     const e = new Error(err.msg); e.isValidation = true; throw e;
   }
-  // 只在保存时提交新 Key，不进入快照、刷新或其他动作的参数。
   const payload = collect();
   const keyInput = $('#f-api_key');
-  if (keyInput.value.trim()) payload.api_key = keyInput.value.trim();
+  if (keyInput && keyInput.value.trim()) payload.api_key = keyInput.value.trim();
   const r = await call('save_settings', payload);
-  keyInput.value = '';
+  if (keyInput) keyInput.value = '';
   secretSaved = r.secret_saved || secretSaved;
   baseline = snapshot(); attempted = false;
   renderStatus(r.status);
@@ -348,7 +350,6 @@ async function save() {
 }
 function busy(btn, on) {
   busyFlag = on; busyBtn = on ? btn : null;
-  form.inert = on;
   root.querySelectorAll('.sp-btn').forEach((b) => { b.disabled = on; });
   if (btn && on) { btn.dataset.old = btn.textContent; btn.textContent = '处理中…'; }
   if (btn && !on && btn.dataset.old) {
@@ -396,12 +397,11 @@ const configBox = $('#sp-config');
 if (configBox) configBox.addEventListener('toggle', () => { configOpen = configBox.open; });
 $('#sp-btns').classList.add('sp-savebar');
 $('#sp-save').addEventListener('click', async (ev) => {
-  const btn = ev.currentTarget;
-  busy(btn, true);
+  busy(ev.currentTarget, true);
   try { await save(); }
   catch (e) {
     if (!e.isValidation) banner('保存失败：' + ((e && e.message) || e), 'err');
-  } finally { busy(btn, false); }
+  } finally { busy(ev.currentTarget, false); }
 });
 CONFIG.buttons.forEach((b) => {
   const btn = document.createElement('button');
@@ -412,13 +412,9 @@ CONFIG.buttons.forEach((b) => {
     busy(btn, true); banner(''); showResult(null);
     try {
       if (b.saveFirst && isDirty()) await save();
-      if (!await load(true)) {
-        banner('无法读取设置，请刷新后重试。', 'err');
-        return;
-      }
+      await load(true); // 静默刷新已保存/未填，展开不折叠不闪
       if (!secretSaved.api_key) {
         banner('请先在下方设置中填写聚影 API Key 并保存。', 'err');
-        focusField('api_key');
         return;
       }
       const r = await call(b.action, collect());

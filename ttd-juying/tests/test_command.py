@@ -52,7 +52,7 @@ class CommandTest(unittest.TestCase):
         out = plugin.handle_command("juying", "测试片", self.ctx())
         self.assertEqual(len(out["items"]), 1)
         item = out["items"][0]
-        self.assertEqual(item["url"], "https://115.com/s/abc")
+        self.assertEqual(item["url"], "https://jying.top/movie/7")
         self.assertEqual(item["unlock_points"], 0)
         self.assertTrue(item["points_known"])
         self.assertEqual(item["link_type"], "resolve")

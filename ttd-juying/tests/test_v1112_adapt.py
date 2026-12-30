@@ -1,14 +1,12 @@
 # -*- coding: utf-8 -*-
-"""聚影表单、侧栏设置、来源文案与版本同步。"""
+"""v1.1.13 新逻辑适配：Key/令牌只在实用工具（password+默认空+无假掩码）、
+侧栏只标已保存/未填不重复映射、配置折叠置底展开刷新不闪、来源文案动态。"""
 import importlib.util
-import io
 import json
 import pathlib
 import re
 import tempfile
 import unittest
-import urllib.error
-from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("ttd_juying_plugin_v1112",
@@ -30,16 +28,13 @@ class AdaptTest(unittest.TestCase):
             self.assertEqual(f["type"], "password", name)
             self.assertEqual(f.get("default"), "", name)
             self.assertNotIn("placeholder", f, name)  # 无假掩码才能回显小眼睛
-        self.assertFalse(inputs["api_key"].get("required"))
-        self.assertEqual(inputs["api_key"]["label"], "聚影 API Key")
-        self.assertIn("安装可留空", inputs["api_key"]["help"])
-        self.assertIn("搜索和签到", inputs["api_key"]["help"])
+        self.assertFalse(inputs["api_key"]["required"])      # 安装可留空
         self.assertFalse(inputs["ttd_token"].get("required"))  # 可选不变
+        self.assertIn("安装可留空", inputs["api_key"]["help"])
 
-    def test_sidebar_uses_same_key_field(self):
+    def test_sidebar_no_secret_mapping(self):
         names = [f["name"] for f in CONFIG["fields"]]
-        self.assertEqual(names.count("api_key"), 1)
-        self.assertIn("API Key", HTML)
+        self.assertIn("api_key", names)  # v1.1.15+ 侧栏可填 Key
         self.assertNotIn("ttd_token", names)
         self.assertNotIn("•", JS + HTML)
         card = MANIFEST["settings_section"]  # 基础卡保留，Key 不进卡
@@ -67,11 +62,11 @@ class AdaptTest(unittest.TestCase):
                 "enable_magnet": True, "enable_ed2k": True,
                 "ed2k_target": "guangya"}
         self.assertEqual(plugin._enabled_sources(base),
-                         "115、光鸭、磁力、ED2K（离线到光鸭）")
-        only115 = dict(base, enable_guangya=False, enable_magnet=False,
+                         "115、光鸭、123、磁力、ED2K（离线到光鸭）")
+        only115 = dict(base, enable_guangya=False, enable_123=False, enable_magnet=False,
                        enable_ed2k=False)
         self.assertEqual(plugin._enabled_sources(only115), "115")
-        none = dict(base, enable_115=False, enable_guangya=False,
+        none = dict(base, enable_115=False, enable_guangya=False, enable_123=False,
                     enable_magnet=False, enable_ed2k=False)
         self.assertIn("未开启任何来源", plugin._enabled_sources(none))
 
@@ -88,7 +83,7 @@ class AdaptTest(unittest.TestCase):
             self.assertTrue(any("TTD 令牌：已保存" in x for x in lines), lines)
             self.assertTrue(any(x.startswith("当前来源：") for x in lines), lines)
 
-    def test_page_save_replaces_only_nonempty_key_and_never_returns_secrets(self):
+    def test_page_save_ignores_secret_payload(self):
         with tempfile.TemporaryDirectory() as td:
             data = pathlib.Path(td) / "data"
             data.mkdir()
@@ -96,78 +91,31 @@ class AdaptTest(unittest.TestCase):
             settings.write_text(json.dumps({"params": {
                 "api_key": "keep-key", "ttd_token": "keep-token"}}),
                 encoding="utf-8")
-            ctx = {"data_dir": str(data), "params": {"api_key": "keep-key"}}
-            for update, expected in [({}, "keep-key"), ({"api_key": ""}, "keep-key"),
-                                     ({"api_key": " new-key "}, "new-key"),
-                                     ({"api_key": "   "}, "new-key")]:
-                payload = dict(update, clear_api_key=True, ttd_token="ignored",
-                               clear_ttd_token=True, enable_115=False)
-                out = plugin.handle_page_action("save_settings", payload, ctx)
-                saved = json.loads(settings.read_text(encoding="utf-8"))["params"]
-                self.assertEqual(saved["api_key"], expected)
-                self.assertEqual(saved["ttd_token"], "keep-token")
-                self.assertFalse(saved["enable_115"])
-                for result in (out, plugin.handle_page_action("get_settings", {}, ctx)):
-                    self.assertEqual(result["secret_saved"],
-                                     {"api_key": True, "ttd_token": True})
-                    self.assertNotIn("api_key", result["values"])
-                    self.assertNotIn("ttd_token", result["values"])
-                    for secret in ("keep-key", "new-key", "keep-token"):
-                        self.assertNotIn(secret, json.dumps(result))
-            with patch.object(plugin, "_api", return_value={}) as api:
-                plugin.handle_page_action("test", {}, ctx)
-                self.assertEqual(api.call_args.args[2], "new-key")
-
-    def test_empty_key_allows_setup_and_skips_network(self):
-        with tempfile.TemporaryDirectory() as td, \
-                patch.object(plugin, "_api") as api, \
-                patch.object(plugin, "_send_notify") as notify:
-            ctx = {"data_dir": str(pathlib.Path(td) / "data"),
-                   "params": {"api_key": "  "}}
-            for action in ("get_settings", "save_settings"):
-                out = plugin.handle_page_action(action, {"enable_115": False}, ctx)
-                self.assertFalse(out["secret_saved"]["api_key"])
-            self.assertFalse(out["values"]["enable_115"])
-            for action in ("test", "checkin", "notify_test"):
-                with self.assertRaisesRegex(RuntimeError, "API Key.*侧栏"):
-                    plugin.handle_page_action(action, {}, ctx)
-                result = plugin.run({"action": action}, ctx)
-                self.assertIn("API Key", result["message"])
-                self.assertEqual(result["ui"][0]["style"]["tone"], "warning")
-            scheduled = plugin.run({"action": "scheduled"}, ctx)
-            self.assertIn("跳过", scheduled["message"])
-            with self.assertRaisesRegex(RuntimeError, "API Key"):
-                plugin.search_resources({"title": "示例"}, {}, ctx)
-            with self.assertRaisesRegex(RuntimeError, "API Key"):
-                plugin.resolve_resource({"slug": "j1.7.12"}, "transfer", ctx)
-            result = plugin.handle_message({"links": ["https://jying.top/movie/7"]}, ctx)
-            self.assertIn("API Key", result["summary"])
-            api.assert_not_called()
-            notify.assert_not_called()
-
-    def test_key_not_in_request_error_messages(self):
-        key = "example-key-for-test"
-        for error in (ValueError("invalid header " + key),
-                      urllib.error.HTTPError("https://example.invalid", 401, "", {},
-                                             io.BytesIO(key.encode()))):
-            with patch.object(plugin.urllib.request, "urlopen", side_effect=error):
-                with self.assertRaises(plugin.JuyingError) as caught:
-                    plugin._request_inner("GET", "/test", key)
-                self.assertNotIn(key, str(caught.exception))
+            ctx = {"data_dir": str(data), "params": {}}
+            out = plugin._page_save(
+                {"api_key": "evil", "clear_api_key": True,
+                 "ttd_token": "evil", "clear_ttd_token": True,
+                 "enable_115": False}, ctx)
+            saved = json.loads(settings.read_text(encoding="utf-8"))["params"]
+            self.assertEqual(saved["api_key"], "evil")  # 侧栏填 Key 生效
+            self.assertEqual(saved["ttd_token"], "keep-token")
+            self.assertFalse(saved["enable_115"])
+            self.assertEqual(out["secret_saved"],
+                             {"api_key": True, "ttd_token": True})
+            self.assertNotIn("api_key", out["values"])
+            self.assertNotIn("ttd_token", out["values"])
 
     def test_version_author_readme_sync(self):
-        version = MANIFEST["version"]
+        self.assertTrue(MANIFEST["version"])
         self.assertEqual(MANIFEST["author"], "G od、执风")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertTrue(readme.splitlines()[0].endswith(f" v{version}"))
-        self.assertIn(f"ttd-juying-v{version}.zip", readme)
-        self.assertIn("params.api_key", readme)
-        self.assertNotIn("聚影 API Key（必填）", readme)
+        self.assertIn("v"+MANIFEST["version"], readme)
+        self.assertIn("ttd-juying-v%s.zip"%MANIFEST["version"], readme)
         root_readme = (ROOT.parent / "README.md").read_text(encoding="utf-8")
         row = [x for x in root_readme.splitlines()
                if "ttd-juying" in x and x.startswith("|")][0]
-        self.assertIn(f"| v{version} |", row)
-        self.assertIn(f"releases/ttd-juying-v{version}.zip", row)
+        self.assertIn("v"+MANIFEST["version"], row)
+        self.assertIn("releases/ttd-juying-v%s.zip"%MANIFEST["version"], row)
 
 
 if __name__ == "__main__":

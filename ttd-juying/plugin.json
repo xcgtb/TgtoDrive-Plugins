@@ -2,8 +2,8 @@
   "schema_version": 1,
   "id": "ttd-juying",
   "name": "聚影 Juying",
-  "version": "1.1.15",
-  "description": "作者：G od（原版）、执风（侧边栏改版）。聚影检索转存与每日签到。安装可留空，使用前在侧栏或实用工具填写个人 API Key。",
+  "version": "1.2.0",
+  "description": "作者：G od（原版）、执风（侧边栏改版）。聚影检索转存与每日签到，115/光鸭/123/磁力/ED2K 按开关，安装可留空、使用前填自己的 API Key。",
   "author": "G od、执风",
   "entry": "plugin.py",
   "timeout": 120,
@@ -41,6 +41,7 @@
       "notify_checkin",
       "enable_115",
       "enable_guangya",
+      "enable_123",
       "enable_ed2k",
       "enable_magnet",
       "ed2k_target"
@@ -68,6 +69,10 @@
         {
           "type": "field",
           "name": "enable_guangya"
+        },
+        {
+          "type": "field",
+          "name": "enable_123"
         },
         {
           "type": "field",
@@ -131,6 +136,12 @@
       "default": true
     },
     {
+      "name": "enable_123",
+      "label": "123 资源",
+      "type": "boolean",
+      "default": true
+    },
+    {
       "name": "enable_magnet",
       "label": "磁力资源",
       "type": "boolean",
@@ -187,7 +198,7 @@
       "label": "TTD OpenAPI 令牌（可选）",
       "type": "password",
       "default": "",
-      "help": "仅签到通知用，已保存显示为空属正常。"
+      "help": "仅签到通知用，留空保留原值。"
     }
   ],
   "ui": {
@@ -198,7 +209,7 @@
         "style": {
           "tone": "warning"
         },
-        "text": "也可在侧栏「聚影资源」设置 Key，已保存显示为空属正常。"
+        "text": "也可在侧栏「聚影资源」设置 Key，留空保留原值。"
       },
       {
         "type": "field",
@@ -237,6 +248,10 @@
           {
             "type": "field",
             "name": "enable_guangya"
+          },
+          {
+            "type": "field",
+            "name": "enable_123"
           },
           {
             "type": "field",

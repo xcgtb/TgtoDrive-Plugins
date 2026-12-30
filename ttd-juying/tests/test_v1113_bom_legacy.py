@@ -26,6 +26,7 @@ class TestBomAndLegacy(unittest.TestCase):
 
     def test_legacy_offline_switch_sidebar_follows(self):
         legacy = {"enable_115": False, "enable_guangya": False,
+                  "enable_123": False,
                   "enable_magnet": False}  # 旧设置无 enable_ed2k
         values, _ = plugin._page_public(legacy)
         self.assertFalse(values["enable_ed2k"])

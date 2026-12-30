@@ -46,9 +46,11 @@ SEARCH_BUDGET = 11.5  # 本体单站 15 秒上限，留余量；补签/排队/�
 MAX_MOVIES = 2        # 单次检索最多查几部候选影片的资源，控制请求密度
 REQUEST_GAP = 1.0     # 同 Key 相邻请求最小间隔（60 次/分、单并发，见 _request）
 CACHE_TTL = 300       # 检索正常缓存 5 分钟
-STALE_TTL = 900       # 接口异常时旧缓存兜底 15 分钟
+RESOURCE_PAGE_SIZE = 50  # 官方每页上限，实测默认只回 20 条会漏资源
+MAX_RESOURCE_PAGES = 4   # 单片最多翻 4 页（200 条），受总预算约束
 KEY_HINT = ("聚影未配置个人 API Key，请在侧栏「聚影资源」的设置或"
             "实用工具「聚影 Juying」填写并保存。")
+STALE_TTL = 900       # 接口异常时旧缓存兜底 15 分钟
 
 
 class JuyingError(RuntimeError):
@@ -78,7 +80,8 @@ def _scoped_path(context, name, api_key=None, params=None):
 
 def _canonical_provider(v):
     v = re.sub(r"\s+", "", str(v or "").strip()).lower()
-    return {"115": "115", "115网盘": "115", "光鸭": "guangya",
+    return {"115": "115", "115网盘": "115", "123": "123",
+            "123网盘": "123", "123pan": "123", "光鸭": "guangya",
             "光鸭网盘": "guangya", "guangya": "guangya",
             "guangyapan": "guangya", "gy": "guangya"}.get(v, v)
 
@@ -219,9 +222,8 @@ def _request_inner(method, path, api_key, body=None, timeout=8,
         if not isinstance(payload, dict):
             payload = {}
         code = payload.get("code") or ("HTTP_%s" % e.code)
-        # 上游错误可能带回请求头，先去掉凭据再截取提示。
         msg = str(payload.get("message") or raw or ("HTTP %s" % e.code))
-        if api_key:
+        if api_key:  # 上游错误可能带回请求头，凭据绝不进提示/日志
             msg = msg.replace(api_key, "[已隐藏]")
             if api_key in str(code) and code not in (
                     "api_key_cooldown", "api_key_disabled", "invalid_api_key"):
@@ -240,7 +242,6 @@ def _request_inner(method, path, api_key, body=None, timeout=8,
     except JuyingError:
         raise
     except Exception as e:
-        # 非法请求头等异常文本可能包含完整 Key。
         raise JuyingError("NETWORK", "连不上聚影：%s" % type(e).__name__) from None
 
 
@@ -429,6 +430,8 @@ def _host_of(url):
 
 def _pan_of(r):
     """返回 (kind, provider, display)：kind 为 share / offline / None。"""
+    if r.get("link_exposed") is False:
+        return None  # 站点策略隐藏/打码的链接不可用，不映射假直链
     link = str(_pick(r, "share_link", "link", "url", "share_url") or "").strip()
     if not link:
         return None
@@ -443,6 +446,10 @@ def _pan_of(r):
     if ("guangya" in rtype or "光鸭" in display or rtype == "gy"
             or "guangya" in display.lower() or "guangyapan.com" in host):
         return "share", "guangya", display or "光鸭"
+    if (rtype == "123" or "123" in display
+            or host.endswith(("123pan.com", "123912.com", "123865.com",
+                              "123684.com", "123952.com"))):
+        return "share", "123", display or "123网盘"
     return None
 
 
@@ -455,7 +462,7 @@ def _normalize_share(url, provider, code):
     url = str(url or "").strip()
     code = str(code or "").strip()
     provider = _canonical_provider(provider)
-    if "://" not in url or provider not in ("115", "guangya"):
+    if "://" not in url or provider not in ("115", "guangya", "123"):
         return url, code
     parts = urllib.parse.urlsplit(url)
     qs = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
@@ -482,7 +489,7 @@ def _share_provider(item, url):
     """分享目标网盘：先认条目 provider（中文也规范化），
     再按链接域名/类型识别，认不出回空、不误默认 115。"""
     provider = _canonical_provider((item or {}).get("provider"))
-    if provider in ("115", "guangya"):
+    if provider in ("115", "guangya", "123"):
         return provider
     pan = _pan_of({**(item or {}), "url": url})
     return pan[1] if pan and pan[0] == "share" else ""
@@ -572,13 +579,7 @@ def _decode_slug(slug, params, context):
             key = _api_key(params, context)
             if not key:
                 return "", ""
-            res = _retry_api(
-                "GET", READ_MOVIE_RESOURCES % urllib.parse.quote(movie_id),
-                key, timeout=7, context=context)
-            resources, failure = _extract_list(
-                res, "resources", "results", "items")
-            if failure:
-                return "", ""
+            resources = _fetch_resources(movie_id, key, context=context)
             for r in resources:
                 if not isinstance(r, dict):
                     continue
@@ -593,6 +594,32 @@ def _decode_slug(slug, params, context):
     except Exception:
         return "", ""
     return "", ""
+
+
+def _fetch_resources(movie_id, key, context=None, deadline=None):
+    """分页拉全资源（page_size=50 跟 has_more，最多 4 页）。
+
+    实测默认只回第一页 20 条：87 条的片子 115/123/ED2K 全在
+    第二页，只取一页等于漏掉大半可用资源。任一页业务失败抛
+    JuyingError，由调用方决定兜底，不把半截结果当全量。"""
+    out = []
+    for page in range(1, MAX_RESOURCE_PAGES + 1):
+        if deadline and time.time() >= deadline:
+            break
+        path = (READ_MOVIE_RESOURCES % urllib.parse.quote(str(movie_id))
+                + "?page=%d&page_size=%d" % (page, RESOURCE_PAGE_SIZE))
+        res = _retry_api("GET", path, key, timeout=6,
+                         context=context, deadline=deadline)
+        rows, failure = _extract_list(res, "resources", "results", "items")
+        if failure:
+            raise JuyingError("business_error",
+                              "聚影资源列表返回失败：%s" % failure)
+        out.extend(r for r in rows if isinstance(r, dict))
+        if not (isinstance(res, dict) and res.get("has_more")):
+            break
+        if len(rows) < RESOURCE_PAGE_SIZE:
+            break
+    return out
 
 
 def _clean_text(v, limit=240):
@@ -736,6 +763,18 @@ def _extract_specs(r):
         if re.search(pat, text, re.I):
             effects.append(label)
     effects = list(dict.fromkeys(x for x in effects if x))
+    # 官方 spec_badges 是现成中文规格标签（4K/杜比视界/REMUX/简中…），
+    # 结构化字段缺失时用它补齐，大小徽章不算效果
+    for badge in (r.get("spec_badges") or []):
+        b = _clean_text(badge, 30)
+        if (b and b not in effects
+                and not any(b in e or e in b for e in effects)
+                and b not in ("蓝光压制", "杜比全景声", "杜比音效")
+                and not re.search(
+                r"\d+(\.\d+)?\s*(GB|TB|MB)$", b, re.I)
+                and b.upper() not in ("4K", "8K", "2K", "1080P", "720P", "480P")):
+            effects.append(b)
+    effects = effects[:8]
 
     group = _clean_text(_pick(r, "release_group", "group", "group_title"), 40)
     if not group:
@@ -799,8 +838,6 @@ def _resource_title(movie_title, r, spec=None):
         parts.append(mt)
     if resource_name:
         parts.append(resource_name)
-    elif mt:
-        parts.append(mt)
     joined = " ".join(parts)
     # 标题已含等价分辨率（如 2160p 即 4K）时不重复补分辨率标签
     need_res = spec["resolution"] and not _match_enum(joined, RESOLUTION_PATTERNS)
@@ -840,6 +877,8 @@ def _map_resource(r, movie_title, params, require_provider=False,
             return None
         if provider == "guangya" and not _bool(params, "enable_guangya", True):
             return None
+        if provider == "123" and not _bool(params, "enable_123", True):
+            return None
     if require_provider and not provider:
         return None
     spec = _extract_specs(r)
@@ -863,6 +902,8 @@ def _map_resource(r, movie_title, params, require_provider=False,
         item["resource_type"] = typ
         item["pan_type"] = typ
         item["target_provider"] = _offline_target(params, want or None)
+    if movie_id not in (None, ""):
+        item["source_url"] = "https://jying.top/movie/%s" % movie_id
     item["slug"] = _make_slug(
         movie_id, _pick(r, "id", "resource_id", "pk"), link,
         code if kind == "share" else "", params, context)
@@ -890,8 +931,6 @@ def _map_resource(r, movie_title, params, require_provider=False,
                 + [spec["release_group"], spec["episode"]]):
         if bit and bit not in remarks:
             remarks.append(bit)
-    if code:
-        remarks.append("提取码 " + code)
     if remarks:
         item["remark"] = " · ".join(remarks)[:180]
     sharer = _clean_text(_pick(r, "added_by", "uploader", "created_by"), 80)
@@ -913,6 +952,10 @@ def _rank_movie(m, query, idx):
     nt = _norm(title)
     targets = [_norm(query.get("title"))] + [_norm(a) for a in (query.get("aliases") or [])]
     score = 0
+    tmdb_q = str(query.get("tmdb_id") or "").strip()
+    tmdb_m = str(m.get("tmdb_id") or "").strip()
+    if tmdb_q and tmdb_m and tmdb_q == tmdb_m:
+        score += 1000  # TMDB 精确命中压过一切同名候选（实测同名错年排第一）
     for i, t in enumerate(targets):
         if not t:
             continue
@@ -978,6 +1021,7 @@ def _conflict_filtered(rows, query):
 def _mode_of(params):
     return ("115" if _bool(params, "enable_115", True) else "") + \
            ("gy" if _bool(params, "enable_guangya", True) else "") + \
+           ("123" if _bool(params, "enable_123", True) else "") + \
            ("mag" if _offline_enabled(params, "magnet") else "") + \
            ("ed2k" if _offline_enabled(params, "ed2k") else "") + \
            _offline_target(params)
@@ -1000,17 +1044,18 @@ def search_resources(query, params, context, keep_slug=False):
         return {"items": []}
     if not (_bool(params, "enable_115", True)
             or _bool(params, "enable_guangya", True)
+            or _bool(params, "enable_123", True)
             or _offline_enabled(params, "magnet")
             or _offline_enabled(params, "ed2k")):
         return {"items": []}
     provider = _canonical_provider(query.get("provider"))
-    if provider == "115" and not _bool(params, "enable_115", True) \
-            and not (_offline_enabled(params, "magnet")
-                     or _offline_enabled(params, "ed2k")):
+    if provider in ("magnet", "ed2k"):
+        provider = provider  # 离线分类按真实类型过滤，不混进网盘分类
+    if provider in ("115", "guangya", "123") and not _bool(
+            params, "enable_" + provider, True):
         return {"items": []}
-    if provider == "guangya" and not _bool(params, "enable_guangya", True) \
-            and not (_offline_enabled(params, "magnet")
-                     or _offline_enabled(params, "ed2k")):
+    if provider in ("magnet", "ed2k") and not _offline_enabled(
+            params, provider):
         return {"items": []}
 
     def _out(items, **extra):
@@ -1020,9 +1065,10 @@ def search_resources(query, params, context, keep_slug=False):
                      if isinstance(i, dict) else i for i in items]
         return {"items": items, **extra}
     deadline = time.time() + SEARCH_BUDGET
-    _maybe_checkin(params, context, deadline=deadline)
+    if not (context or {}).get("read_only"):
+        _maybe_checkin(params, context, deadline=deadline)
 
-    qs = {"q": title[:100], "page": 1, "page_size": 20}
+    qs = {"q": title[:100], "page": 1, "page_size": 50}
     aliases = sorted({_norm(a) for a in (query.get("aliases") or []) if a})
     cache_key = json.dumps(
         [qs, str(query.get("year") or ""), query.get("media_type") or "",
@@ -1047,21 +1093,30 @@ def search_resources(query, params, context, keep_slug=False):
             return _out(stale, stale=True)  # 冷静期只读缓存不发请求
         raise
 
+    def _fetch_movies(qtext):
+        data = _retry_api(
+            "GET", READ_MOVIES + "?" + urllib.parse.urlencode(
+                {"q": qtext[:100], "page": 1, "page_size": 50}),
+            key, timeout=7, context=context, deadline=deadline)
+        rows, failure = _extract_list(data, "results", "items")
+        if failure:
+            raise JuyingError("business_error",
+                              "聚影影片列表返回失败：%s" % failure)
+        return rows
     try:
-        data = _retry_api("GET", READ_MOVIES + "?" + urllib.parse.urlencode(qs),
-                          key, timeout=7, context=context, deadline=deadline)
+        rows = _fetch_movies(title)
+        # 片名无可信命中时用第一个别名兜底查一次（不常态多打接口）
+        if not any(_rank_movie(m, query, i) > 0
+                   for i, m in enumerate(rows) if isinstance(m, dict)):
+            for alias in (query.get("aliases") or []):
+                alias = str(alias or "").strip()
+                if alias and _norm(alias) != _norm(title):
+                    rows = _fetch_movies(alias)
+                    break
     except JuyingError:
         if stale is not None:
             return _out(stale, stale=True)
         raise
-    rows, failure = _extract_list(data, "results", "items")
-    if failure:
-        # R9：业务失败/缺字段不是可信空结果，不写负缓存；
-        # 有旧缓存兜底，否则按接口失败抛出，下次重搜能恢复。
-        if stale is not None:
-            return _out(stale, stale=True)
-        raise JuyingError("business_error",
-                          "聚影影片列表返回失败：%s" % failure)
     rows = _conflict_filtered(rows, query)
     ranked = sorted(enumerate(rows),
                     key=lambda pair: _rank_movie(pair[1], query, pair[0]),
@@ -1078,9 +1133,8 @@ def search_resources(query, params, context, keep_slug=False):
             continue
         mtitle = str(movie.get("title") or title)
         try:
-            res = _retry_api(
-                "GET", READ_MOVIE_RESOURCES % urllib.parse.quote(str(mid)),
-                key, timeout=6, context=context, deadline=deadline)
+            resources = _fetch_resources(mid, key, context=context,
+                                         deadline=deadline)
         except JuyingError as e:
             if e.code == "api_key_cooldown" or "429" in str(e.code):
                 # 限流/冷静期立即停止发请求；已有结果照常返回不缓存
@@ -1091,12 +1145,6 @@ def search_resources(query, params, context, keep_slug=False):
                 raise
             failures += 1  # 单部失败不影响剩余候选，但结果不完整
             continue
-        resources, failure = _extract_list(
-            res, "resources", "results", "items")
-        if failure:
-            # R9：业务失败/缺字段按单部失败计，不负缓存空结果
-            failures += 1
-            continue
         for r in resources:
             if not isinstance(r, dict):
                 continue
@@ -1106,9 +1154,14 @@ def search_resources(query, params, context, keep_slug=False):
             if not mapped:
                 continue
             item, item_provider = mapped
-            effective = item_provider or item.get("target_provider") or ""
-            if provider and effective != provider:
-                continue
+            # 分类口径对齐栖影：网盘分类只回该网盘分享，磁力/ED2K
+            # 分类只回该离线类型，离线不混进 115/光鸭/123 分类
+            if provider in ("115", "guangya", "123"):
+                if item_provider != provider:
+                    continue
+            elif provider in ("magnet", "ed2k"):
+                if item.get("resource_type") != provider:
+                    continue
             sig = (item["url"], item.get("password") or "")
             if sig in seen:
                 continue
@@ -1225,10 +1278,13 @@ def handle_command(command, args, context):
         if not 1 <= len(slug) <= 160:
             slug = _make_slug(None, None, url,
                               it.get("password") or "", params, context)
-        items.append({**it, "link_type": "resolve", "slug": slug,
+        entry = {k: v for k, v in it.items()
+                 if k not in ("password", "source_url")}
+        entry["url"] = it.get("source_url") or url
+        items.append({**entry, "link_type": "resolve", "slug": slug,
                       "provider": provider, "target_provider": provider,
                       "unlock_points": 0, "points_known": True,
-                      "is_unlocked": True})
+                      "price_state": "free", "is_unlocked": True})
     return {"items": items}
 
 
@@ -1247,7 +1303,6 @@ def resolve_resource(item, action, context):
         url = str(item.get("url") or item.get("share_url")
                   or item.get("link") or "").strip()
     if not url:
-        # 仅回查聚影时需要 Key，已有的公开直链仍可本地解析。
         if str(item.get("slug") or "").strip().startswith("j1."):
             _require_key(params, context)
         raise RuntimeError("资源链接缺失，重新检索再转存。")
@@ -1297,18 +1352,12 @@ def handle_message(message, context):
     deadline = time.time() + SEARCH_BUDGET
     _maybe_checkin(params, context, deadline=deadline)
     try:
-        res = _retry_api("GET", READ_MOVIE_RESOURCES % m.group(1), key,
-                         timeout=7, context=context, deadline=deadline)
+        resources = _fetch_resources(m.group(1), key, context=context,
+                                     deadline=deadline)
     except JuyingError as e:
         return {"claimed": True,
                 "summary": "已识别聚影影片链接，查询资源失败（%s），未转存。" % e}
-    resources, failure = _extract_list(res, "resources", "results",
-                                       "items")
     want = _canonical_provider((message or {}).get("provider"))
-    if failure:
-        return {"claimed": True,
-                "summary": "已识别聚影影片链接，查询资源失败（%s），未转存。"
-                           % failure}
     chosen = None  # (rank, item, effective_provider) 分享优先于离线
     for r in resources:
         if not isinstance(r, dict):
@@ -1344,6 +1393,7 @@ def handle_message(message, context):
             share_url, share_code = _normalize_share(
                 item["url"], provider, item.get("password") or "")
             out = {"provider": provider, "share_url": share_url,
+                   "points_spent": 0,
                    "title": item["title"],
                    "resource_type": item.get("resource_type") or provider,
                    "pan_type": item.get("pan_type") or provider,
@@ -1439,20 +1489,33 @@ def _checkin(params, context, scheduled=False, quick=False,
         return "自动签到已关闭，跳过。"
     if scheduled and not _api_key(params, context):
         return "跳过自动签到。" + KEY_HINT
-    key = _require_key(params, context)
     now = datetime.now(CST)
     today = now.strftime("%Y-%m-%d")
     state_path = _scoped_path(context, "checkin.json", params=params)
     state = _load_json(state_path, {})
     if not isinstance(state, dict):
         state = {}
-    # 先读本地记录：今天已签直接跳过，不打接口（手动/定时一致）
+    # 先读本地记录：今天已签直接跳过，不打接口（手动/定时一致）；
+    # 有待补发通知时只补发一次（对齐栖影待补发账本）
     if state.get("last_date") == today:
+        if state.get("notify_pending_date") == today and scheduled:
+            note = _send_notify(
+                params, _notify_text(
+                    {"checked_today": True,
+                     "my_total_days": state.get("total_days")},
+                    already=True), quick=quick)
+            if "已发送" in note or "已关闭" in note or "未填" in note \
+                    or "未配置" in note:
+                _update_json(state_path, {}, lambda st: {
+                    **(st if isinstance(st, dict) else {}),
+                    "notify_pending_date": "", "last_notified_date": today})
+            return "聚影今日已签到（本地记录 %s），补发通知：%s" % (today, note)
         return "聚影今日已签到（本地记录 %s），跳过。" % today
     if scheduled:
         hh, mm = _checkin_time(params)
         if (now.hour, now.minute) < (hh, mm):
             return "未到签到时间 %02d:%02d，跳过。" % (hh, mm)
+    key = _require_key(params, context)
     def _tmo(default):
         return max(0.1, min(default, deadline - time.time())) \
             if deadline else default
@@ -1469,9 +1532,16 @@ def _checkin(params, context, scheduled=False, quick=False,
                                 "at": int(time.time()),
                                 "total_days": stats.get("my_total_days")})
         msg = "聚影今日已签到，累计 %s 天。" % stats.get("my_total_days")
-        return msg + (" " + _send_notify(
-            params, _notify_text(stats, already=True), quick=quick)
-                      if scheduled else "")
+        if scheduled and state.get("notify_pending_date") == today:
+            note = _send_notify(params, _notify_text(stats, already=True),
+                                quick=quick)
+            if "已发送" in note or "已关闭" in note or "未填" in note \
+                    or "未配置" in note:
+                _update_json(state_path, {}, lambda st: {
+                    **(st if isinstance(st, dict) else {}),
+                    "notify_pending_date": "", "last_notified_date": today})
+            msg += " 补发通知：" + note
+        return msg
     try:
         do_data = _api("POST", KEY_CHECKIN_DO, key, body={},
                        timeout=_tmo(4 if quick else 10), context=context,
@@ -1485,11 +1555,18 @@ def _checkin(params, context, scheduled=False, quick=False,
         raise
     _save_json(state_path, {**state, "last_date": today,
                             "at": int(time.time()),
+                            "notify_pending_date": today,
                             "total_days": do_data.get("my_total_days", stats.get("my_total_days"))})
     awarded = do_data.get("points_awarded")
     msg = "聚影签到成功，获得 %s 积分，累计 %s 天。" % (
         awarded, do_data.get("my_total_days", stats.get("my_total_days")))
-    msg += " " + _send_notify(params, _notify_text(stats, do_data), quick=quick)
+    note = _send_notify(params, _notify_text(stats, do_data), quick=quick)
+    if "已发送" in note or "已关闭" in note or "未填" in note \
+            or "未配置" in note:
+        _update_json(state_path, {}, lambda st: {
+            **(st if isinstance(st, dict) else {}),
+            "notify_pending_date": "", "last_notified_date": today})
+    msg += " " + note
     return msg
 
 
@@ -1610,7 +1687,7 @@ def run(params, context):
                 _remember_checkin_today(context, stats.get("my_total_days"),
                                         params=params)
             msg = ("连接正常：聚影今日%s签到，累计 %s 天，每次签到奖励 %s 积分，"
-                   "今日全站签到 %s 人 / %s 次，下次重置 %s（%s）。" % (
+                   "全站累计签到 %s 人、今日 %s 次，下次重置 %s（%s）。" % (
                        "已" if stats.get("checked_today") else "未",
                        stats.get("my_total_days"), stats.get("reward_points"),
                        stats.get("total_checkin_users"), stats.get("today_checkin_count"),
@@ -1631,6 +1708,7 @@ _PAGE_FIELDS = [
     ('api_key', 'secret', '', None),
     ('enable_115', 'boolean', True, None),
     ('enable_guangya', 'boolean', True, None),
+    ('enable_123', 'boolean', True, None),
     ('enable_magnet', 'boolean', True, None),
     ('enable_ed2k', 'boolean', True, None),
     ('ed2k_target', 'select', '115', ['115', 'guangya']),
@@ -1705,6 +1783,7 @@ def _page_public(params):
 def _enabled_sources(params):
     """当前开启的来源文案，按开关动态生成，不写死来源清单。"""
     labels = [("enable_115", "115"), ("enable_guangya", "光鸭"),
+              ("enable_123", "123"),
               ("enable_magnet", "磁力"), ("enable_ed2k", "ED2K")]
     # 离线开关走 _offline_enabled：旧设置无 enable_ed2k 时跟随合一开关
     on = [label for name, label in labels
@@ -1722,16 +1801,23 @@ def _enabled_sources(params):
 
 def _page_status(params, context):
     lines = []
-    # 只展示保存状态，不回传凭据或掩码。
+    # Key/令牌只在实用工具填，侧栏只显性标注已保存/未填，不回显不造假掩码
     lines.append("API Key：" + ("已保存 ✓" if str(params.get("api_key") or "").strip()
                                  else "未填，展开下方设置或前往实用工具填写并保存"))
+    left = _cooldown_left(context, _api_key(params, context)) \
+        if _api_key(params, context) else 0
+    if left:
+        lines.append("冷静期：还需等待约 %s 分钟，期间不发请求。"
+                     % max(1, (left + 59) // 60))
     lines.append("TTD 令牌：" + ("已保存 ✓" if str(params.get("ttd_token") or "").strip()
                                   else "未填（可选，仅签到通知，去实用工具填）"))
     lines.append("当前来源：" + _enabled_sources(params))
     state = _load_json(_scoped_path(context, "checkin.json", params=params), {})
     today = datetime.now(CST).strftime("%Y-%m-%d")
     done = isinstance(state, dict) and state.get("last_date") == today
-    lines.append("今日签到：" + ("已签" if done else "未签（本地记录）"))
+    days = state.get("total_days") if isinstance(state, dict) else None
+    lines.append("今日签到：" + ("已签" if done else "未签（本地记录）")
+                 + ("，累计 %s 天" % days if days is not None else ""))
     act_ok = params.get("action") in (None, "scheduled")
     lines.append("定时自检 ①运行动作：" + ("定时签到 ✓" if act_ok
                                           else "已自动纠正为定时签到 ✓"))
@@ -1772,7 +1858,8 @@ def _page_save(payload, context):
             continue
         v = payload[name]
         if kind == "secret":
-            # 与实用工具共用 api_key。空值保留原 Key，TTD 令牌仍只在实用工具修改。
+            # 侧栏可填 API Key（安装留空后在此补），空值保留原 Key；
+            # TTD 令牌仍只在实用工具改，侧栏带了也忽略
             if name == "api_key" and isinstance(v, str) and v.strip():
                 new[name] = v.strip()
         elif kind == "boolean":
