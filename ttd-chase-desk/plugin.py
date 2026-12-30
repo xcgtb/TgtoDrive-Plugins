@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.76"
+__version__ = "1.10.77"
 import contextlib
 import fcntl
 import hashlib
@@ -2308,7 +2308,7 @@ def _balance_of(payload, include_points=False):
 def _charged_of(payload):
     """接口确认的实际扣分；未返回返回 None（未确认，不拿标价冒充）。"""
     return _first_nonneg(payload, ['points_used', 'used_points',
-                                   'charged_points', 'points_charged',
+                                   'charged_points', 'points_charged', 'points_spent',
                                    'deducted_points', 'cost_points'])
 
 
@@ -4002,7 +4002,7 @@ def chase_fix(params, context=None):
             if got is None:
                 continue
             if got.get('error'):
-                _record_issue(context, '聚影', sid, got['error'],
+                _record_issue(context, '聚影', sid, got['error'], title=sub.get('title'),
                               retry_after=got.get('retry_after'))
                 juying_lines.append('聚影·《%s》查询失败：%s'
                                     % (sub.get('title'), got['error']))
@@ -4274,7 +4274,7 @@ def chase_fix(params, context=None):
                 _check_transfer_receipt(r)
             except Exception as exc:
                 if ent['kind'] in ('pansou', 'juying'):
-                    _record_issue(context, ent['source_label'], sid, exc,
+                    _record_issue(context, ent['source_label'], sid, exc, title=subs[sid].get('title'),
                                   target=target, entry=ent)
                 fails.append('%s%s%s转存失败（%s分）：%s'
                              % (ent['source_label'], wash_txt, ep_txt,
@@ -4294,6 +4294,10 @@ def chase_fix(params, context=None):
                              if ent['kind'] == 'pansou'
                              else juying_ledger_path)
                 _led[_url_ledger_key(sid, target, ent['url'])] = {
+                    'subscription_title': subs[sid].get('title'),
+                    'sharer': _resource_sharer(ent['row']),
+                    'resource_meta': _resource_meta(ent['row']),
+                    'wash': ent.get('wash'), 'gap': ent.get('gap'),
                     'at': int(_time.time()), 'quality': (ent.get('qual') or {}).get('label'),
                     'movie': bool(ent['info'].get('movie')),
                     'complete_unknown': bool(ent['comp_unknown']),
@@ -4568,6 +4572,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                                   or _is_movie_sub(sub)),
                     'share_url': url, 'access_code': code,
                     'at': int(time.time())})
+        if sub and sub.get('title'):
+            ent['subscription_title'] = sub['title']
         if qual and qual.get('label'):
             ent['quality'] = qual['label']
         ent['transfer_attempts'] = (
@@ -5224,12 +5230,16 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                            row.get('resolution') or []),
                        0 if owned else (price if price is not None
                                         else '未知'),
-                       ((row.get('user') or {}).get('nickname') or ''),
+                       _resource_sharer(row),
                        have_txt, cap))
             if skip_reasons:
                 desc += '（%s，改选%s）' % ('、'.join(skip_reasons), ep_txt)
             if ent and ent.get('share_url'):
                 # 已有链接：只重试转存，不重复解锁、不占名额、不受上限/余额拦
+                if not ent.get('sharer'):
+                    ent['sharer'] = _resource_sharer(row)
+                if not ent.get('resource_meta'):
+                    ent['resource_meta'] = _resource_meta(row)
                 url = str(ent['share_url'])
                 code = ent.get('access_code') or ''
                 do_transfer(desc, sid, target, e, slug, url, code, True,
@@ -5244,6 +5254,9 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             ledger_key = ent_key or _ledger_key(scope, slug)
             ledger[ledger_key] = {
                 **(ent or {}), 'slug': slug, 'account_scope': scope,
+                'sharer': _resource_sharer(row) or (ent or {}).get('sharer', ''),
+                'resource_meta': _resource_meta(row),
+                'subscription_title': sub.get('title'), 'already_owned': owned,
                 'quality': _quality_of(row)['label'],
                 'subscription_id': sid, 'target': target,
                 'season': season,
@@ -5989,7 +6002,7 @@ def _run_stats(message):
         done_rows = [r for r in rows
                      if r['result'].startswith(('转存', '洗版'))]
         summary = '%s%s · %d分' % (
-            who, '、'.join(r['result'] for r in done_rows), spent)
+            who, '、'.join(dict.fromkeys(r['result'] for r in done_rows)), spent)
     elif failed:
         summary = '%s检查失败 · 候选%d' % (who, cand)
         if timeout_notes:
@@ -6064,7 +6077,7 @@ def _history_items(rows, ledger_rows, body, titles):
         spent = sum(d.get('points_num') or 0 for d in details
                     if d.get('status_raw') == 'transferred')
         items.append({
-            'kind': 'body', 'category': '本体检查',
+            'kind': 'body', 'category': '本体检查', 'id': b.get('id'),
             'at': _parse_at(b.get('started_at')),
             'started_at': b.get('started_at'),
             'subscription_id': b.get('subscription_id'),
@@ -6088,13 +6101,14 @@ def _history_items(rows, ledger_rows, body, titles):
                 'points_spent': spent,
                 'sources': sorted({d.get('source') for d in details
                                    if d.get('source')})},
-            'changed': bool(b.get('transferred_count')
-                            or b.get('status') == 'failed')})
+            'changed': bool(b.get('transferred_count') or b.get('status') == 'failed'
+                            or any(d.get('status_raw') in ('transferred', 'failed') for d in details))})
     for e in ledger_rows or []:
         items.append({
             'kind': 'ledger', 'category': '栖影解锁',
             'at': e.get('at'),
-            'title': titles.get(e.get('subscription_id')) or '订阅',
+            'title': e.get('subscription_title') or titles.get(e.get('subscription_id')) or
+                     ('订阅 #%s' % e['subscription_id'] if e.get('subscription_id') else '栖影解锁'),
             'ledger': e,
             'stats': {'candidates': 1,
                       'transferred': 1 if e.get('transferred') else 0,
@@ -6135,7 +6149,102 @@ def _issue_reason(message):
     return _limit_kind(text) or '请查看本体任务记录'
 
 
-def _record_issue(context, source, sid, error, target='', entry=None, retry_after=None):
+def _display_text(value, limit=80):
+    """只接收可展示的短文本，拒绝链接、凭据、序列化对象。"""
+    if isinstance(value, (tuple, list)):
+        return ' · '.join(dict.fromkeys(filter(None, (
+            _display_text(v, 32) for v in value[:8] if isinstance(v, str)))))[:limit]
+    if not isinstance(value, str) or value.lstrip().startswith('{'):
+        return ''
+    text = ' '.join(value.split())
+    if re.search(r'://|magnet:|www\.|提取码|访问码|口令|密码|bearer\s|(?:token|api[_-]?key|pwd|password|access_code)\s*[:=]', text, re.I):
+        return ''
+    return text[:limit]
+
+
+def _resource_meta(row):
+    """仅保留资源公开描述，不复制链接、账号对象、原始响应和备注。"""
+    if not isinstance(row, dict):
+        return {}
+    raw = row.get('raw') if isinstance(row.get('raw'), dict) else {}
+    def get(*keys, limit=72):
+        for obj in (row, raw):
+            for key in keys:
+                val = _display_text(obj.get(key), limit)
+                if val:
+                    return val
+        return ''
+    size = get('size', 'file_size', 'share_size', limit=24)
+    unit = re.fullmatch(r'([\d,.]+)\s*([kmgt])(i?b)?', size, re.I)
+    if unit:
+        size = unit[1] + ' ' + unit[2].upper() + ('iB' if len(unit[3] or '') == 2 else 'B')
+    else:
+        try:
+            n = _size_bytes(row) or _size_bytes(raw)
+            size = ('%.2f GB' % (n / 1024**3) if n >= 1024**3 else
+                    '%.1f MB' % (n / 1024**2) if n else '')
+        except (OverflowError, ValueError):
+            size = ''
+    fps = get('frame_rate', 'fps')
+    if not fps:
+        for obj in (row, raw):
+            rate = obj.get('frame_rate') or obj.get('fps')
+            if type(rate) in (float, int) and 0 < rate <= 1000:
+                fps = '%g fps' % rate
+                break
+    valid = {'valid': '有效', 'invalid': '失效', 'expired': '已过期', 'dead': '失效'}.get(
+        get('validate_status').lower(), '')
+    origin = row.get('source') if isinstance(row.get('source'), list) else []
+    fields = {
+        'validation': valid, 'files': _nonneg_int(row.get('file_count', raw.get('file_count'))) or None,
+        'name': get('resource_name', 'title', limit=150),
+        'size': size, 'resolution': get('resolution', 'video_resolution'),
+        'edition': get('source_tags', 'source_type', 'version') or _display_text(origin),
+        'video': get('video_codec', 'codec'), 'hdr': get('dynamic_range', 'hdr'),
+        'audio': get('audio', 'audio_codec'), 'fps': fps, 'tags': get('technical_tags', limit=120),
+        'subtitle': get('subtitle_languages', 'subtitle_language'),
+        'subtitle_type': get('subtitle_types', 'subtitle_type'),
+        'group': get('release_group'), 'published': _ledger_time(
+            row.get('published_at') or raw.get('published_at') or raw.get('created_at')
+            or (row.get('created_at') if row.get('slug') else None)),
+        'unlocks': _nonneg_int(row.get('unlocked_users_count', raw.get('unlocked_users_count'))),
+        'tmdb_id': _nonneg_int(row.get('tmdb_id')),
+    }
+    return {k: v for k, v in fields.items() if v is not None and v != ''}
+
+
+def _public_resource_meta(meta):
+    if not isinstance(meta, dict):
+        return {}
+    result = {key: _display_text(meta.get(key), 150) for key in (
+        'name', 'size', 'resolution', 'edition', 'video', 'hdr', 'audio',
+        'fps', 'subtitle', 'subtitle_type', 'group', 'purpose', 'validation', 'tags')}
+    for key in ('attempts', 'unlocks', 'tmdb_id', 'files'):
+        result[key] = _nonneg_int(meta.get(key))
+    result['published'] = _ledger_time(meta.get('published'))
+    return {k: v for k, v in result.items() if v is not None and v != ''}
+
+
+def _resource_sharer(row):
+    """只提取公开昵称，避免把用户对象、分享链接或提取码拼进账本。"""
+    if not isinstance(row, dict):
+        return ''
+    for obj in (row, row.get('raw')):
+        if not isinstance(obj, dict):
+            continue
+        for field in ('sharer', 'user', 'uploader', 'added_by', 'created_by'):
+            val = obj.get(field)
+            if isinstance(val, dict):
+                val = val.get('nickname') or val.get('display_name') or val.get('name')
+            if not isinstance(val, str) or val.lstrip().startswith(('{', '[')):
+                continue
+            name = _display_text(val, 48)
+            if name:
+                return name
+    return ''
+
+
+def _record_issue(context, source, sid, error, target='', entry=None, retry_after=None, title=''):
     """失败记录单独限量保存，不进入已转存去重、补集和重试判断。"""
     import json, time
     if not (context or {}).get('data_dir'):
@@ -6144,12 +6253,14 @@ def _record_issue(context, source, sid, error, target='', entry=None, retry_afte
     try:
         now = int(time.time())
         state = _limit_kind(error) or ('转存失败' if entry else '查询失败')
-        issue = {'at': now, 'source': source, 'subscription_id': sid,
+        issue = {'at': now, 'source': source, 'subscription_id': sid, 'subscription_title': title,
                  'target': target, 'status': state, 'reason': _issue_reason(error)}
         if retry_after and 0 < retry_after <= 90000:
             issue['retry_at'] = now + retry_after
         if entry:
             issue.update(season=entry['season'], episode=entry['e'],
+                         sharer=_resource_sharer(entry.get('row')),
+                         resource_meta=_resource_meta(entry.get('row')),
                          movie=bool(entry['info'].get('movie')),
                          quality=(entry.get('qual') or {}).get('label'),
                          method=_resource_method(entry['url'], entry.get('offline')))
@@ -6175,7 +6286,8 @@ def _resource_method(url, offline=False):
 def _ledger_time(value):
     stamp = _nonneg_int(value)
     if stamp is None:
-        return _parse_at(value)
+        return (value if isinstance(value, float) and 0 < value < 10**12
+                else _parse_at(value))
     return stamp / 1000 if stamp >= 10**12 else stamp
 
 
@@ -6220,10 +6332,57 @@ def _ledger_points(ent):
         return '实扣 %d 分' % charged
     if ent.get('unlock_state') in ('unknown', 'attempting', 'failed'):
         return '扣分未确认'
+    if ent.get('already_owned'):
+        return '已解锁'
     cost = _nonneg_int(ent.get('points'))
     if cost is None:
         return '积分未知'
+    if cost == 0 and ent.get('charge_confirmed') is False:
+        return '扣分未确认'
     return ('预计 %d 分' if ent.get('charge_confirmed') is False else '记录 %d 分') % cost
+
+
+def _history_names(history, candidates, titles, movie_ids):
+    """订阅已删除时仅按精确 ID 补片名，不使用候选文件名推断。"""
+    for rec in [*history, *candidates]:
+        if not isinstance(rec, dict):
+            continue
+        sid = _nonneg_int(rec.get('subscription_id'))
+        if sid is None:
+            continue
+        name = _display_text(rec.get('subscription_title'), 100)
+        if isinstance(name, str) and name.strip() and name not in ('到期检查', '订阅'):
+            titles.setdefault(sid, name.strip()[:100])
+        if rec.get('media_type') == 'movie':
+            movie_ids[sid] = True
+
+
+def _cached_resources(state, source):
+    """旧账本按栖影账号和资源 ID，或订阅 ID 和完整链接精确匹配。"""
+    buckets = state.get('accounts') if source == '栖影' else {'': state}
+    matches = {}
+    if not isinstance(buckets, dict):
+        return matches
+    for scope, bucket in buckets.items():
+        cache = bucket.get('cache') if isinstance(bucket, dict) else None
+        if not isinstance(cache, dict):
+            continue
+        for sid, block in cache.items():
+            rows = block.get('rows') if isinstance(block, dict) else None
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                if source == '栖影':
+                    ident = (scope, str(row.get('slug') or ''))
+                else:
+                    ident = (str(sid), str(row.get('share_url') or row.get('url') or row.get('link') or '').strip())
+                if all(ident):
+                    prev = matches.setdefault(ident, row)
+                    if prev is not None and _resource_sharer(prev) != _resource_sharer(row):
+                        matches[ident] = None
+    return matches
 
 
 def _resource_ledger(data_dir, haven, candidates, history, titles, movie_ids):
@@ -6240,15 +6399,16 @@ def _resource_ledger(data_dir, haven, candidates, history, titles, movie_ids):
         return cls()
 
     def add(source, sid, at, status, target, episode='', quality='', method='',
-            points='', reason='', retry_at=None, title=''):
+            points='', reason='', retry_at=None, title='', sharer='', listed=None, meta=None):
         sid = _nonneg_int(sid)
-        name = titles.get(sid) or titles.get(str(sid)) or title or (
+        name = _display_text(title) or titles.get(sid) or titles.get(str(sid)) or (
             '订阅 #%s' % sid if sid is not None else '未知订阅')
         by_source[source].append({
             'source': source, 'subscription_id': sid, 'title': str(name)[:100],
             'at': _ledger_time(at), 'status': status,
             'target': target if target in ('115', 'guangya', '123') else '',
-            'episode': episode, 'quality': str(quality or '')[:48], 'method': method,
+            'episode': episode, 'quality': _display_text(quality, 48), 'method': method,
+            'sharer': sharer, 'listed_points': _nonneg_int(listed), 'meta': _public_resource_meta(meta),
             'points': points, 'reason': reason, 'retry_at': _ledger_time(retry_at)})
 
     runs = {str(r.get('id')): r for r in history if isinstance(r, dict) and r.get('id') is not None}
@@ -6261,11 +6421,10 @@ def _resource_ledger(data_dir, haven, candidates, history, titles, movie_ids):
         run = runs.get(str(c.get('run_id')), {})
         sid = c.get('subscription_id') or run.get('subscription_id') or cand.get('subscription_id')
         d = _cand_detail(c, movie=bool(movie_ids.get(sid) or movie_ids.get(_nonneg_int(sid))))
-        actual = next((v for obj in (c, cand) for key in ('points_spent', 'points_charged')
-                       if (v := _nonneg_int(obj.get(key))) is not None), None)
+        actual = d['actual_points']
+        listed = d['listed_points']
         pts = ('实扣 %d 分' % actual if actual is not None else
-               '标价 %d 分' % d['points_num'] if d['points_num'] is not None and not d['owned']
-               else '已解锁' if d['owned'] else '积分未知')
+               '已解锁' if d['owned'] else '扣分未确认' if listed is not None else '积分未知')
         method = _resource_method(cand.get('share_url') or cand.get('url') or
                                   cand.get('link'), d['link_type'] == 'offline')
         status = ('已提交离线' if d['status_raw'] == 'transferred' and '离线' in method
@@ -6274,10 +6433,12 @@ def _resource_ledger(data_dir, haven, candidates, history, titles, movie_ids):
             run.get('started_at') or c.get('created_at'), status,
             d['target'] or d['provider'], d['episode'], d['quality'],
             method or '分享转存', pts, _issue_reason(d['reason']) if d['status_raw'] == 'failed' else '',
-            title=run.get('subscription_title') or run.get('title'))
+            title=c.get('subscription_title') or run.get('subscription_title'),
+            sharer=d['sharer'], listed=listed, meta=d['meta'])
 
-    for source, ledger in (('栖影', haven), ('聚影', read('juying_ledger.json', dict)),
-                           ('盘搜', read('pansou_ledger.json', dict))):
+    for source, prefix in (('栖影', 'hdhaven'), ('聚影', 'juying'), ('盘搜', 'pansou')):
+        ledger = haven if source == '栖影' else read(prefix + '_ledger.json', dict)
+        cached = None
         if source != '栖影':
             ledger = _normalize_url_ledger(ledger)
         for key, ent in ledger.items():
@@ -6287,6 +6448,20 @@ def _resource_ledger(data_dir, haven, candidates, history, titles, movie_ids):
             try:
                 movie = ent.get('movie') or movie_ids.get(sid) or movie_ids.get(_nonneg_int(sid))
                 url = ent.get('share_url') if source == '栖影' else key.split('|', 2)[-1]
+                sharer = _resource_sharer(ent)
+                meta = dict(ent['resource_meta']) if isinstance(ent.get('resource_meta'), dict) else {}
+                if not sharer or not meta:
+                    if cached is None:
+                        cached = _cached_resources(read(prefix + '_state.json', dict), source)
+                    ident = ((_ledger_entry_scope(key, ent), _ledger_entry_slug(key, ent))
+                             if source == '栖影' else (str(sid), url))
+                    match = cached.get(ident)
+                    sharer = sharer or _resource_sharer(match)
+                    meta = meta or _resource_meta(match)
+                if ent.get('transfer_attempts'):
+                    meta['attempts'] = _nonneg_int(ent['transfer_attempts'])
+                if ent.get('wash') or ent.get('gap'):
+                    meta['purpose'] = '洗版' if ent.get('wash') else '补缺'
                 status = _ledger_status(ent)
                 method = _resource_method(url, ent.get('offline'))
                 if status == '已转存' and '离线' in method:
@@ -6297,7 +6472,9 @@ def _resource_ledger(data_dir, haven, candidates, history, titles, movie_ids):
                 add(source, sid, ent.get('at'), status, ent.get('target'),
                     _ledger_episode(ent, movie), ent.get('quality'),
                     method,
-                    _ledger_points(ent) if source == '栖影' else '', reason, ent.get('next_retry_at'))
+                    _ledger_points(ent) if source == '栖影' else '免费', reason, ent.get('next_retry_at'),
+                    title=ent.get('subscription_title'), sharer=sharer,
+                    listed=ent.get('points_listed'), meta=meta)
             except (TypeError, ValueError):
                 continue
     for issue in read('resource_issues.json', list):
@@ -6307,7 +6484,8 @@ def _resource_ledger(data_dir, haven, candidates, history, titles, movie_ids):
         add(issue['source'], sid, issue.get('at'), issue.get('status'), issue.get('target'),
             _ledger_episode(issue, issue.get('movie')) if issue.get('target') else '',
             issue.get('quality'), issue.get('method') or '', reason=issue.get('reason') or '',
-            retry_at=issue.get('retry_at'))
+            retry_at=issue.get('retry_at'), title=issue.get('subscription_title'),
+            sharer=_resource_sharer(issue), meta=issue.get('resource_meta'))
     def newest(row):
         return row.get('at') or 0
     return sorted([r for group in by_source.values()
@@ -6346,6 +6524,8 @@ def _history(params, context):
             if isinstance(ent, dict):
                 ledger_rows.append({
                     'at': _ledger_time(ent.get('at')), 'target': ent.get('target'),
+                    'subscription_title': _display_text(ent.get('subscription_title')),
+                    'sharer': _resource_sharer(ent), 'quality': ent.get('quality'),
                     'state': _ledger_status(ent), 'charge': _ledger_points(ent),
                     'season': _season_key(ent.get('season')),
                     'episode': (None if _ep_int(ent.get('episode'))
@@ -6382,6 +6562,13 @@ def _history(params, context):
         except Exception:
             history_unavailable = True
             by_run = {}
+        _history_names(hist, candidates, titles, movie_ids)
+        for e in ledger_rows:
+            sid = _nonneg_int(e.get('subscription_id'))
+            if e['subscription_title'] and sid is not None:
+                titles.setdefault(sid, e['subscription_title'])
+            if movie_ids.get(sid):
+                e['movie'] = True
         for h in hist:
             details = [_cand_detail(c, movie=bool(
                 movie_ids.get(c.get('subscription_id'))
@@ -6390,6 +6577,7 @@ def _history(params, context):
                 key=lambda c: (c.get('status') != 'transferred',
                                c.get('status') != 'failed'))]
             body.append({
+                'id': h.get('id'),
                 'started_at': h.get('started_at'), 'status': h.get('status'),
                 'subscription_id': h.get('subscription_id'),
                 'title': (h.get('subscription_title') or h.get('title')
@@ -6444,8 +6632,22 @@ def _cand_detail(c, movie=False):
         ep = 'S%02d集数未知' % season
     else:
         ep = '集数未知'
-    _price, owned, cost = _price_of(cand)
-    points = ('已解锁0分' if owned else
+    listed, owned, cost = _price_of(cand)
+    raw = cand.get('raw') if isinstance(cand.get('raw'), dict) else {}
+    if (_falsy_flag(cand.get('points_known')) or cand.get('price_state') == 'unknown'
+            or '价格未知' in str(cand.get('remark') or '')):
+        listed = None
+    elif owned or listed is None:
+        # 已解锁候选有时只提供当前成本 0，优先使用明确的标价。
+        for obj, field in ((c, 'points_listed'), (cand, 'points_listed'),
+                           (raw, 'points_listed'), (raw, 'unlock_points')):
+            original = _nonneg_int(obj.get(field))
+            if original is not None and (field == 'points_listed' or not listed):
+                listed = original
+                break
+    actual = next((v for obj in (c, cand) for key in ('points_spent', 'points_charged', 'charged_points')
+                   if (v := _nonneg_int(obj.get(key))) is not None), None)
+    points = ('实扣%d分' % actual if actual is not None else '已解锁0分' if owned else
               '%d分' % cost if cost is not None else '积分未知')
     status = {'transferred': '已转存', 'skipped': '已跳过',
               'failed': '转存失败'}.get(c.get('status'),
@@ -6459,6 +6661,7 @@ def _cand_detail(c, movie=False):
                   attrs.get('dynamic_range'), ''),
              str(cand.get('source_type') or '').upper()
              if cand.get('source_type') else '']
+    meta = _resource_meta(cand)
     size = attrs.get('file_size') or 0
     size_txt = ('%.2fGB' % (size / 1e9) if size >= 1e9 else
                 '%.0fMB' % (size / 1e6) if size >= 1e6 else '')
@@ -6468,17 +6671,18 @@ def _cand_detail(c, movie=False):
     return {
         'status': status, 'status_raw': str(c.get('status') or ''),
         'source': _source_label(cand.get('source') or c.get('source')),
-        'episode': ep, 'points': points, 'points_num': cost,
+        'episode': ep, 'points': points, 'points_num': actual if actual is not None else cost,
+        'listed_points': listed, 'actual_points': actual, 'meta': meta,
         'owned': bool(owned),
         'target': cand.get('target_provider')
         or c.get('target_provider') or '',
         'provider': str(cand.get('provider') or c.get('provider') or ''),
         'link_type': str(cand.get('link_type') or c.get('link_type') or ''),
-        'quality': ' '.join(x for x in qbits if x),
-        'size': size_txt, 'reason': reason,
-        'title': str(cand.get('title') or '')[:80],
-        'sharer': str(cand.get('sharer') or '')[:40],
-        'remark': str(cand.get('remark') or '').replace('\n', ' ')[:120]}
+        'quality': _display_text(' '.join(x for x in qbits if x)),
+        'size': meta.get('size') or size_txt, 'reason': _display_text(reason, 160),
+        'title': _display_text(cand.get('title')),
+        'sharer': _resource_sharer(cand) or _resource_sharer(c),
+        'remark': _display_text(cand.get('remark'), 120)}
 
 
 def _heartbeat_at(context):

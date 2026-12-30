@@ -59,7 +59,7 @@ class Case(unittest.TestCase):
 class Juying(Case):
     def test_url_field_domain_115_password_ledger(self):
         with tempfile.TemporaryDirectory() as td:
-            msg, tr, _ = self.run_chase(td, [jy(20, password='ab12')])
+            msg, tr, _ = self.run_chase(td, [jy(20, password='ab12', sharer='橘子', size='2 GB')])
             self.assertEqual(1, len(tr), msg)
             self.assertEqual('plugin:ttd-juying:juying', tr[0]['source'])
             self.assertEqual('115', tr[0]['provider'])
@@ -68,6 +68,8 @@ class Juying(Case):
             self.assertIn('聚影·《嫁金钗》', msg)
             led = json.loads(Path(td, 'juying_ledger.json').read_text())
             row = next(iter(led.values()))
+            self.assertEqual('橘子', row['sharer'])
+            self.assertEqual('2 GB', row['resource_meta']['size'])
             self.assertGreater(row['at'], 0)
             self.assertEqual(row['quality'], '2160p')
             self.assertTrue(led['17|115|https://115.com/s/jy20']['transferred'])  # v1.10.33 复合键

@@ -561,6 +561,8 @@ class TestC3UnlockAccounting(HavenCase):
         ent = self.ledger_entry('s1')
         self.assertEqual(7, ent['points_charged'])
         self.assertTrue(ent['charge_confirmed'])
+        self.assertEqual('分享者', ent['sharer'])
+        self.assertEqual('1080p', ent['resource_meta']['resolution'])
         self.assertEqual(90, ent['balance_after'])
         self.assertTrue(ent['transferred'])
 
