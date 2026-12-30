@@ -1,6 +1,6 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.29"
-LOGIC_VERSION = "0.3.23-typehint"  # 判定逻辑版本：变化时旧判定缓存失效重判
+__version__ = "0.3.30"
+LOGIC_VERSION = "0.3.30-ownership"  # 旧账本归属待核对，旧版集齐缓存须重判
 import copy, fcntl, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -2122,15 +2122,19 @@ def _backup_files_outside(ctx, name, parent_name, victims):
             dest = dest.with_name("%s.%d%s" % (v.stem, n, v.suffix))
             n += 1
         shutil.copy2(v, dest)
+        if dest.is_symlink() or dest.read_bytes() != data:
+            raise OSError("库外备份校验失败")
         copied += 1
     return (new_root if copied else (existing_root or new_root)), copied
 
 
 def _backup_combined_waiting(ctx, name, files, target_eps, own_codes,
-                             dry=False):
-    """合并集等待期库外备份：覆盖多集的非自有旧 strm（第三方合并
-    集）连同专属附属先备到插件数据目录，原文件保留等待拆分/核对，
-    不删不换。返回说明或空串；演练只报告不写。"""
+                             dry=False, release=None, save=None, changed=None):
+    """备份合并集。只移出可信放行快照里确定的旧链接，先持久化待补集号。
+    缺快照、旧码不匹配、跨目标集或仍未放行时只备份，保留原件待核对。
+    """
+    before = (release or {}).get("share_before") or []
+    can_move = save is not None and _snapshot_trusted(release)
     combined = []
     for f in files or []:
         code = f.get("share_code") or ""
@@ -2144,28 +2148,57 @@ def _backup_combined_waiting(ctx, name, files, target_eps, own_codes,
     if not combined:
         return ""
     if dry:
-        return "合并集第三方旧文件%d个将库外备份，原文件保留等待" % len(combined)
+        return "合并集旧文件%d个将库外备份" % len(combined)
     details = []
     for f in combined:
         p = Path(f.get("path") or "")
         if not p.is_file() or p.is_symlink() or not _is_share_path(p):
             continue
         stem = p.name[:-5] if p.name.lower().endswith(".strm") else p.stem
-        victims = [p] + _aux_of_stem(p.parent, stem)
+        eps = f.get("eps") or set()
+        code = f["share_code"]
+        move = can_move and eps <= target_eps and any(
+            b.get("code") == code
+            and (not b.get("path") or Path(b["path"]) == p)
+            and (not b.get("eps") or {tuple(ep) for ep in b["eps"]} == eps)
+            for b in before if isinstance(b, dict))
+        victims = [p] + [v for v in _aux_of_stem(p.parent, stem)
+                         if v.is_file() and not v.is_symlink()]
         try:
+            original = p.read_bytes()
+            parsed = _parse_share_strm(original.decode("utf-8-sig"))
+            if not parsed or parsed["code"] != code:
+                details.append("合并集链接已变动，保留待复核")
+                continue
+            if _is_share_path(ctx.data_dir.resolve()):
+                raise OSError("备份目录位于播放库内")
             root, copied = _backup_files_outside(
                 ctx, name, p.parent.name, victims)
+            if move:
+                pending = {tuple(ep) for ep in release.get("pending_rebuild_eps", [])}
+                release["pending_rebuild_eps"] = [list(ep) for ep in sorted(pending | eps)]
+                save()
+                # 备份或写账本期间本体可能刚替换了此文件。只移出已核对的
+                # 原链接，绝不连带移除同目录其他版本可能共用的字幕。
+                if p.is_symlink() or p.read_bytes() != original:
+                    details.append("合并集链接已变动，保留待复核")
+                    continue
+                p.unlink()
+                if changed is not None:
+                    changed.append((str(p.parent), "Modified"))
         except Exception as e:
-            details.append("合并集第三方旧文件库外备份失败（%s），原文件保留等待" % e)
+            details.append("合并集库外备份或移出失败（%s），保留待重试" % e)
             continue
         details.append(
-            "合并集第三方旧文件%s库外备份（备份%s），原文件保留等待"
-            % ("已" if copied else "已有", root))
+            "合并集%s库外备份（备份%s），%s"
+            % ("已" if copied else "已有", root,
+               "旧链接已移出，待补自有分享" if move else "归属待核对，原件保留"))
     return "；".join(details)
 
 
 def apply_self_share_priority(ctx, name, info, before, state, local, dry,
-                              changed=None, own_out=None):
+                              changed=None, own_out=None, release=None,
+                              save=None, known_own=None):
     """自有优先：本体生成自有分享后，自有覆盖集数的旧引用（别人的分享）
     换成自有 strm，旧 strm+同名字幕/附属备份后删，新字幕/附属从网盘侧
     本地目录按集复制对齐重建；没覆盖的集数不动，分享侧原为空不管。
@@ -2186,21 +2219,22 @@ def apply_self_share_priority(ctx, name, info, before, state, local, dry,
             continue
     if local:
         target_eps |= local.get("eps") or set()
+    pending = {tuple(ep) for ep in (release or {}).get("pending_rebuild_eps", [])}
+    target_eps |= pending
     is_movie = not target_eps
     cur = [f for f in entry["files"] if f.get("cat") != "extra"
            and f.get("share_code")]
     def _waiting_backup():
-        # 等待期先把第三方合并集旧文件库外备份，原文件保留
         return _backup_combined_waiting(
             ctx, name,
             [f for f in cur if f["share_code"] in before_codes],
-            target_eps, set(), dry=dry)
+            target_eps, known_own, dry=dry, release=release, save=save, changed=changed)
     # 自有分享码=放行前不存在、且覆盖目标集数（电影看无集号主文件）的新码
     new_files = [f for f in cur if f["share_code"] not in before_codes
                  and (f.get("cat") == "movie" if is_movie
                       else bool((f.get("eps") or set()) & target_eps))]
     if not new_files:
-        detail = "自有优先待新分享生成（旧引用保留）"
+        detail = "自有优先待新分享生成"
         bk = _waiting_backup()
         return False, detail + ("；" + bk if bk else "")
     # 自有码按覆盖目标集数选（合集 1 个文件覆盖多集，不按文件数）；
@@ -2242,7 +2276,9 @@ def apply_self_share_priority(ctx, name, info, before, state, local, dry,
         need_eps |= hit
     # 既无自有引用、又无旧引用可换的目标集（拆分中断/产物缺失的
     # 漏集）：下轮从自有分享清单补建，绝不报已全指自有蒙混过关。
-    rebuild_eps = set() if is_movie else (target_eps - own_eps - need_eps)
+    # 移出合并集后不再依赖旧文件。即使有一集已有自有 HDR 等版本，
+    # 仍按原合并集的完整集号恢复清单中的每个标准文件。
+    rebuild_eps = set() if is_movie else ((target_eps - own_eps) | pending) - need_eps
     if not olds and not rebuild_eps:
         if not is_movie and not target_eps <= own_eps:
             return False, ("自有优先待生成：自有分享未覆盖%s，"
@@ -2259,7 +2295,7 @@ def apply_self_share_priority(ctx, name, info, before, state, local, dry,
     try:
         snap_files = _share_snap_files(ctx, own_code, template.get("receive_code", ""))
     except Exception as e:
-        detail = "自有优先分享清单读取失败（%s），旧引用保留下轮重试" % e
+        detail = "自有优先分享清单读取失败（%s），下轮重试" % e
         bk = _waiting_backup()
         return False, detail + ("；" + bk if bk else "")
     snap_by_ep, snap_movie = {}, []
@@ -2307,8 +2343,7 @@ def apply_self_share_priority(ctx, name, info, before, state, local, dry,
             missing.append(str(old_path))
             continue
         # 合集旧引用逐集拆（P1）：该文件覆盖的每一集都须能在自有
-        # 清单找到对应文件才动手；缺任一集整文件保留下轮重试，
-        # 绝不删合集只建部分新集（删了缺集就再也无从重试）。
+        # 清单找到对应文件才拆分。缺集时先转入库外备份和待补流程。
         built = {}  # stem -> [url, [eps]]
         miss_eps = []
         for ep in sorted(hit):
@@ -2405,7 +2440,7 @@ def apply_self_share_priority(ctx, name, info, before, state, local, dry,
         for ep in sorted(f.get("eps") or {(0, 0)}):
             aux_copied += _copy_aux(Path(f["path"]).parent, stem, ep)
     if missing and not replaced and not rebuilt:
-        detail = ("自有优先未换成（缺%s），旧引用保留下轮重试"
+        detail = ("自有优先未换成（缺%s），下轮重试"
                   % "、".join(missing[:5]))
         bk = _waiting_backup()
         return False, detail + ("；" + bk if bk else "")
@@ -2422,7 +2457,7 @@ def apply_self_share_priority(ctx, name, info, before, state, local, dry,
         parts.append("新字幕附属网盘侧复制%d个" % aux_copied)
     detail = "；".join(parts) or "自有优先：覆盖集数已全指自有分享"
     if missing:
-        detail += "；未换%s旧引用保留下轮重试" % "、".join(missing[:5])
+        detail += "；未换%s，下轮重试" % "、".join(missing[:5])
         bk = _waiting_backup()
         if bk:
             detail += "；" + bk
@@ -2743,7 +2778,7 @@ def complete_skip_reason(name, info, state, led, fid, self_priority=True):
         if total_complete:
             if own_present or known_own:
                 continue
-            return "账本已有同片目确认生成记录且分享库已集齐，不再生成新分享"
+            return "旧账本无自有分享码，归属待核对，暂不重复生成"
         if entry is None and not scan_ok:
             return "账本已有同片目放行记录（阶段 %s），不再生成新分享" % (stage or "旧账本")
     return ""
@@ -3341,7 +3376,10 @@ def _run_check(params, context, ctx):
                         _bk=_backup_combined_waiting(
                             ctx,info.get("name",""),
                             (_entry or {}).get("files") or [],_target,
-                            _own_code_set(led),dry=dry)
+                            _own_code_set(led),dry=dry,release=info,
+                            save=save,changed=changed)
+                        if _bk and not dry:
+                            _share_state[0]=None; _share_state_err[0]=None
                         _detail=("归属待核对：%s，普通strm保留不清理、"
                                  "不写confirmed/cleaned，保留防重复%s"
                                  % (_reason,"；"+_bk if _bk else ""))
@@ -3377,7 +3415,8 @@ def _run_check(params, context, ctx):
                     _done,_sdesc=apply_self_share_priority(
                         ctx,info.get("name",""),info.get("info") or {},
                         info.get("share_before"),state,local,dry,changed,
-                        own_out=_own_out)
+                        own_out=_own_out,release=info,save=save,
+                        known_own=_own_code_set(led))
                 except Exception as e:
                     _done,_sdesc=False,"自有优先失败：%s，旧引用保留下轮重试" % e
                 if _own_out and not dry:
@@ -3390,6 +3429,7 @@ def _run_check(params, context, ctx):
                     led["records"].append({"time":now_str(),"name":info.get("path") or info.get("name"),"action":"演练自有优先" if dry else "自有优先","detail":_sdesc})
                 if _done and not dry:
                     info["self_share_done"]=True
+                    info.pop("pending_rebuild_eps",None)
                 if _sdesc and not dry:
                     _share_state[0]=None; _share_state_err[0]=None
                     state,state_err=get_share_state()
@@ -3502,7 +3542,7 @@ def _run_check(params, context, ctx):
     release_queue=[]   # (judged_at, unit, detail) 已判可放行，含本轮新判
     candidates=[]      # (judged_at, unit) 本轮待判定
     cache_skipped=0
-    stats={"judged":0,"stay":0,"novideo":0,"guard":0,"new_ok":0,"released":0,"dry_released":0,"unknown":0,"dup_complete":0}
+    stats={"judged":0,"stay":0,"novideo":0,"guard":0,"new_ok":0,"released":0,"dry_released":0,"unknown":0,"dup_complete":0,"review":0}
     def set_cache(u,result,detail,info=None,video_count=0,entries_fp=""):
         cache[u["fid"]]={"name":u["name"],"path":u["path"],"fp":u["fp"],"result":result,
                          "detail":detail,"info":info or {},"video_count":video_count,
@@ -3754,8 +3794,17 @@ def _run_check(params, context, ctx):
             name, info, state, led, fid,
             self_priority=params.get("self_share_priority") is not False)
         if skip_reason:
-            stats["dup_complete"]+=1
             detail2="《%s》%s，留监控目录不移动" % (info.get("title") or name, skip_reason)
+            if "待核对" in skip_reason:
+                # 保留防重复生成，但不当作自有全集，也不联动清理。
+                stats["review"]+=1
+                led.get("skipped_complete",{}).pop(fid,None)
+                set_cache(u,"transient",detail2,info,len(videos),entries_fp)
+                lines.append(detail2)
+                led["records"].append({"time":now_str(),"name":path,
+                                       "action":"归属待核对","detail":detail2})
+                continue
+            stats["dup_complete"]+=1
             # 自有全集跳过生成时，顺带清理并存的第三方旧引用
             # （备份移出，零移动零生成）；演练只报告、关清理不删。
             if params.get("self_share_priority") is not False:
@@ -3856,6 +3905,8 @@ def _run_check(params, context, ctx):
              judge_queued,stats["stay"],stats["novideo"],stats["guard"],stats["unknown"],
              stats["dup_complete"],
              "演练放行" if dry else "放行",moved,len(release_queued)))
+    if stats["review"]:
+        summary+="，归属待核对%d" % stats["review"]
     if release_queued:
         summary+="（如 %s）" % "、".join(u["path"] for u in release_queued[:3])
     lines.append(summary)

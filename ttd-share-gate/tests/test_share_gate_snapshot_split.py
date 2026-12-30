@@ -2,8 +2,7 @@
 
 P0：放行前快照缺失/不完整时，现存分享码归属不明，绝不记为自有，
 更不据此清理其他旧引用；合法空快照（扫描完整、无该片目）仍可认。
-P1：合集旧引用逐集拆时缺任一集整文件保留下轮重试，不删合集只建
-部分新集；已漏集（无自有无旧引用）从自有清单补建，补不了不报完成。
+P1：可信快照中的合并集旧引用备份移出，持久化待补集号，缺集不报完成。
 全部本地模拟，不连接真实 TTD/115/Emby。
 """
 import sys
@@ -145,14 +144,16 @@ class SplitRetryKeepsMissingEp(GateG6G7Test):
         plugin._share_snap_files = self._orig_snap
         super().tearDown()
 
-    def test_combined_old_kept_until_snap_complete_then_splits(self):
+    def test_combined_old_archived_until_snap_complete_then_splits(self):
         (self.season / "Show.S01E01-E03.strm").write_text(
             share_url("EXTERNAL", 1), encoding="utf-8")
         (self.season / "Show.S01E01.HDR.strm").write_text(
             share_url("OWNCODE", 1), encoding="utf-8")
         self.run_gate()
-        # 缺 E03：合集旧引用整文件保留，不建部分新集，本地不清理
-        self.assertTrue((self.season / "Show.S01E01-E03.strm").exists())
+        # 缺 E03：移出第三方链接，保留普通库，下一轮从账本恢复。
+        self.assertFalse((self.season / "Show.S01E01-E03.strm").exists())
+        self.assertEqual(self.ledger()["released"]["999"]["pending_rebuild_eps"],
+                         [[1, 1], [1, 2], [1, 3]])
         self.assertFalse((self.season / "Show.S01E02.strm").exists())
         self.assertTrue(self.local.exists())
         self.assertNotIn("999", self.ledger().get("cleaned_local", {}))
@@ -166,6 +167,7 @@ class SplitRetryKeepsMissingEp(GateG6G7Test):
             txt = (self.season / ("Show.S01E%02d.strm" % e)).read_text()
             self.assertIn("/play115share/OWNCODE/", txt)
         self.assertIn("999", self.ledger().get("cleaned_local", {}))
+        self.assertNotIn("pending_rebuild_eps", self.ledger()["released"]["999"])
 
     def test_leaked_ep_rebuilt_from_own_snap(self):
         # 已漏集：E03 既无自有引用又无旧引用，从自有清单补建

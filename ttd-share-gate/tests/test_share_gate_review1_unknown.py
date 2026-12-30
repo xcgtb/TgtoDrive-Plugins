@@ -4,11 +4,12 @@
 分享码覆盖但未核实为自有时）：普通 STRM 保留，stage 不推进到
 confirmed/cleaned，不写 cleaned_local，记录待核对；同片目候选
 不重复放行生成。合并集等待期（自有清单缺集）第三方旧文件先做
-库外备份（插件数据目录），原文件保留等待，备份不重复堆。
+库外备份（插件数据目录），移出已确认的第三方合并集，备份不重复堆。
 全部本地模拟，不连接真实 TTD/115/Emby。
 """
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -243,8 +244,9 @@ class CombinedWaitingExternalBackup(UnknownAttributionBase):
 
     def test_waiting_combined_backed_up_outside_library_once(self):
         out = self.run_gate()
-        # 原文件保留等待，本地不清理、不写 cleaned
-        self.assertTrue((self.season / "Show.S01E01-E03.strm").exists())
+        self.assertFalse((self.season / "Show.S01E01-E03.strm").exists())
+        self.assertTrue((self.season / "Show.S01E01.HDR.strm").exists())
+        self.assertTrue((self.season / "Show.S01E01-E03.zh.srt").exists())
         self.assertTrue(self.local.exists())
         self.assertNotIn("999", self.ledger().get("cleaned_local", {}))
         self.assertEqual(
@@ -264,6 +266,41 @@ class CombinedWaitingExternalBackup(UnknownAttributionBase):
         self.run_gate()
         self.assertFalse((self.season / "Show.S01E01-E03.strm").exists())
         self.assertIn("999", self.ledger().get("cleaned_local", {}))
+
+    def test_bad_backup_keeps_link_and_local(self):
+        old = self.season / "Show.S01E01-E03.strm"
+        with patch.object(plugin.shutil, "copy2",
+                          side_effect=lambda src, dst: dst.write_bytes(b"bad copy")):
+            out = self.run_gate()
+        self.assertIn("备份校验失败", out["message"])
+        self.assertIn("/EXTERNAL/", old.read_text())
+        self.assertTrue(self.local.exists())
+        self.assertNotIn("999", self.ledger().get("cleaned_local", {}))
+        self.run_gate()
+        self.assertFalse(old.exists())
+
+    def test_changed_during_backup_keeps_replacement(self):
+        old = self.season / "Show.S01E01-E03.strm"
+        backup = plugin._backup_files_outside
+        def replace(*args):
+            result = backup(*args)
+            old.write_text(share_url("OWNCODE", 11), encoding="utf-8")
+            return result
+        with patch.object(plugin, "_backup_files_outside", side_effect=replace):
+            self.run_gate()
+        self.assertIn("/OWNCODE/", old.read_text())
+        self.assertTrue(self.local.exists())
+
+    def test_timeout_preserves_pending_episodes_until_next_check(self):
+        with patch.object(plugin, "_share_snap_files", side_effect=TimeoutError):
+            self.run_gate()
+        self.assertFalse((self.season / "Show.S01E01-E03.strm").exists())
+        self.assertTrue(self.local.exists())
+        self.snap_eps = (1, 2, 3)
+        self.run_gate()
+        for e in self.snap_eps:
+            self.assertIn("/OWNCODE/", (self.season / ("Show.S01E%02d.strm" % e)).read_text())
+        self.assertNotIn("pending_rebuild_eps", self.ledger()["released"]["999"])
 
 
 class Review1Edges(UnknownAttributionBase):

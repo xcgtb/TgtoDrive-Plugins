@@ -330,17 +330,23 @@ function histSummary(it) {
   const st = it.stats || {};
   const onlyTitle = onlyTitleOf(it);
   if (onlyTitle && it.kind === 'chase') {
+    const timedOut = (st.timeout_titles || []).includes(onlyTitle);
+    const incomplete = '部分来源超时未查全';
     const rows = (st.rows || []).filter((r) => r.title === onlyTitle);
     if (rows.length) {
       const done = rows.filter((r) => /^(转存|洗版)/.test(r.result));
       const failed = rows.filter((r) => r.result === '失败');
       const cand = rows.reduce((n, r) => n + (r.candidates || 0), 0);
       const pts = rows.reduce((n, r) => n + (r.points || 0), 0);
-      return done.length
+      const result = done.length
         ? done.map((r) => r.result).join('、') + ' · ' + pts + '分'
         : failed.length ? '检查失败 · 候选' + cand
+        : timedOut ? incomplete + ' · 候选' + cand
         : '无新集 · 候选' + cand + ' · 0分';
+      return timedOut && (done.length || failed.length)
+        ? result + ' · ' + incomplete : result;
     }
+    if (timedOut) return incomplete;
     const note = (st.notes || []).find((n) =>
       n.includes('《' + onlyTitle + '》'));
     if (note) return note.replace('《' + onlyTitle + '》', '');

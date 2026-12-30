@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.68"
+__version__ = "1.10.69"
 import contextlib
 import fcntl
 import hashlib
@@ -3379,8 +3379,6 @@ def chase_fix(params, context=None):
             # 检索失败不吞：下面只是已有候选，不冒充本轮已检索
             run_due_err = exc
     if _re0_skipped:
-        if 'Re0' not in params['_source_timeouts']:
-            params['_source_timeouts'].append('Re0')
         # 没查到的部恢复上次检查时间，下轮心跳继续查，
         # 不因时限跳过被记成已查而漏新集一整个间隔
         for _sid in _re0_skipped:
@@ -3964,6 +3962,9 @@ def chase_fix(params, context=None):
             defer.add(bkey)
 
     lines = list(not_due_lines)
+    # Re0 逐部执行，超时只属于本轮没查到的订阅。
+    for sid in _re0_skipped:
+        lines.append('《%s》Re0查询超时，已跳过该路' % subs[sid].get('title'))
     if manual:
         lines.append('手动立即追更：栖影/盘搜/聚影不受检查间隔限制，'
                      '积分/额度/暂停/去重照常')
@@ -4780,7 +4781,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         hit = state['cache'].get(cache_key) or {}
         pre = prefetched.get(sid)
         if pre is not None and pre.get('skipped'):
-            lines.append('栖影·%s 跳过：%s'
+            lines.append('栖影·《%s》跳过：%s'
                          % (sub.get('title'), pre['skipped']))
             continue
         if pre is not None and pre.get('error'):
@@ -5648,7 +5649,14 @@ def _run_stats(message):
         return t[:90]
 
     rows, notes = [], []
+    timeout_titles = []
     for line in [x.strip() for x in msg.splitlines() if x.strip()]:
+        # 在备注截短前保留剧名。旧版栖影的跳过消息没有书名号。
+        if '查询超时' in line:
+            hit = (_re.search(r'《(.+?)》', line)
+                   or _re.match(r'^栖影·(.+?) 跳过', line))
+            if hit and hit[1] not in timeout_titles:
+                timeout_titles.append(hit[1])
         m = _re.match(r'^(Re0|栖影|盘搜|聚影)·《(.+?)》\s*→\s*(.+?)：(.*)$',
                       line)
         if not m:
@@ -5735,6 +5743,12 @@ def _run_stats(message):
     for r in rows:
         if r['title'] not in titles:
             titles.append(r['title'])
+    for title in timeout_titles:
+        if title not in titles:
+            titles.append(title)
+    # 只有整轮超时提示的历史记录，单剧时才能确定对应剧目。
+    if timeout_notes and not timeout_titles and len(titles) == 1:
+        timeout_titles = titles[:]
     who = ('《%s》' % titles[0] + ('等%d部' % len(titles)
            if len(titles) > 1 else '')) if titles else ''
     if transferred:
@@ -5764,7 +5778,7 @@ def _run_stats(message):
             'failed': failed + len(timeout_notes), 'skipped': skipped,
             'points_spent': spent, 'sources': sources,
             'rows': rows, 'notes': clean_notes,
-            'summary': summary, 'titles': titles,
+            'summary': summary, 'titles': titles, 'timeout_titles': timeout_titles,
             'segments': segs}
 
 _HEARTBEAT_FILLER = ('未到期', '未到检查间隔', '已完结已停止',

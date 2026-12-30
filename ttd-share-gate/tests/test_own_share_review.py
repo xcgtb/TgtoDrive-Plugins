@@ -62,17 +62,23 @@ class OwnShareComplete(GateG6G7Test):
         self.run_gate()
         self.assertEqual([m["fid[]"] for m in FakeCtx.moves], ["101"])
 
-    def test_legacy_confirmed_record_complete_skips(self):
-        # 旧账本无自有码记录，但有确认生成记录且分享库全集：防重复违规跳过
+    def test_legacy_confirmed_without_codes_waits_for_review(self):
+        # 旧账本既不能给第三方全集背书，也不能导致重复生成。
         self.tv_item()
         self.make_eps({1: "WHATEVER", 2: "WHATEVER"})
         self.seed_ledger({"released": {"999": {
             "name": NAME, "path": NAME, "stage": "cleaned",
             "info": {"eps": [[1, 1], [1, 2]], "type": "剧集",
                      "tmdb_id": "11"}}},
-            "cleaned_local": {"999": {"name": NAME}}})
-        self.run_gate()
+            "cleaned_local": {"999": {"name": NAME}},
+            "skipped_complete": {"101": {"name": NAME}}})
+        out = self.run_gate()
+        self.assertIn("归属待核对", out["message"])
+        self.assertIn("已集齐跳过0", out["message"])
+        self.assertNotIn("101", self.ledger()["skipped_complete"])
+        self.assertIn("归属待核对", [r["action"] for r in self.ledger()["records"]])
         self.assertEqual(FakeCtx.moves, [])
+        self.assertEqual(FakeCtx.triggers, [])
 
     def test_own_code_gone_releases_again(self):
         # 自有码已不在库（被取消/换成第三方）：重新生成自有

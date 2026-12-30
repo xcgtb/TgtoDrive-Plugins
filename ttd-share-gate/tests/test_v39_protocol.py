@@ -23,8 +23,8 @@ class ManifestV39(unittest.TestCase):
     def test_version_heartbeat_default_scheduled(self):
         m = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(plugin.__version__, m["version"])
-        # v0.3.24 目录类型单查改判定：缓存版本变化，旧拦截缓存失效重判
-        self.assertEqual(plugin.LOGIC_VERSION, "0.3.23-typehint")
+        # 旧版“已集齐”缓存不能让旧账本跳过归属核对。
+        self.assertNotEqual(plugin.LOGIC_VERSION, "0.3.23-typehint")
         self.assertEqual(m["heartbeat"], {"cron": "*/5 * * * *"})
         # v0.3.26 一次性配置（目录/间隔/备份）放表单最下面
         self.assertEqual([i["name"] for i in m["inputs"]],
