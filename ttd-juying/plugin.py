@@ -1403,6 +1403,24 @@ def _tmdb_query(args, source_id):
             "year": "", "season": None, "episode": None, "provider": ""}
 
 
+
+def _bot_title(item, provider, query_title):
+    """机器人按钮标题学盘搜：网盘 · 0积分 · 片名 规格 大小，短而全。"""
+    labels = {"115": "115", "guangya": "光鸭", "123": "123",
+              "magnet": "磁力", "ed2k": "ED2K", "光鸭": "光鸭"}
+    rtype = str(item.get("resource_type") or item.get("pan_type") or "")
+    pan = labels.get(rtype) or labels.get(provider) or "资源"
+    name = str(item.get("movie_title") or query_title or "聚影资源").strip()
+    name = re.sub(r"\s+(?:19|20)\d{2}$", "", name)[:24]
+    bits = [pan, "0积分", name]
+    text = " ".join(str(item.get(k) or "") for k in ("title", "remark"))
+    ep = re.search(r"(?:S\d{1,2})?E\d{1,3}(?:\s*[-~]\s*E?\d{1,3})?|更新至\s*E\d{1,3}|全\d{1,3}集", text, re.I)
+    if ep: bits.append(ep.group(0).replace(" ", ""))
+    for v in [item.get("resolution")] + list(item.get("source_tags") or [])[:2]:
+        if v and str(v) not in bits: bits.append(str(v))
+    if item.get("size"): bits.append(str(item["size"]))
+    return " · ".join(bits[:3]) + (" " + " ".join(bits[3:]) if len(bits) > 3 else "")
+
 def handle_command(command, args, context):
     """机器人 /juying 片名 只读检索：先 TMDB 匹配再搜索，匹配不到按片名搜。
 
@@ -1451,7 +1469,7 @@ def handle_command(command, args, context):
     if isinstance(result, dict) and result.get("error_code"):
         return result
     items = []
-    for it in ((result or {}).get("items") or [])[:100]:
+    for it in ((result or {}).get("items") or [])[:30]:
         if not isinstance(it, dict):
             continue
         # 待解析资源形态（本体命令校验 slug 1-160 + provider 为
@@ -1477,6 +1495,7 @@ def handle_command(command, args, context):
         entry = {k: v for k, v in it.items()
                  if k not in ("password", "source_url")}
         entry["url"] = it.get("source_url") or url
+        entry["title"] = _bot_title(entry, provider, title)
         items.append({**entry, "link_type": "resolve", "slug": slug,
                       "provider": provider, "target_provider": provider,
                       "unlock_points": 0, "points_known": True,

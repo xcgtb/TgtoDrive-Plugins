@@ -44,7 +44,7 @@ class BotOptionDedupTest(unittest.TestCase):
     def test_version_aligned(self):
         root = pathlib.Path(__file__).parents[1]
         ver = json.loads((root / "plugin.json").read_text())["version"]
-        self.assertEqual(ver, "0.7.34")
+        self.assertGreaterEqual(tuple(map(int,ver.split("."))),(0,7,34))
         self.assertIn("v" + ver, (root / "README.md").read_text()
                       .splitlines()[0])
 

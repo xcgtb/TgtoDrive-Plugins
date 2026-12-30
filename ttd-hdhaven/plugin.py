@@ -2201,6 +2201,26 @@ def _tmdb_query(args, source_id):
             "year": "", "season": None, "episode": None, "provider": ""}
 
 
+
+def _bot_title(item, query_title):
+    """机器人按钮标题学盘搜：网盘 · 积分 · 片名 规格 大小，短而全。"""
+    pan = str(item.get("resource_type") or item.get("pan_type") or "")
+    labels = {"115": "115", "guangya": "光鸭", "123": "123",
+              "magnet": "磁力", "ed2k": "ED2K", "光鸭": "光鸭"}
+    label = labels.get(pan) or labels.get(str(item.get("provider") or "")) or "资源"
+    if item.get("is_unlocked"): points = "已解锁"
+    elif item.get("points_known") is False: points = "价格未知"
+    else: points = "%s积分" % (item.get("unlock_points") or 0)
+    name = re.sub(r"\s+(?:19|20)\d{2}$", "", str(query_title or "栖影资源").strip())[:24]
+    bits = [label, points, name]
+    text = " ".join(str(item.get(k) or "") for k in ("title", "remark"))
+    ep = re.search(r"(?:S\d{1,2})?E\d{1,3}(?:\s*[-~]\s*E?\d{1,3})?|更新至\s*E\d{1,3}|全\d{1,3}集", text, re.I)
+    if ep: bits.append(ep.group(0).replace(" ", ""))
+    for v in [item.get("resolution")] + list(item.get("source_tags") or [])[:2]:
+        if v and str(v) not in bits: bits.append(str(v))
+    if item.get("size"): bits.append(str(item["size"]))
+    return " · ".join(bits[:3]) + (" " + " ".join(bits[3:]) if len(bits) > 3 else "")
+
 def handle_command(command, args, context):
     """机器人 /hdhaven 片名 只读检索：先 TMDB 匹配再搜索，匹配不到按片名搜。
 
@@ -2241,7 +2261,9 @@ def handle_command(command, args, context):
         if slug and slug in seen:
             continue
         seen.add(slug)
-        deduped.append(it)
+        entry = dict(it)
+        entry["title"] = _bot_title(entry, title)
+        deduped.append(entry)
     return {"items": deduped[:30]}
 
 
