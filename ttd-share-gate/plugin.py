@@ -1,5 +1,5 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.32"
+__version__ = "0.3.33"
 LOGIC_VERSION = "0.3.32-quality-wash"  # 画质洗版放行，旧版已集齐跳过缓存须重判
 import copy, fcntl, glob, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
@@ -2736,6 +2736,8 @@ def _quality_compare(new, old):
             return "unknown", desc + "，来源降档但体积明显更大"
         return "worse", desc
     if ratio is not None:
+        if ratio >= 1.5 and (not new["src"] or not old["src"]):
+            return "unknown", desc + "，来源未确认，不能只按体积升级"
         if ratio >= 1.5:
             return "better", desc + "，同规格体积%.1f倍" % ratio
         if ratio <= 0.67:
@@ -2783,7 +2785,11 @@ def _wash_decision(name, info, entry, own_codes, videos, cand_eps, is_movie):
                     c["q"]["size"] != o["q"]["size"]:
                 return "unknown", "SHA1相同但体积不一致"
             return "same", "与自有分享同一文件（SHA1相同）"
-        if not c["sha"] and c["name"].lower() == o["name"].lower():
+        # 同名并不代表同一文件。没有摘要时，体积不一致仍需比较规格。
+        if (not c["sha"] and c["name"].lower() == o["name"].lower()
+                and (not c["q"]["res"] or not o["q"]["res"]
+                     or not c["q"]["size"] or not o["q"]["size"]
+                     or c["q"]["size"] == o["q"]["size"])):
             return "same", "与自有分享同名同规格"
         return _quality_compare(c["q"], o["q"])
     if is_movie:

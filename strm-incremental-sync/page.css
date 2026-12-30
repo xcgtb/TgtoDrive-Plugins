@@ -167,3 +167,15 @@ transition:background .15s ease,color .15s ease;-webkit-tap-highlight-color:tran
 }
 @media(prefers-reduced-motion:reduce){
  .sp-track,.sp-thumb,.sp-seg-btn,.sp-btn,.sp-chevron{transition:none}}
+
+.sp{--sp-primary:#08796b;padding-bottom:calc(124px + env(safe-area-inset-bottom,0px));overflow-wrap:anywhere}
+.sp-head{padding:17px;border-radius:18px;color:white;background:linear-gradient(125deg,#123933,#12665d 70%,#2a9380)}
+.sp-head p{color:#d1f5ef}
+.sp-head h1{font-size:23px}
+.sp-logo{border-color:#d2fff659;background:#ffffff1a;font-size:28px;line-height:1}
+.sp-hero{box-shadow:none;margin-top:12px}
+.sp-tile{min-width:0}
+.sp-tile-value{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.sp-way-icon{color:color-mix(in srgb,#12b598 64%,var(--ttd-text))}
+.sp-btn.primary{box-shadow:none}
+@media(max-width:360px){.sp-hero,.sp-ways{padding:12px}.sp-head{padding:13px}}

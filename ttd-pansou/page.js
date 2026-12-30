@@ -3,7 +3,7 @@
   var kw = root.querySelector('#ps-kw'), status = root.querySelector('#ps-status'),
       list = root.querySelector('#ps-list'), go = root.querySelector('#ps-go'),
       clear = root.querySelector('#ps-clear'), empty = root.querySelector('#ps-empty');
-  var logo = TTD.asset ? TTD.asset('icons/pansou.png') : '';
+  var logo = TTD.asset ? TTD.asset('icons/sidebar.svg') : '';
   if (logo) root.querySelector('#ps-logo').src = logo;
   // 来源只由右上角设置开关决定：侧栏只展示已打开的，关掉的直接隐藏，
   // 打开的自动弹出；侧栏不点选、不本地记忆/恢复选择。

@@ -128,8 +128,8 @@ html,body{margin:0;padding:0;width:100%;max-width:none}
 .cd-log-detail{margin-top:12px;padding:12px 14px;background:var(--cd-surface-2);
   border-radius:12px;display:grid;gap:7px}
 .cd-log-detail[hidden]{display:none}
-.cd-log-detail div{display:flex;gap:10px;font-size:13.5px}
-.cd-log-detail span{color:var(--ttd-sub);flex:0 0 72px}
+.cd-log-detail div{font-size:13.5px}
+.cd-log-detail span{color:var(--ttd-sub)}
 .cd-log-detail b{font-weight:500;overflow-wrap:anywhere;white-space:pre-wrap}
 
 /* ---- 弹窗 / 表单 ---- */
@@ -381,7 +381,7 @@ html{scroll-padding-bottom:132px}
   vertical-align:top;overflow-wrap:anywhere}
 .cd-table td small{display:block;color:var(--ttd-sub);font-size:12px;
   margin-top:1px}
-.cd-res{font-weight:600;white-space:nowrap}
+.cd-res{font-weight:600;white-space:normal;overflow-wrap:anywhere}
 .cd-res.ok{color:#4ade80}
 .cd-res.bad{color:#fbbf24}
 .cd-notes{margin-top:8px;color:var(--ttd-sub);font-size:12.5px;
@@ -719,3 +719,34 @@ details.cd-cands{margin-top:8px}details.cd-cands>summary{cursor:pointer;font-siz
  .cd-log-head{gap:6px}.cd-log-head b{font-size:13px}.cd-log time{font-size:11px}
  .cd-log .cd-log-head .cd-badge{font-size:10px;padding:2px 5px}
 }
+
+/* 窄屏用横排记录展示明细，候选每页五条。 */
+.cd-table-wrap{min-width:0;max-width:100%;display:block;container-type:inline-size}
+.cd-table{table-layout:fixed}
+.cd-table tr[hidden]{display:none!important}
+.cd-cands{scroll-margin-top:82px}
+.cd-pager{display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border-top:1px solid var(--cd-line)}
+.cd-pager button{border:0;background:var(--cd-primary-soft);color:var(--cd-primary);border-radius:10px;font-size:13px;padding:9px 13px;cursor:pointer}
+.cd-pager button:disabled{opacity:.4;cursor:default}
+.cd-pager output{font-size:13px;color:var(--ttd-sub)}
+.cd-log-detail .cd-notes{line-height:1.6;font-size:13px}
+@container (max-width:640px){
+ .cd-table,.cd-table tbody{display:block;width:100%}
+ .cd-table thead{display:none}
+ .cd-table tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 10px;padding:10px 12px;align-items:baseline}
+ .cd-table tr+tr{border-top:1px solid var(--cd-line)}
+ .cd-table td{display:block;min-width:0;border:0;padding:0;font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+ .cd-table td:first-child{font-weight:650;color:var(--cd-primary)}
+ .cd-table td:not(:first-child){grid-column:1/-1;color:var(--ttd-sub)}
+ .cd-table-wrap[data-cols="5"] td:nth-child(4){grid-area:1/2;font-size:12px;max-width:14em}
+ .cd-table-wrap[data-cols="4"] tr{grid-template-columns:fit-content(22%) minmax(0,1fr) auto}
+ .cd-table-wrap[data-cols="4"] td:first-child{white-space:normal}
+ .cd-table-wrap[data-cols="4"] td:nth-child(3){grid-area:1/3;max-width:9em}
+ .cd-table-wrap[data-cols="4"] td:nth-child(4){grid-area:1/2}
+ .cd-table-wrap[data-cols="4"] td:nth-child(4) small{display:block;margin-left:0}
+ .cd-table .cd-res{font-size:13px}
+ .cd-table td small{display:inline;margin-left:6px}
+ .cd-table-wrap[data-cols="5"] td:nth-child(2){color:var(--ttd-text)}
+}
+.cd-unassigned{margin-top:14px}
+.cd-unassigned>summary{font-size:13px;color:var(--ttd-sub);cursor:pointer;padding:10px 0}

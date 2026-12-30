@@ -31,6 +31,42 @@ console.log(JSON.stringify(Object.fromEntries(cards.map(c => [c._onlyTitle, hist
 class TestTimeoutCards(unittest.TestCase):
     row = "Re0·《甲》→115网盘：来源Re0，候选3条；无新集，跳过"
 
+    def test_long_receipt_does_not_enter_episode_or_price(self):
+        msg = ("栖影·《广州风云》→115 网盘：来源栖影，候选4条，最新S01第33集"
+               "（广州风云 (2026) 第1季 · E33 1080p SDR）1080p 2分 分享者小满"
+               " 已有S01第30集、第30集 上限10分 已解锁转存：115转存成功：目录 123456789")
+        st = plugin._run_stats(msg)
+        row = st["rows"][0]
+        self.assertEqual(st["summary"], "《广州风云》转存 S01E33 · 2分")
+        self.assertEqual((row["have"], row["latest"], row["sharer"]), ("S01E30","S01E33","小满"))
+        self.assertIn("123456789", row["receipt"])
+
+    def test_combined_history_renders_one_row_and_pages_candidates(self):
+        js = (root / "page.js").read_text(encoding="utf-8")
+        code = js[js.index("const esc ="):js.index("const READ_ACTIONS")]
+        code += js[js.index("function histAt"):js.index("function resourceLedgerHtml")]
+        code += """
+const assert = require('node:assert/strict');
+const data = {subs:[{title:'甲', id:17}]}, histSub=null, histCandExpanded=new Set();
+const it = {kind:'chase',at:1000,stats:{titles:['甲'], rows:[
+  {title:'甲', source:'栖影', target:'115 网盘', result:'转存 S01E33', candidates:4, points:5,
+   receipt:'目录 12345', latest:'S01E33'}]}};
+const body = {kind:'body',id:3,subscription_id:'17',at:999,title:'本体检查',
+  details:Array(40).fill({source:'Re0',status:'已跳过',title:'<img>'})};
+const ledger = {kind:'ledger',at:1001,title:'订阅 #17',ledger:{subscription_id:17,
+  target:'115',season:1,episode:33,transferred:true,charge:'实扣 2 分',quality:'1080p'}};
+const rounds = expandHistByTitle(mergeHistRounds([it,body,ledger]));
+assert.equal(rounds.length,1);
+assert.equal(rounds[0]._onlyTitle,'甲');
+const html = histDetail(rounds[0],{}, {}, 'key');
+assert(!html.includes('待转存') && !html.includes('<img>'));
+assert(html.includes('实扣 2 分') && html.includes('1080p'));
+assert.equal((html.match(/<tr hidden>/g)||[]).length,35);
+assert(html.includes('1 / 8') && html.includes('回执与备注'));
+assert.deepEqual(histTitlesOf({kind:'body',title:'订阅 #29',subscription_id:29}),[]);
+"""
+        subprocess.run(["node", "-"], input=code, encoding="utf-8", check=True)
+
     def test_per_title_filter_and_points(self):
         js = (root / "page.js").read_text(encoding="utf-8")
         code = js[js.index("function histAt"):js.index("function histTable")]

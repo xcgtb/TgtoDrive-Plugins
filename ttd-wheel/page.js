@@ -167,7 +167,7 @@ function render(msg,skeleton){
  }).join('');
  const sub=skeleton?(poolSize==null?esc(sourceLabel)+'抽片中…':esc(sourceLabel)+' '+poolSize+' 部抽片中…')
   :esc(sourceLabel)+(poolSize==null?'':' '+poolSize+' 部')+'抽 '+picks.length+' 部';
- stage.innerHTML='<div class="tw-head"><h2>🎡 随机选片转盘</h2><p>'+sub+'</p></div>'
+ stage.innerHTML='<div class="tw-head"><h2>随机选片转盘</h2><p>'+sub+'</p></div>'
   +'<div class="tw-msg" id="tw-msg">'+esc(msg)+'</div>'
   +'<div class="tw-wrap"><div class="tw-pointer"></div><div class="tw-ring"></div>'+bulbs
   +'<div class="tw-wheel" id="tw-wheel" style="transform:rotate('+rotation+'deg)">'+cards+'</div>'

@@ -105,6 +105,18 @@ class Ledger(unittest.TestCase):
         self.assertEqual(c['meta'], {'audio': 'AAC'})
         self.assertEqual(before, path.read_bytes())
 
+    def test_run_subscription_key_recovers_missing_title(self):
+        self.candidates[0].update(run_id="6", subscription_id="17")
+        def api(params, path):
+            if "history?" in path:
+                return [{"id":6, "title":"本体检查"}]
+            return self.api(params, path)
+        with patch.object(m, "_page_req", side_effect=api):
+            data = m._history({}, self.ctx)
+        self.assertEqual(data["body"][0]["title"], "同名剧")
+        self.assertEqual(data["body"][0]["subscription_id"], 17)
+        self.assertEqual(len(data["body"][0]["details"]), 1)
+
     def test_transfer_error_does_not_mark_transferred(self):
         entry = {'url': 'https://private', 'season': 1, 'e': 18, 'info': {}, 'qual': {'label': '1080p'}}
         m._record_issue(self.ctx, '盘搜', 17, '空间不足 https://private', '115', entry)

@@ -122,3 +122,12 @@ html,body{margin:0;padding:0;width:100%;max-width:none;background:transparent}
 
 /* TMDB 短胶囊 v0.7.10：不吃 .tw-btn 的 flex 长条，宽度随文字 */
 .tw-detail .tw-links .tw-tmdb{flex:none;width:auto;max-width:none;padding:7px 18px;font-size:13px;line-height:1.4}
+
+.tw-scope{padding-bottom:calc(122px + env(safe-area-inset-bottom,0px));background:linear-gradient(165deg,#35192c,#171527 56%,#211728)}
+.tw-scope::before{background:radial-gradient(ellipse at 68% 14%,#fc806733,transparent 42%),radial-gradient(ellipse at 30% 60%,#f4557a20,transparent 52%);animation:none}
+.tw-head h2{background:none;animation:none;filter:none;color:#fff2e6;letter-spacing:.035em;font-weight:700}
+.tw-head p{color:#ead1d7}
+.tw-btn,.tw-detail{border-color:#ffc2ad3d;box-shadow:0 5px 14px #120a2026;background:#ffded512}
+.tw-actions .tw-btn{color:#461529;background:linear-gradient(120deg,#ffcf9b,#ff9697);border:0;box-shadow:0 6px 22px #fc6b7324;min-height:42px}
+.tw-settings .tw-btn{min-height:40px}
+.tw-hist div,.tw-detail{overflow-wrap:anywhere}

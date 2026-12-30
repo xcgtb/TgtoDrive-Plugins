@@ -81,12 +81,13 @@
   ],
   "layout": "stack"
  },
- "version": "0.3.32",
+ "version": "0.3.33",
  "sidebar": {
   "label": "守门分享",
-  "icon": "🛡️",
+  "icon": "plugin://icons/sidebar.svg",
+  "assets": ["icons/sidebar.svg"],
   "group": "影视发现",
-  "order": 13,
+  "order": 15,
   "page_js": "page.js",
   "page_html": "page.html",
   "page_css": "page.css",

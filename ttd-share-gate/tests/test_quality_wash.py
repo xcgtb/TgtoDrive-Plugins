@@ -124,6 +124,14 @@ class QualityWashTest(GateG6G7Test):
         self.run_gate()
         self.assertEqual([m["fid[]"] for m in FakeCtx.moves], ["101"])
 
+    def test_movie_same_name_without_digest_still_compares_known_sizes(self):
+        name = "Movie.2026.1080p.WEB-DL.SDR.mkv"
+        self.movie_item(name, 12 * GB, "")
+        self.share_movie(name, 7 * GB)
+        self.seed_own()
+        self.run_gate()
+        self.assertEqual([m["fid[]"] for m in FakeCtx.moves], ["101"])
+
     def test_switch_off_restores_old_skip(self):
         self.movie_item(
             "Movie.2026.2160p.WEB-DL.DoVi.P5.mkv", 25 * GB, "a" * 40)

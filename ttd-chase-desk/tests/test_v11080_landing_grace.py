@@ -30,6 +30,37 @@ def _episodes(pending_ts=T0):
     }
 
 class LandingGrace(unittest.TestCase):
+    def test_disk_scope_and_collision(self):
+        with tempfile.TemporaryDirectory() as td:
+            _inventory(td, [31, 33])
+            subs = [SUB, dict(SUB, id=27), dict(SUB, id=28, media_type="movie")]
+            with mock.patch.object(M, '_STRM_BASES', (td,)):
+                have = {}
+                M._merge_inventory({'data_dir':td}, subs, have, {})
+                self.assertEqual(have, {(26,'115',1):33, (27,'115',1):33})
+                with mock.patch.object(M.os, 'walk', side_effect=PermissionError):
+                    self.assertEqual(M._inventory_eps([SUB]), {})
+
+    def test_landed_across_buckets_survives_reload(self):
+        with tempfile.TemporaryDirectory() as td:
+            _inventory(td, [33])
+            episodes = _episodes()
+            self._merge(td, episodes, T0 + 60)
+            stored = M._load_episodes({'data_dir':td})
+            self.assertNotIn(33, stored[(26, '115', None)]['pending'])
+
+    def test_title_is_not_a_provider(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td) / "作品 (2026) {tmdb-11501}"
+            d.mkdir()
+            (d / "S01E01.strm").write_text("x")
+            sub = dict(SUB, tmdb_id=11501, rules=[{'target_provider':'115'}, {'target_provider':'123'}])
+            with mock.patch.object(M, '_STRM_BASES', (td,)):
+                have = {}
+                inv = M._merge_inventory({'data_dir':td}, [sub], have, {})
+                self.assertIn((11501, None), inv)
+                self.assertEqual(have, {})
+
     def _merge(self, td, episodes, now):
         have = {(26, '115', 1): 30, (26, '115', None): 36}
         with mock.patch.object(M, '_STRM_BASES', (td,)):

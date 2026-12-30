@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "ttd-wheel",
   "name": "随机选片转盘",
-  "version": "0.7.11",
+  "version": "0.7.12",
   "author": "β",
   "entry": "plugin.py",
   "timeout": 60,
@@ -36,7 +36,8 @@
   },
   "sidebar": {
     "label": "随机选片",
-    "icon": "🎬",
+    "icon": "plugin://icons/sidebar.svg",
+    "assets": ["icons/sidebar.svg"],
     "group": "影视发现",
     "order": 11,
     "page_js": "page.js",

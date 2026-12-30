@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.80"
+__version__ = "1.10.81"
 import contextlib
 import fcntl
 import hashlib
@@ -1225,7 +1225,7 @@ def _waiting_eps(episodes, sid, target, season, now=None):
 
 def _record_episodes(context, episodes, key, cand_eps,
                      stock_floor=0, transferred_at=None,
-                     landed=False):
+                     landed=False, persist=True):
     """转存成功记集数集合。首次记账且非从第1集起的明确区间：
     floor 设为已有终点（stock_floor）或最小集-1，其下不算缺口；
     含第1集的明确区间 baseline=True，区间内缺口可信。"""
@@ -1259,7 +1259,7 @@ def _record_episodes(context, episodes, key, cand_eps,
         ent['floor'] = 0
     changed = before != (set(ent['eps']), ent.get('floor'),
                          ent.get('baseline'), dict(ent['pending']))
-    if changed:
+    if changed and persist:
         try:
             _save_episodes(context, episodes)
         except Exception:
@@ -1589,7 +1589,7 @@ def _all_segments_blocked(info, text, sub, stopped, auto_stop):
 def _record_segments(context, episodes, have, progress, complete,
                      quality, sid, target, info, text,
                      cand_by_season, qual=None, source='',
-                     transferred_at=None):
+                     transferred_at=None, persist=True):
     """转存成功逐分段记账：进度/集数集合/完结标记/画质基准
     各季分开，跨季合包 S01、S02 都记，不串账。"""
     segs = _segments_of(info, text)
@@ -1613,7 +1613,7 @@ def _record_segments(context, episodes, have, progress, complete,
         _record_episodes(
             context, episodes, key,
             cand_by_season.get(season) or set(),
-            stock_floor=before, transferred_at=transferred_at)
+            stock_floor=before, transferred_at=transferred_at, persist=persist)
         if qual and (qual.get('res') or qual.get('tag')
                      or qual.get('size') or info.get('movie')):
             _record_quality(
@@ -2060,14 +2060,14 @@ def _inventory_eps(subs, bases=None):
     """真实库存扫描：strm 目录（分享影视库+网盘侧影视媒体库都算）
     按片目目录名 {tmdb-id} 定位订阅，解析 .strm 文件名季集。
     返回 {(tmdb_id, target或None): {季: {集}}}。只扫目录名定位
-    片目（深度<=5），只读命中的片目目录；扫不到/超时返回已得
-    部分或空，不抛错、不挡追更（账本兜底）。"""
+    片目（深度<=5），只读命中的片目目录；扫描失败或超时放弃本轮
+    对账，不用部分库存撤销记账。"""
     import time as _time
     want = {}
     for sub in subs or []:
         if not isinstance(sub, dict):
             continue
-        if (sub.get('media_type') or sub.get('entity_type')) == 'movie':
+        if _is_movie_sub(sub):
             continue
         try:
             tmdb = int(sub.get('tmdb_id') or sub.get('external_id'))
@@ -2081,25 +2081,31 @@ def _inventory_eps(subs, bases=None):
     found = {}
 
     def _target_of(path):
-        for seg in Path(path).parts:
-            if '115' in seg:
+        # 片名和 TMDB 编号可能含 115；只看片目上层的网盘目录。
+        for seg in reversed(Path(path).parent.parts):
+            if re.fullmatch(r'115(?:网盘|云盘|云)?', seg):
                 return '115'
-            if '光鸭' in seg:
+            if seg in ('光鸭', '光鸭网盘', '光鸭云盘', 'guangya'):
                 return 'guangya'
-            if seg == '123' or '123网盘' in seg or '123云盘' in seg:
+            if seg in ('123', '123网盘', '123云盘'):
                 return '123'
         return None
+
+    def _scan_error(error):
+        raise error
 
     def _parse_title(title_dir, tmdb):
         seasons = {}
         count = 0
-        for dp, _dn, fn in os.walk(title_dir):
+        for dp, _dn, fn in os.walk(title_dir, onerror=_scan_error):
+            if _time.time() > deadline:
+                raise TimeoutError
             for f in fn:
                 if not f.lower().endswith('.strm'):
                     continue
                 count += 1
-                if count > 5000:
-                    break
+                if count > 5000 or _time.time() > deadline:
+                    raise TimeoutError
                 hits = _STRM_EP_RE.findall(f)
                 if hits:
                     for season, ep in hits:
@@ -2119,19 +2125,18 @@ def _inventory_eps(subs, bases=None):
                 slot.setdefault(season, set()).update(eps)
 
     def _walk(path, depth):
-        if depth > 5 or _time.time() > deadline:
+        if depth > 5:
             return
-        try:
-            entries = list(os.scandir(path))
-        except OSError:
-            return
+        if _time.time() > deadline:
+            raise TimeoutError
+        with os.scandir(path) as scan:
+            entries = list(scan)
         for e in entries:
+            if _time.time() > deadline:
+                raise TimeoutError
             if e.name in _STRM_SKIP_DIRS:
                 continue
-            try:
-                if not e.is_dir(follow_symlinks=False):
-                    continue
-            except OSError:
+            if not e.is_dir(follow_symlinks=False):
                 continue
             m = _TMDB_DIR_RE.search(e.name)
             if m and int(m.group(1)) in want:
@@ -2141,14 +2146,18 @@ def _inventory_eps(subs, bases=None):
 
     for base in bases or _STRM_BASES:
         if os.path.isdir(base):
-            _walk(base, 0)
+            try:
+                _walk(base, 0)
+            except OSError:
+                # 未扫全的结果不能用于反向撤账，否则会触发重复补集。
+                return {}
             if found:
                 break  # 容器内 /app/strm 与宿主路径是同一份，不重复扫
     return found
 
 
 def _merge_inventory(context, subs, have, episodes, progress=None,
-                     now=None):
+                     now=None, persist=True):
     """库存同步：真实库存集数并入 have/episodes（及 progress 落盘），
     进度与下次更新以库存为准；集数集合最大值也并入 have，防卡片
     进度只认进度桶、漏了集数集合里已有的集（如已到E33显30）。"""
@@ -2166,23 +2175,21 @@ def _merge_inventory(context, subs, have, episodes, progress=None,
         inventory = {}
     if not inventory:
         return inventory
-    by_tmdb = {}
+    dirty = False
+    # TMDB 电影和剧集的数字 ID 可相同，同一部剧也可以有多条订阅。
     for sub in subs:
+        if not isinstance(sub, dict) or _is_movie_sub(sub):
+            continue
         try:
             tmdb = int(sub.get('tmdb_id') or sub.get('external_id'))
         except (TypeError, ValueError):
-            tmdb = None
-        if tmdb:
-            by_tmdb[tmdb] = sub
-    dirty = False
-    for (tmdb, target), seasons in inventory.items():
-        sub = by_tmdb.get(tmdb)
-        if not sub:
             continue
         targets = [r['target_provider'] for r in _rules_of(sub)]
-        if target and target not in targets:
-            continue
-        for t in ([target] if target else targets):
+        for t in targets:
+            seasons = {}
+            for target in ([t, None] if len(targets) == 1 else [t]):
+                for sn, es in inventory.get((tmdb, target), {}).items():
+                    seasons.setdefault(sn, set()).update(es)
             for season, eps in seasons.items():
                 if not eps:
                     continue
@@ -2190,7 +2197,7 @@ def _merge_inventory(context, subs, have, episodes, progress=None,
                 before = have.get(key, 0)
                 have[key] = max(before, max(eps))
                 _record_episodes(context, episodes, key, set(eps),
-                                 stock_floor=before, landed=True)
+                                 stock_floor=before, landed=True, persist=persist)
                 if progress is not None and \
                         max(eps) > progress.get(key, 0):
                     progress[key] = max(eps)
@@ -2206,13 +2213,14 @@ def _merge_inventory(context, subs, have, episodes, progress=None,
                 _now = _time.time() if now is None else now
                 _top = max(eps)
                 _buckets = [season] + ([None] if season == 1 else [])
+                _reconciled = False
                 # 落地销等待：跨桶（季未知桶记的集库存认到也销）
                 for _bk in _buckets:
                     _be = episodes.get(_have_key(sub.get('id'), t, _bk))
                     if isinstance(_be, dict):
                         for _e in eps:
-                            (_be.get('pending') or {}).pop(_e, None)
-                _reconciled = False
+                            if (_be.get('pending') or {}).pop(_e, None) is not None:
+                                _reconciled = True
                 for _bucket in _buckets:
                     _bkey = _have_key(sub.get('id'), t, _bucket)
                     _ent = episodes.get(_bkey)
@@ -2230,7 +2238,7 @@ def _merge_inventory(context, subs, have, episodes, progress=None,
                         for e in _false:
                             _pend.pop(e, None)
                         _reconciled = True
-                if _reconciled:
+                if _reconciled and persist:
                     try:
                         _save_episodes(context, episodes)
                     except Exception:
@@ -6106,7 +6114,7 @@ def _list_subs(params, context):
             _prog_l = dict(_progress0)
             _record_segments(context, episodes, have, _prog_l,
                              complete, {}, sid, target, info,
-                             _txt_l, _eps_l)
+                             _txt_l, _eps_l, persist=False)
         elif c.get('status') == 'skipped':
             pending[sid] = pending.get(sid, 0) + 1
     # 栖影账本已转集数并入已有（不回传分享链接/提取码）
@@ -6148,8 +6156,8 @@ def _list_subs(params, context):
                                   and _lseason == _season_key(
                                       ent.get('season')) else set()),
                         stock_floor=_progress0.get(key, 0),
-                        transferred_at=ent.get('at'))
-    _merge_inventory(context, subs, have, episodes)
+                        transferred_at=ent.get('at'), persist=False)
+    _merge_inventory(context, subs, have, episodes, persist=False)
     if _complete_auto_stop(params):
         # 存量已转全集从严派生（缺口未补齐不停止）；
         # 本体漏标完结的包再用 TMDB 权威状态交叉验证
@@ -6302,7 +6310,7 @@ def _run_stats(message):
         t = _re.sub(r'第(\d+)集', r'E\1', t)
         parts = []
         for x in _re.split(r'[、,，]', t):
-            x = x.strip().replace('（季未知）', '')
+            x = _re.split(r'[（(：:；]|\s+(?:已有|上限|分享者|已解锁|已复用)', x.strip(), 1)[0].strip()
             if x and x not in parts and not any(
                     x == y[-len(x):] and y != x for y in parts):
                 parts.append(x)
@@ -6335,8 +6343,9 @@ def _run_stats(message):
             continue
         source, title, target, rest = m.groups()
         cand_m = _re.search(r'候选(\d+)条', rest)
-        latest_m = _re.search(r'最新([^，；]+)', rest)
-        have_m = _re.search(r'已有([^，；]+(?:、[^，；]+)?)', rest)
+        # 栖影在集号后直接拼接资源名、分享者、上限和网盘回执。
+        latest_m = _re.search(r'最新([^，；（(]+)', rest)
+        have_m = _re.search(r'已有([^，；]+?)(?=[，；]|\s+上限|$)', rest)
         # 结果段：分号后半，或栖影「上限N分 跳过：…」
         tail = rest.split('；', 1)[1] if '；' in rest else rest
         row = {'source': source, 'title': title,
@@ -6351,9 +6360,17 @@ def _run_stats(message):
         if done and '无新集' not in tail and '跳过' not in tail.split(
                 done.group(0))[0]:
             ep = _ep(done.group(3).strip()) or row['latest']
+            if source == '栖影' and '；' not in rest:
+                detail = _re.search(r'(\d+|未知)分 分享者(.*?) 已有', rest)
+                if detail:
+                    row['sharer'] = _display_text(detail[2], 48)
+                receipt = _display_text(tail[done.end():].lstrip('：: '), 280)
+                if receipt:
+                    row['receipt'] = receipt
             row['result'] = ('洗版 ' if done.group(1) else '转存 ') + ep
-            pts = _re.search(r'(\d+)分', tail) or _re.search(
-                r'(\d+)分 分享者', rest)
+            pts = (_re.search(r'(\d+)分 分享者', rest)
+                   if source == '栖影' and '；' not in rest
+                   else _re.search(r'(\d+)分', tail))
             row['points'] = int(pts.group(1)) if pts else 0
         elif '本体本轮已转存' in tail or '本体本轮已转存' in rest:
             row['result'] = '本体已转'
@@ -6531,7 +6548,7 @@ def _history_items(rows, ledger_rows, body, titles):
         items.append({
             'kind': 'ledger', 'category': '栖影解锁',
             'at': e.get('at'),
-            'title': e.get('subscription_title') or titles.get(e.get('subscription_id')) or
+            'title': titles.get(_nonneg_int(e.get('subscription_id'))) or e.get('subscription_title') or
                      ('订阅 #%s' % e['subscription_id'] if e.get('subscription_id') else '栖影解锁'),
             'ledger': e,
             'stats': {'candidates': 1,
@@ -6766,6 +6783,12 @@ def _ledger_points(ent):
     return ('预计 %d 分' if ent.get('charge_confirmed') is False else '记录 %d 分') % cost
 
 
+def _history_placeholder(name):
+    return not name or bool(re.fullmatch(
+        r'(?:订阅(?:\s*#?\s*\d+)?|本体检查|追更检查|到期检查|全局检查|其他记录|栖影解锁)',
+        str(name).strip()))
+
+
 def _history_names(history, candidates, titles, movie_ids):
     """订阅已删除时仅按精确 ID 补片名，不使用候选文件名推断。"""
     for rec in [*history, *candidates]:
@@ -6775,7 +6798,7 @@ def _history_names(history, candidates, titles, movie_ids):
         if sid is None:
             continue
         name = _display_text(rec.get('subscription_title'), 100)
-        if isinstance(name, str) and name.strip() and name not in ('到期检查', '订阅'):
+        if name and not _history_placeholder(name):
             titles.setdefault(sid, name.strip()[:100])
         if rec.get('media_type') == 'movie':
             movie_ids[sid] = True
@@ -6932,9 +6955,13 @@ def _history(params, context):
     movie_ids, titles = {}, {}
     try:
         for _s in _rows(_page_req(params, '/api/media/subscriptions')):
-            titles[_s.get('id')] = _s.get('title')
+            sid = _nonneg_int(_s.get('id'))
+            if sid is None:
+                continue
+            if _s.get('title'):
+                titles[sid] = _s['title']
             if _is_movie_sub(_s):
-                movie_ids[_s.get('id')] = True
+                movie_ids[sid] = True
     except Exception:
         movie_ids, titles = {}, {}
     ledger_rows = []
@@ -6982,30 +7009,39 @@ def _history(params, context):
                 params, '/api/media/subscriptions/candidates?limit=300'))
             for c in candidates:
                 if isinstance(c, dict) and c.get('run_id') is not None:
-                    by_run.setdefault(c['run_id'], []).append(c)
+                    by_run.setdefault(str(c['run_id']), []).append(c)
         except Exception:
             history_unavailable = True
             by_run = {}
         _history_names(hist, candidates, titles, movie_ids)
         for e in ledger_rows:
             sid = _nonneg_int(e.get('subscription_id'))
-            if e['subscription_title'] and sid is not None:
+            if sid is not None and not _history_placeholder(e['subscription_title']):
                 titles.setdefault(sid, e['subscription_title'])
             if movie_ids.get(sid):
                 e['movie'] = True
         for h in hist:
+            if not isinstance(h, dict):
+                continue
+            batch = by_run.get(str(h['id']), []) if h.get('id') is not None else []
+            sid = _nonneg_int(h.get('subscription_id'))
+            if not sid and batch:
+                ids = {_nonneg_int(c.get('subscription_id')) for c in batch} - {None, 0}
+                if len(ids) == 1:
+                    sid = ids.pop()
+            name = titles.get(sid)
+            if _history_placeholder(name):
+                name = next((n for n in (h.get('subscription_title'), h.get('title'))
+                             if not _history_placeholder(n)), '')
             details = [_cand_detail(c, movie=bool(
-                movie_ids.get(c.get('subscription_id'))
-                or movie_ids.get(h.get('subscription_id')))) for c in sorted(
-                by_run.get(h.get('id')) or [],
+                movie_ids.get(_nonneg_int(c.get('subscription_id')))
+                or movie_ids.get(sid))) for c in sorted(batch,
                 key=lambda c: (c.get('status') != 'transferred',
                                c.get('status') != 'failed'))]
             body.append({
                 'id': h.get('id'),
                 'started_at': h.get('started_at'), 'status': h.get('status'),
-                'subscription_id': h.get('subscription_id'),
-                'title': (h.get('subscription_title') or h.get('title')
-                          or titles.get(h.get('subscription_id'))),
+                'subscription_id': sid, 'title': name,
                 'message': str(h.get('message') or '')[:2000],
                 'transferred_count': h.get('transferred_count'),
                 'selected_count': h.get('selected_count'),

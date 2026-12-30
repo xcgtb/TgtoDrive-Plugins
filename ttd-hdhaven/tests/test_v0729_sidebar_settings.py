@@ -24,8 +24,9 @@ class SidebarSettings(unittest.TestCase):
         cls.css = (ROOT / "page.css").read_text(encoding="utf-8")
 
     def test_version_and_actions(self):
-        # 版本以 plugin.json 为准动态校验，升版不改测试；侧栏图标是 logo 不是放大镜
-        self.assertEqual(self.m["sidebar"]["icon"], "plugin://icons/hdhaven.png")
+        # 侧栏使用独立的山月图标，影视探索仍使用原站标识。
+        self.assertEqual(self.m["sidebar"]["icon"], "plugin://icons/sidebar.svg")
+        self.assertEqual(self.m["media_sources"][0]["icon"], "plugin://icons/hdhaven.png")
         self.assertEqual(self.m["sidebar"]["actions"],
                          ["get_settings", "save_settings", "test",
                           "checkin", "notify_test"])

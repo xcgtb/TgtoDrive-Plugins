@@ -1,23 +1,27 @@
 <div class="sp">
   <header class="sp-head">
-    <div class="sp-head-main"><h1>聚影资源</h1><p id="sp-sources">当前来源读取中…</p></div>
-    <span id="sp-key-pill" class="sp-pill" hidden></span>
+    <div class="sp-sky" aria-hidden="true"><i></i></div>
+    <div class="sp-head-main"><h1>聚影资源</h1><span id="sp-key-pill" class="sp-pill" hidden></span></div>
+    <p id="sp-sources">正在读取状态…</p>
+    <div class="sp-actions" id="sp-actions"><button type="button" id="sp-refresh" class="sp-btn">刷新状态</button></div>
   </header>
-  <div id="sp-kpis" class="sp-kpis" hidden></div>
-  <section class="sp-panel" id="sp-res-panel" hidden>
-    <h2>资源启用</h2>
-    <div id="sp-resources" class="sp-chips"></div>
-  </section>
-  <section class="sp-panel" id="sp-status-panel" hidden>
-    <h2>状态</h2>
-    <div id="sp-status" class="sp-status"></div>
-    <p class="sp-bot-hint">机器人 /juying 在下方设置里打开保存，菜单自动同步。</p>
-  </section>
-  <div id="sp-banner" class="sp-banner" hidden></div>
-  <div class="sp-actions" id="sp-actions"><button type="button" id="sp-refresh" class="sp-btn">刷新状态</button></div>
+  <div id="sp-banner" class="sp-banner" role="status" hidden></div>
   <div id="sp-result" class="sp-result" hidden></div>
+  <div id="sp-kpis" class="sp-kpis" hidden></div>
+  <div class="sp-cols">
+    <section class="sp-panel" id="sp-res-panel" hidden>
+      <div class="sp-line"><h2>资源来源</h2><button type="button" id="sp-edit" aria-controls="sp-config">调整设置</button></div>
+      <div id="sp-resources" class="sp-chips"></div>
+      <div id="sp-res-note" class="sp-note"></div>
+    </section>
+    <section class="sp-panel" id="sp-status-panel" hidden>
+      <h2>状态</h2>
+      <div id="sp-status" class="sp-status"></div>
+      <p class="sp-bot-hint">机器人 /juying 在下方设置里打开保存，菜单自动同步。</p>
+    </section>
+  </div>
   <details class="sp-config" id="sp-config">
-    <summary>设置（资源 / 签到 / 机器人开关）</summary>
+    <summary title="设置（资源 / 签到 / 机器人开关）">插件设置<span>资源、签到与机器人开关</span></summary>
     <div class="sp-card" id="sp-form"></div>
     <div class="sp-btns" id="sp-btns">
       <button type="button" id="sp-save" class="sp-btn primary">保存设置</button>

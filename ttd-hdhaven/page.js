@@ -22,7 +22,7 @@ const CONFIG = {
     {"name": "notify_checkin", "label": "签到通知", "type": "boolean",
      "help": "签到后推送，需填令牌。"},
     {"name": "msg_bot", "label": "机器人及消息接口", "type": "boolean",
-     "help": "/hdhaven 先 TMDB 匹配再搜索，匹配不到按片名搜；保存同步本体，菜单自动出现。"},
+     "help": "/hdhaven 优先按 TMDB 匹配，保存后同步菜单。"},
     {"name": "msg_channel", "label": "频道监控", "type": "boolean",
      "help": "频道链接自动识别转存。"},
     {"name": "msg_max_points", "label": "单条资源上限", "type": "number",
@@ -81,8 +81,7 @@ function banner(msg, cls, autoHide) {
 function checkinSummary(v) {
   if (!v) return '';
   const mode = v.checkin_mode === 'gamble' ? '赌狗' : '普通';
-  return '签到概览：自动签到 ' + (v.auto_checkin ? '开' : '关') + ' · ' + mode +
-    ' · ' + (v.checkin_time || '00:05') + ' · 通知 ' + (v.notify_checkin ? '开' : '关');
+  return v.auto_checkin ? '每天 ' + (v.checkin_time || '00:05') + ' · ' + mode + '签到 · 北京时间' : '每日自动签到已关闭';
 }
 function fmtNum(n) {
   return (typeof n === 'number' && isFinite(n)) ? n.toLocaleString('zh-CN') : '—';
@@ -107,7 +106,7 @@ function renderPanel(p, values, lines) {
   pill.className = 'sp-pill ' + (p.authorized ? 'ok' : 'warn');
   const sub = $('#sp-head-sub');
   const who = [p.nickname, p.level].filter(Boolean).join(' · ');
-  sub.textContent = who || '签到与资源开关在下方设置里改。';
+  sub.textContent = who || (p.authorized ? '签到与积分' : '请在基础配置登录栖影');
   const c = p.checkin || {};
   const q = p.quota || {};
   const cards = [];
@@ -142,25 +141,22 @@ function renderPanel(p, values, lines) {
     p.points == null ? '基础配置刷新账号后显示'
       : (p.account_at ? '账号数据 ' + fmtClock(p.account_at) + ' 同步' : '账号缓存'),
     ''));
-  let hbValue = '未跑', hbSub = '启用后每 5 分钟自动跑', hbCls = '';
+  let hbValue = '待运行', hbSub = '每 5 分钟检查一次', hbCls = '';
   if (p.heartbeat_at) {
     const mins = Math.max(0, Math.floor(Date.now() / 1000 - p.heartbeat_at) / 60 | 0);
-    hbValue = mins < 1 ? '刚刚' : mins + ' 分钟前';
+    hbValue = mins < 1 ? '刚刚' : mins < 60 ? mins + ' 分钟前' : mins < 1440 ? Math.floor(mins / 60) + ' 小时前' : Math.floor(mins / 1440) + ' 天前';
     hbCls = mins < 11 ? 'ok' : 'warn';
-    hbSub = mins < 11 ? '定时签到在跑' : '检查插件启用/定时计划';
+    hbSub = mins < 11 ? '心跳正常' : '检查插件启用/定时计划';
   }
   cards.push(kpi('心跳', hbValue, hbSub, hbCls));
   const kpis = $('#sp-kpis');
   kpis.innerHTML = cards.join('');
   kpis.hidden = false;
   const res = p.resources || [];
-  $('#sp-resources').innerHTML = res.map((r) =>
-    '<span class="sp-chip' + (r.on ? ' on' : '') + '"><i></i>' +
-    esc(r.label) + '</span>').join('');
-  const offlineOn = res.some((r) => r.on && (r.label === 'ED2K' || r.label === '磁力'));
-  $('#sp-res-note').textContent = !res.some((r) => r.on)
-    ? '全部关闭，在下方设置开启。'
-    : (offlineOn ? 'ED2K/磁力离线到 ' + (p.offline_target || '115') + '。' : '');
+  $('#sp-resources').innerHTML = chips(res);
+  const types = res.filter((r) => r.on && ['ED2K', '磁力'].includes(r.label));
+  routes(types.length ? [[types.map((r) => r.label).join(' / '), p.offline_target || '115']] : []);
+  if (!res.some((r) => r.on)) $('#sp-res-note').textContent = '全部关闭，可在设置开启。';
   $('#sp-res-panel').hidden = !res.length;
   const rows = [
     ['栖影授权', p.authorized ? '已授权' : '未授权，去基础配置登录', p.authorized],
@@ -182,35 +178,52 @@ function renderPanel(p, values, lines) {
     '<span class="sp-row-v">' + esc(r[1]) + '</span></div>').join('');
   const err = (lines || []).filter((s) => s.indexOf('设置文件') === 0);
   html += err.map((s) => '<div class="sp-row warn">' + esc(s) + '</div>').join('');
-  const self = (lines || []).filter((s) => s.indexOf('定时自检') === 0);
-  if (self.length) {
-    const prev = $('#sp-selfcheck');
-    const wasOpen = prev ? prev.open : true;
-    html += '<details id="sp-selfcheck" class="sp-details"' +
-      (wasOpen ? ' open' : '') + '><summary>定时自检</summary>' +
-      self.map((s) => '<div>' + esc(s) + '</div>').join('') + '</details>';
-  }
+  html += diagnostics(lines);
   const el = $('#sp-status');
   el.innerHTML = html;
-  el.hidden = false;
+  $('#sp-status-panel').hidden = false;
   const sum = $('#sp-checkin');
   sum.textContent = checkinSummary(values);
   sum.hidden = !sum.textContent;
 }
 function renderStatus(lines) {
   const el = $('#sp-status');
+  const main = lines.filter((s) => !s.startsWith('定时自检'));
+  el.innerHTML = main.map((s) => '<div>' + esc(s) + '</div>').join('') + diagnostics(lines);
+  $('#sp-status-panel').hidden = !lines.length;
+}
+function settingsHtml(values) {
+  const groups = [
+    ['资源与离线', (f) => f.name.startsWith('enable_') || f.name.startsWith('ed2k_')],
+    ['签到与通知', (f) => f.name.includes('checkin')],
+    ['机器人与频道', (f) => MSG_FIELDS.includes(f.name)]
+  ];
+  return groups.map(([title, match]) =>
+    '<section class="sp-group"><h3>' + title + '</h3>' +
+    CONFIG.fields.filter(match).map((f) => fieldHtml(f, values)).join('') +
+    '</section>').join('');
+}
+function diagnostics(lines) {
+  const rows = (lines || []).filter((s) => s.startsWith('定时自检'));
+  if (!rows.length) return '';
   const prev = $('#sp-selfcheck');
-  const wasOpen = prev ? prev.open : true;
-  const main = lines.filter((s) => s.indexOf('定时自检') !== 0);
-  const self = lines.filter((s) => s.indexOf('定时自检') === 0);
-  let html = main.map((s) => '<div>' + esc(s) + '</div>').join('');
-  if (self.length) {
-    html += '<details id="sp-selfcheck" class="sp-details"' +
-      (wasOpen ? ' open' : '') + '><summary>定时自检</summary>' +
-      self.map((s) => '<div>' + esc(s) + '</div>').join('') + '</details>';
-  }
-  el.innerHTML = html;
-  el.hidden = !lines.length;
+  const count = rows.filter((s) => s.includes('✗')).length;
+  const wasOpen = prev ? prev.open : count > 0;
+  const note = count ? count + ' 项需检查'
+    : rows.every((s) => s.includes('✓')) ? '全部正常' : '等待运行';
+  return '<details id="sp-selfcheck" class="sp-details"' + (wasOpen ? ' open' : '') +
+    '><summary>定时自检<span class="' + (count ? 'warn' : '') + '">' + note + '</span></summary>' +
+    rows.map((s) => '<div>' + esc(s.replace(/^定时自检\s*[①②③]?/, '')) + '</div>').join('') +
+    '</details>';
+}
+function chips(items) {
+  return items.map((r) => '<span class="sp-chip' + (r.on ? ' on' : '') +
+    '"><i aria-hidden="true"></i>' + esc(r.label) +
+    (!r.on ? '<small>关</small>' : '') + '</span>').join('');
+}
+function routes(items) {
+  $('#sp-res-note').innerHTML = items.map(([label, target]) =>
+    '<span>' + esc(label) + ' <b>→ ' + esc(target) + '</b></span>').join('');
 }
 function fieldHtml(f, values) {
   const v = values[f.name];
@@ -313,7 +326,7 @@ function validate(focus) {
   if (focus) attempted = true;
   renderErrors();
   const err = firstError();
-  if (err && focus) { focusField(err.name); refreshSaveBar(); }
+  if (err && focus) { configBox.open = true; focusField(err.name); refreshSaveBar(); }
   return err;
 }
 function refreshSaveBar() {
@@ -335,6 +348,7 @@ function refreshSaveBar() {
   else text = '已保存';
   if (btn !== busyBtn) btn.textContent = text;
   btn.disabled = busyFlag || !loaded || loadFailed || (!err && !isDirty());
+  $('#sp-config').classList.toggle('sp-dirty', !!hintText);
   hint.textContent = hintText;
   hint.className = 'sp-save-hint' + hintCls;
 }
@@ -349,18 +363,21 @@ function applyValues(values) {
 }
 async function load(silent) {
   const refresh = !!(silent && formRendered);
+  if (!silent) $('#sp-refresh').disabled = true;
   if (!refresh) { loaded = false; loadFailed = false; refreshSaveBar(); banner('正在加载状态…'); }
   try {
     const r = await call('get_settings');
+    const keepDraft = formRendered && isDirty();
     if (!formRendered) {
-      $('#sp-form').innerHTML = CONFIG.fields.map((f) =>
-        fieldHtml(f, r.values || {})).join('');
+      $('#sp-form').innerHTML = settingsHtml(r.values || {});
       formRendered = true;
-    } else if (!isDirty()) {
+    } else if (!keepDraft) {
       applyValues(r.values || {});
     }
     applyMessageState(r.message_settings);
-    baseline = snapshot(); touched.clear(); attempted = false;
+    if (!keepDraft) {
+      baseline = snapshot(); touched.clear(); attempted = false;
+    }
     loaded = true; loadFailed = false;
     if (r.panel) renderPanel(r.panel, r.values, r.status || []);
     else {
@@ -380,6 +397,8 @@ async function load(silent) {
       banner('加载失败：' + ((e && e.message) || e), 'err');
     }
     return false;
+  } finally {
+    if (!silent && !busyFlag) $('#sp-refresh').disabled = false;
   }
 }
 async function save() {
@@ -446,6 +465,11 @@ form.addEventListener('keydown', (ev) => {
   selectSegment(seg.dataset.seg, next.dataset.value, true);
 });
 const configBox = $('#sp-config');
+$('#sp-edit').addEventListener('click', () => {
+  configOpen = configBox.open = true;
+  configBox.querySelector('summary').focus({ preventScroll: true });
+  configBox.scrollIntoView({ block: 'start' });
+});
 if (configBox) configBox.addEventListener('toggle', () => { configOpen = configBox.open; });
 $('#sp-save').addEventListener('click', async (ev) => {
   busy(ev.currentTarget, true);
@@ -457,6 +481,7 @@ $('#sp-save').addEventListener('click', async (ev) => {
 CONFIG.buttons.forEach((b) => {
   const btn = document.createElement('button');
   btn.type = 'button'; btn.className = 'sp-btn';
+  btn.dataset.action = b.action;
   btn.textContent = b.label;
   btn.addEventListener('click', async () => {
     busy(btn, true); banner(''); showResult(null);

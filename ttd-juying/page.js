@@ -85,7 +85,7 @@ const CONFIG = {
       "help": "签到后机器人推送，令牌在实用工具填。"
     },
     {"name": "msg_bot", "label": "机器人及消息接口", "type": "boolean",
-     "help": "/juying 先 TMDB 匹配再搜索，匹配不到按片名搜；保存同步本体，菜单自动出现。"},
+     "help": "/juying 优先按 TMDB 匹配，保存后同步菜单。"},
     {"name": "msg_channel", "label": "频道监控", "type": "boolean",
      "help": "频道链接自动识别转存。"},
     {"name": "msg_max_points", "label": "单条资源上限", "type": "number",
@@ -156,26 +156,44 @@ function banner(msg, cls, autoHide) {
 }
 // 来源文案按开关动态生成，不写死来源清单
 function sourceText(v) {
-  const labels = [['enable_115', '115'], ['enable_guangya', '光鸭'], ['enable_123', '123'],
-    ['enable_magnet', '磁力'], ['enable_ed2k', 'ED2K']];
-  const on = labels.filter(([n]) => v[n] !== false).map(([, t]) => t);
-  if (!on.length) return '未开启任何来源，在下方设置里打开';
-  let text = '当前来源：' + on.join('、');
-  if (v.enable_magnet !== false || v.enable_ed2k !== false) {
-    const lab = { guangya: '光鸭', '123': '123', '115': '115' };
-    const mt = lab[v.ed2k_target] || '115';
-    const et = lab[v.ed2k_offline_target] || mt;
-    if (v.enable_magnet !== false && v.enable_ed2k !== false) {
-      text += mt === et ? '（离线到' + mt + '）'
-        : '（磁力离线到' + mt + '、ED2K离线到' + et + '）';
-    } else if (v.enable_magnet !== false) text += '（磁力离线到' + mt + '）';
-    else text += '（ED2K离线到' + et + '）';
-  }
-  return text;
+  return v.auto_checkin ? '每日签到 · ' + (v.checkin_time || '00:05') + ' 北京时间' : '自动签到已关闭';
 }
 function updateSources(values) {
-  const el = $('#sp-sources');
-  if (el) el.textContent = sourceText(values || collect());
+  const v = values || collect();
+  $('#sp-sources').textContent = secretSaved.api_key ? sourceText(v) : '请在实用工具填写个人 Key';
+}
+function settingsHtml(values) {
+  const groups = [
+    ['资源与离线', (f) => f.name.startsWith('enable_') || f.name.startsWith('ed2k_')],
+    ['签到与通知', (f) => f.name.includes('checkin')],
+    ['机器人与频道', (f) => MSG_FIELDS.includes(f.name)]
+  ];
+  return groups.map(([title, match]) =>
+    '<section class="sp-group"><h3>' + title + '</h3>' +
+    CONFIG.fields.filter(match).map((f) => fieldHtml(f, values)).join('') +
+    '</section>').join('');
+}
+function diagnostics(lines) {
+  const rows = (lines || []).filter((s) => s.startsWith('定时自检'));
+  if (!rows.length) return '';
+  const prev = $('#sp-selfcheck');
+  const count = rows.filter((s) => s.includes('✗')).length;
+  const wasOpen = prev ? prev.open : count > 0;
+  const note = count ? count + ' 项需检查'
+    : rows.every((s) => s.includes('✓')) ? '全部正常' : '等待运行';
+  return '<details id="sp-selfcheck" class="sp-details"' + (wasOpen ? ' open' : '') +
+    '><summary>定时自检<span class="' + (count ? 'warn' : '') + '">' + note + '</span></summary>' +
+    rows.map((s) => '<div>' + esc(s.replace(/^定时自检\s*[①②③]?/, '')) + '</div>').join('') +
+    '</details>';
+}
+function chips(items) {
+  return items.map((r) => '<span class="sp-chip' + (r.on ? ' on' : '') +
+    '"><i aria-hidden="true"></i>' + esc(r.label) +
+    (!r.on ? '<small>关</small>' : '') + '</span>').join('');
+}
+function routes(items) {
+  $('#sp-res-note').innerHTML = items.map(([label, target]) =>
+    '<span>' + esc(label) + ' <b>→ ' + esc(target) + '</b></span>').join('');
 }
 function fieldHtml(f, values) {
   const v = values[f.name];
@@ -289,7 +307,7 @@ function validate(focus) {
   if (focus) attempted = true;
   renderErrors();
   const err = firstError();
-  if (err && focus) { focusField(err.name); refreshSaveBar(); }
+  if (err && focus) { configBox.open = true; focusField(err.name); refreshSaveBar(); }
   return err;
 }
 function refreshSaveBar() {
@@ -311,6 +329,7 @@ function refreshSaveBar() {
   else text = '已保存';
   if (btn !== busyBtn) btn.textContent = text;
   btn.disabled = busyFlag || !loaded || loadFailed || (!err && !isDirty());
+  $('#sp-config').classList.toggle('sp-dirty', !!hintText);
   hint.textContent = hintText;
   hint.className = 'sp-save-hint' + hintCls;
 }
@@ -330,8 +349,13 @@ function renderChips(v) {
   if (!panel || !el) return;
   const labels = [['enable_115', '115'], ['enable_guangya', '光鸭'], ['enable_123', '123'],
     ['enable_magnet', '磁力'], ['enable_ed2k', 'ED2K']];
-  el.innerHTML = labels.map(([n, t]) =>
-    '<span class="sp-chip' + (v[n] !== false ? ' on' : '') + '"><i></i>' + esc(t) + '</span>').join('');
+  el.innerHTML = chips(labels.map(([n, label]) => ({ label, on: v[n] !== false })));
+  const targets = [];
+  const disk = (n) => n === 'guangya' ? '光鸭' : n === '123' ? '123' : '115';
+  if (v.enable_magnet !== false) targets.push(['磁力', disk(v.ed2k_target)]);
+  const ed2k = v.ed2k_offline_target || v.ed2k_target;
+  if (v.enable_ed2k !== false) targets.push(['ED2K', disk(ed2k === '123' ? '115' : ed2k)]);
+  routes(targets);
   panel.hidden = false;
 }
 function renderPill() {
@@ -352,16 +376,10 @@ function renderStatus(lines, rows) {
     '<span class="sp-row-v">' + esc(r.value) + '</span></div>').join('');
   const warn = lines.filter((x) => x.indexOf('设置文件') === 0 || x.indexOf('冷静期') === 0);
   html += warn.map((x) => '<div class="sp-row warn">' + esc(x) + '</div>').join('');
-  const self = lines.filter((x) => x.indexOf('定时自检') === 0);
-  if (self.length) {
-    const prev = $('#sp-selfcheck');
-    const wasOpen = prev ? prev.open : true;
-    html += '<details id="sp-selfcheck" class="sp-details"' +
-      (wasOpen ? ' open' : '') + '><summary>定时自检</summary>' +
-      self.map((x) => '<div>' + esc(x) + '</div>').join('') + '</details>';
-  }
+  html += diagnostics(lines);
   el.innerHTML = html;
   if (panel) panel.hidden = !html;
+  $('.sp-bot-hint').hidden = (rows || []).some((r) => r.label.includes('/juying') && r.ok);
 }
 function showResult(r) {
   const el = $('#sp-result');
@@ -388,19 +406,23 @@ function applyValues(values) {
 }
 async function load(silent) {
   const refresh = !!(silent && formRendered);
+  if (!silent) $('#sp-refresh').disabled = true;
   if (!refresh) { loaded = false; loadFailed = false; refreshSaveBar(); banner('正在加载设置…'); }
   try {
     const r = await call('get_settings');
     secretSaved = r.secret_saved || {};
+    const keepDraft = formRendered && isDirty();
     if (!formRendered) {
-      $('#sp-form').innerHTML = CONFIG.fields.map((f) =>
-        fieldHtml(f, r.values || {})).join('');
+      $('#sp-form').innerHTML = settingsHtml(r.values || {});
       formRendered = true;
-    } else if (!isDirty()) {
+    } else if (!keepDraft) {
       applyValues(r.values || {});
     }
     applyMessageState(r.message_settings);
-    baseline = snapshot(); touched.clear(); attempted = false; loaded = true; loadFailed = false;
+    if (!keepDraft) {
+      baseline = snapshot(); touched.clear(); attempted = false;
+    }
+    loaded = true; loadFailed = false;
     renderStatus(r.status, r.status_rows);
     renderKpis(r.kpis); renderChips(r.values || {}); renderPill();
     updateSources(r.values || {});
@@ -415,6 +437,8 @@ async function load(silent) {
       banner('加载失败：' + ((e && e.message) || e), 'err');
     }
     return false;
+  } finally {
+    if (!silent && !busyFlag) $('#sp-refresh').disabled = false;
   }
 }
 async function save() {
@@ -453,14 +477,12 @@ function selectSegment(name, value, focusBtn) {
     b.setAttribute('aria-checked', on ? 'true' : 'false');
     if (on && focusBtn) b.focus();
   });
-  updateSources();
   refreshSaveBar();
 }
 const form = $('#sp-form');
 function onFieldEvent(ev) {
   const wrap = ev.target.closest && ev.target.closest('[data-field]');
   if (wrap) touched.add(wrap.dataset.field);
-  updateSources();
   refreshSaveBar();
 }
 form.addEventListener('input', onFieldEvent);
@@ -480,6 +502,11 @@ form.addEventListener('keydown', (ev) => {
   selectSegment(seg.dataset.seg, next.dataset.value, true);
 });
 const configBox = $('#sp-config');
+$('#sp-edit').addEventListener('click', () => {
+  configOpen = configBox.open = true;
+  configBox.querySelector('summary').focus({ preventScroll: true });
+  configBox.scrollIntoView({ block: 'start' });
+});
 if (configBox) configBox.addEventListener('toggle', () => { configOpen = configBox.open; });
 $('#sp-btns').classList.add('sp-savebar');
 $('#sp-save').addEventListener('click', async (ev) => {
@@ -492,6 +519,7 @@ $('#sp-save').addEventListener('click', async (ev) => {
 CONFIG.buttons.forEach((b) => {
   const btn = document.createElement('button');
   btn.type = 'button'; btn.className = 'sp-btn' + (b.primary ? ' primary' : '');
+  btn.dataset.action = b.action;
   btn.textContent = b.label;
   btn.addEventListener('click', async () => {
     if (b.confirm && !confirm(b.confirm)) return;
@@ -508,7 +536,7 @@ CONFIG.buttons.forEach((b) => {
       if (r && r.status) renderStatus(r.status, r.status_rows);
       if (r && r.kpis) renderKpis(r.kpis);
       banner((r && r.message) || '完成', 'ok');
-      if (b.reload) await load(true);
+      if (b.reload || b.action === 'checkin' || b.action === 'test') await load(true);
     } catch (e) {
       if (!e.isValidation) banner('失败：' + ((e && e.message) || e), 'err');
     } finally { busy(btn, false); }

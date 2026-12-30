@@ -222,7 +222,8 @@
       "notify_test"
     ],
     "group": "影视发现",
-    "icon": "plugin://icons/hdhaven.png",
+    "icon": "plugin://icons/sidebar.svg",
+    "assets": ["icons/sidebar.svg"],
     "label": "栖影资源",
     "order": 12,
     "page_css": "page.css",
@@ -345,5 +346,5 @@
     ],
     "layout": "stack"
   },
-  "version": "0.7.38"
+  "version": "0.7.39"
 }

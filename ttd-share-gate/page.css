@@ -91,3 +91,18 @@ box-shadow:0 8px 24px rgba(0,0,0,.25)}
 .sp-btn:disabled{cursor:default}
 @media(prefers-reduced-motion:reduce){
 .sp-track,.sp-thumb,.sp-btn{transition:none}}
+
+.sp{--sp-primary:#ac521b;padding-bottom:calc(130px + env(safe-area-inset-bottom,0px));overflow-wrap:anywhere}
+.sp-head{background:radial-gradient(circle at 92% -40%,#f6b45980 0 24%,transparent 24.5% 33%,#e8ad4c25 33.5% 44%,transparent 44.5%),linear-gradient(120deg,#412723,#985027);padding:17px 19px;color:white;border-radius:18px}
+.sp-head p{color:#ffead2}
+.sp-head h1{font-size:23px}
+.sp-status{font-variant-numeric:tabular-nums}
+.sp-status div{line-height:1.7;overflow-wrap:anywhere}
+.sp-status div+div{padding-top:9px;margin-top:8px;border-top:1px solid var(--sp-line);color:var(--ttd-sub)}
+.sp-btns{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:8px}
+.sp-btns .sp-btn{padding:9px 1px;min-width:0;font-size:14px}
+.sp-field{min-width:0}
+.sp-field input:is([type=text],[type=number]){font-size:16px}
+.sp-rec{padding:12px 0;overflow-wrap:anywhere;word-break:normal}
+.sp-rec b{color:color-mix(in srgb,#df8429 65%,var(--ttd-text))}
+@media(max-width:759px){.sp-btns{bottom:calc(80px + env(safe-area-inset-bottom,0px))}}
