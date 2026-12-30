@@ -84,7 +84,7 @@ def test_due_status_hint_and_frontend():
 
 def test_poster_retry():
     js = (root/'page.js').read_text()
-    assert 'data-poster' in js and "posterSrc(orig, step === 0 ? 'w500'" in js
+    assert 'data-poster' in js and "posterSrc(u, 'w342')" in js  # v1.10.89 海报 w342 首图
     css=(root/'page.css').read_text()
     assert 'aspect-ratio:2/3' in css and 'minmax(174px,1fr)' in css
     assert 'fetchpriority="low"' not in js
