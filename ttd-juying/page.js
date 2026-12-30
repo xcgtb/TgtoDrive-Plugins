@@ -128,16 +128,53 @@ let formRendered = false;
 let configOpen = false;
 let messageAvailable = false; // 本体机器人/频道开关读不到时禁用该组，防误关 // 设置展开状态：刷新不折叠、不闪
 const touched = new Set();
+// 读动作可安全重试；写动作只在明确 PLUGIN_BUSY（未执行）时重试，
+// busy 文案/超时结果不明不盲重发，防重复提交。
+const READ_ACTIONS = new Set(['get_settings', 'test']);
+const BUSY_TEXT_RE = /正在运行|请稍候|正在处理其他操作|稍后重试|busy/i;
+function errCodeOf(e, msg) {
+  // 错误码优先于文案：文案里的 PLUGIN_BUSY/PLUGIN_TIMEOUT token、
+  // code/error_code 及嵌套 data/error/response.data 都算明确错误码；
+  // 带非 busy 错误码时文案像 busy 也不重试。
+  const token = /\b(PLUGIN_BUSY|PLUGIN_TIMEOUT)\b/i.exec(msg || '');
+  if (token) return token[1].toUpperCase();
+  const nodes = [e, e && e.data, e && e.error,
+    e && e.response && e.response.data];
+  for (const n of nodes) {
+    if (n && typeof n === 'object') {
+      const code = n.code != null ? n.code : n.error_code;
+      if (code != null && String(code) !== '') return String(code).toUpperCase();
+    }
+  }
+  return '';
+}
+function isBusyRetry(action, e, msg) {
+  const code = errCodeOf(e, msg);
+  if (code) return code === 'PLUGIN_BUSY';
+  return READ_ACTIONS.has(action) && BUSY_TEXT_RE.test(msg || '');
+}
 function call(action, payload) {
   const run = async () => {
     for (let i = 0; ; i++) {
       try { return await TTD.call(action, payload); }
       catch (e) {
         const msg = String((e && e.message) || e || '');
-        if (/正在处理其他操作|稍后重试|busy/i.test(msg) && i < 20) {
-          await new Promise((r) => setTimeout(r, 1500)); continue;
+        if (isBusyRetry(action, e, msg) && i < 20) {
+          await new Promise((r) =>
+            setTimeout(r, Math.min(500 * (i + 1), 2000)));
+          continue;
         }
-        if (/正在处理其他操作/.test(msg)) throw new Error('上一项还在处理中，请稍等几秒再试');
+        const code = errCodeOf(e, msg);
+        if (!READ_ACTIONS.has(action)
+            && (code === 'PLUGIN_TIMEOUT'
+              || (!code && /timeout|timed out|超时/i.test(msg)))) {
+          throw new Error('请求超时，结果可能已提交，请刷新核实，不要重复操作');
+        }
+        if ((!code || code === 'PLUGIN_BUSY') && BUSY_TEXT_RE.test(msg)) {
+          throw new Error(!READ_ACTIONS.has(action) && !code
+            ? '上一项还在处理中，结果未确认，请刷新核实，不要重复操作'
+            : '上一项还在处理中，请稍等几秒再试');
+        }
         throw e;
       }
     }

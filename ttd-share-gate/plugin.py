@@ -1,5 +1,5 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.34"
+__version__ = "0.3.35"
 LOGIC_VERSION = "0.3.34-quality-wash"  # 同名无摘要文件需重判，旧跳过缓存立即失效
 import copy, fcntl, glob, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path

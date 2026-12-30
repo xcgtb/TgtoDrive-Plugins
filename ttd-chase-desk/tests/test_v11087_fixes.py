@@ -128,7 +128,7 @@ class PageSaveAndBadInput(unittest.TestCase):
 
     def test_backend_cap_validation(self):
         with tempfile.TemporaryDirectory() as td:
-            ctx = {'data_dir': td}
+            ctx = {'data_dir': str(Path(td) / 'data')}
             for bad in ('-', '1e', '1e3', '+5', '-1', '5.5'):
                 with self.assertRaises(ValueError, msg=bad):
                     M._save_settings({}, {'enabled': False,

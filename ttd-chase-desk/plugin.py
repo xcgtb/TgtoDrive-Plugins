@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.91"
+__version__ = "1.10.92"
 import contextlib
 import fcntl
 import logging
@@ -7236,10 +7236,12 @@ def _list_subs(params, context, light=False):
             return s['id'], ''
     with _TPE(max_workers=4) as ex:
         posters = dict(ex.map(_poster_of, subs))
-    try:
-        _save_json_locked(cache_path, poster_cache)
-    except Exception:
-        pass
+    if not light:
+        # 轻量列表只展示不落盘：海报缓存只读，补丁才写
+        try:
+            _save_json_locked(cache_path, poster_cache)
+        except Exception:
+            pass
     # 下次官方更新：TMDB 季集表 upcoming（6 小时缓存）结合真实
     # 已入库进度判定，每次列表现算（进度涨了立刻失效旧显示）；
     # 已入库集跳过、同日多集合并、TMDB 排期滞后实际播出时

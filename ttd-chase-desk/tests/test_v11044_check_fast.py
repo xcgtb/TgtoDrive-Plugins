@@ -8,7 +8,10 @@ def test_version_and_frontend():
     assert mod.__version__ == j["version"]
     assert (root / "README.md").read_text().splitlines()[0] == f"# 追更订阅 v{j['version']}"
     js = (root/'page.js').read_text()
-    assert '秒反馈' in js and '结果看追更记录' in js
+    assert '秒反馈' not in js
+    # 按钮状态机：排队等待提交，真正发出才已开始检查，结果看记录
+    assert '等待提交…' in js and '已开始检查' in js and '结果看追更记录' in js
+    assert js.index('等待提交…') < js.index('已开始检查')
 
 def test_check_sub_background_short():
     orig = (mod._get_sub, mod._enforce_guard, mod.chase_fix)
