@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v1.1.13 新逻辑适配：Key/令牌只在实用工具（password+默认空+无假掩码）、
+"""v1.1.14 新逻辑适配：Key/令牌只在实用工具（password+默认空+无假掩码）、
 侧栏只标已保存/未填不重复映射、配置折叠置底展开刷新不闪、来源文案动态。"""
 import importlib.util
 import json
@@ -106,16 +106,16 @@ class AdaptTest(unittest.TestCase):
             self.assertNotIn("ttd_token", out["values"])
 
     def test_version_author_readme_sync(self):
-        self.assertEqual(MANIFEST["version"], "1.1.13")
+        self.assertEqual(MANIFEST["version"], "1.1.14")
         self.assertEqual(MANIFEST["author"], "G od、执风")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("v1.1.13", readme)
-        self.assertIn("ttd-juying-v1.1.13.zip", readme)
+        self.assertIn("v1.1.14", readme)
+        self.assertIn("ttd-juying-v1.1.14.zip", readme)
         root_readme = (ROOT.parent / "README.md").read_text(encoding="utf-8")
         row = [x for x in root_readme.splitlines()
                if "ttd-juying" in x and x.startswith("|")][0]
-        self.assertIn("v1.1.13", row)
-        self.assertIn("releases/ttd-juying-v1.1.13.zip", row)
+        self.assertIn("v1.1.14", row)
+        self.assertIn("releases/ttd-juying-v1.1.14.zip", row)
 
 
 if __name__ == "__main__":
