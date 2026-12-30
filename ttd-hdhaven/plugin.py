@@ -1226,8 +1226,12 @@ def _quote_item(r, params=None, target_override=None):
             "target_provider": provider,
             "points_known": price_state != "unknown",
             "price_state": price_state, "is_unlocked": owned,
-            "url": "https://hdhaven.com/media/%s/%s" % (
-                r.get("media_type") or "movie", r.get("tmdb_id") or ""),
+            # url 带 slug 锚点逐条唯一：同片多条资源共用同一
+            # /media 链接时，机器人选项易撞键误报已处理/过期；
+            # 锚点不影响打开站内详情页。
+            "url": "https://hdhaven.com/media/%s/%s#%s" % (
+                r.get("media_type") or "movie", r.get("tmdb_id") or "",
+                slug),
             "remark": " · ".join(remark_bits),
             "sharer": ((r.get("user") or {}).get("nickname") or ""),
             "published_at": r.get("created_at") or ""}
@@ -1359,6 +1363,7 @@ def search_resources(query, params, context):
             return _quota_search_result()
         raise
     items = []
+    seen_slugs = set()
     for r in rows[:30]:
         if not isinstance(r, dict):
             continue
@@ -1382,7 +1387,10 @@ def search_resources(query, params, context):
             continue
         item = _quote_item(r, params,
                            target_override=provider if provider in ED2K_TARGETS else None)
-        if item:
+        if item and item["slug"] not in seen_slugs:
+            # 同 slug 重复行只留一条：slug 须站点内唯一，
+            # 重复条目会让机器人选项互相顶掉误报过期。
+            seen_slugs.add(item["slug"])
             items.append(item)
     return {"items": items[:100]}
 
@@ -2227,7 +2235,14 @@ def handle_command(command, args, context):
     if isinstance(result, dict) and result.get("error_code"):
         return result
     items = (result or {}).get("items") or []
-    return {"items": items[:100]}
+    deduped, seen = [], set()
+    for it in items:
+        slug = str((it or {}).get("slug") or "")
+        if slug and slug in seen:
+            continue
+        seen.add(slug)
+        deduped.append(it)
+    return {"items": deduped[:30]}
 
 
 def handle_message(message, context):

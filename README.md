@@ -4,7 +4,7 @@ TgtoDrive（TTD）插件合集，作者 β（电视直播原仓库 xcgtb/tgto-ap
 
 | 插件 | 版本 | 干什么的 | 下载 |
 |---|---|---|---|
-| [栖影 HDHaven](ttd-hdhaven/) | v0.7.33 | 栖影资源站适配：影视探索搜 115/光鸭/ED2K/磁力并转存或离线，含每日签到、基础配置设置卡与机器人 `/hdhaven` 先 TMDB 匹配再搜片（匹配不到按片名搜）。 | [ttd-hdhaven-v0.7.33.zip](releases/ttd-hdhaven-v0.7.33.zip) |
+| [栖影 HDHaven](ttd-hdhaven/) | v0.7.34 | 栖影资源站适配：影视探索搜 115/光鸭/ED2K/磁力并转存或离线，含每日签到、基础配置设置卡与机器人 `/hdhaven` 先 TMDB 匹配再搜片（匹配不到按片名搜）。 | [ttd-hdhaven-v0.7.34.zip](releases/ttd-hdhaven-v0.7.34.zip) |
 | [追更订阅](ttd-chase-desk/) | v1.10.74 | 追剧自动搜新集转存，补缺口不漏集、追新第一、同集杜比4K>4K HDR>4K>1080p，115/光鸭/123 可多选，可联动栖影/盘搜/聚影，自动心跳。 | [ttd-chase-desk-v1.10.74.zip](releases/ttd-chase-desk-v1.10.74.zip) |
 | [聚影 Juying](ttd-juying/) | v1.2.13 | 聚影资源站适配（作者 β）：影视探索搜聚影 115/光鸭/123/磁力/ED2K 资源（分页拉全、来源按开关，磁力离线目标可选 115/光鸭/123、ED2K 离线目标可选 115/光鸭）并转存，机器人 /juying 先 TMDB 匹配再搜片点选（匹配不到按片名搜），含自动心跳签到；安装可留空 Key，装完实用工具填 Key。 | [ttd-juying-v1.2.13.zip](releases/ttd-juying-v1.2.13.zip) |
 | [随机选片转盘](ttd-wheel/) | v0.7.10 | 最近入库抽 8 部上海报转盘，停哪部看哪部，只读不转存、无需令牌。 | [ttd-wheel-v0.7.10.zip](releases/ttd-wheel-v0.7.10.zip) |
