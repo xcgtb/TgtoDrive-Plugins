@@ -46,7 +46,8 @@ def test_command_time_includes_tmdb_and_multiple_titles():
             mock.patch.object(m, "search_resources", search), \
             mock.patch.object(m.time, "time", side_effect=[100, 104, 109]):
         m.handle_command("hdhaven", "同名", ctx)
-    assert 104 < ends[0] < ends[1] <= 111.5
+    # v0.7.45 同名多组并行检索：各组共用整条 deadline，不再串行切分
+    assert ends == [111.5, 111.5]
 
 def test_price_unknown_never_hidden_by_long_details():
     item = {"provider": "115", "resource_type": "magnet", "points_known": False,
