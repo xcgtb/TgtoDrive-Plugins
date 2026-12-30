@@ -1,6 +1,6 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.31"
-LOGIC_VERSION = "0.3.30-ownership"  # 旧账本归属待核对，旧版集齐缓存须重判
+__version__ = "0.3.32"
+LOGIC_VERSION = "0.3.32-quality-wash"  # 画质洗版放行，旧版已集齐跳过缓存须重判
 import copy, fcntl, glob, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -107,7 +107,9 @@ class Ctx:
                               "mtime":mtime,"is_dir":True,"parent_id":str(cid)})
                 files += self.walk(fid, prefix+name+"/")
             else:
+                # 115 files 列表项带 sha 字段（文件 SHA1），保留供画质洗版判重复
                 files.append({"fid":fid,"name":name,"size":it.get("s"),"path":prefix+name,
+                              "sha":it.get("sha") or it.get("sha1") or "",
                               "mtime":mtime,"is_dir":False,"parent_id":str(cid)})
         return files
 
@@ -1579,6 +1581,9 @@ def share_library_state():
                 pf["share_code"] = (_su or {}).get("code", "")
                 pf["receive_code"] = (_su or {}).get("receive", "")
                 pf["url_prefix"] = (_su or {}).get("prefix", "")
+                pf["share_sha"] = (_su or {}).get("sha", "")
+                pf["share_size"] = (_su or {}).get("size", "")
+                pf["share_filename"] = (_su or {}).get("filename", "")
                 entry["files"].append(pf)
                 if pkind == "extra":
                     entry["extra_strm"] += 1
@@ -2645,7 +2650,193 @@ def _attribution_review_reason(name, info, rec, state, led, local=None):
         return "自有分享尚未生成，旧引用归属待核对（未认作自有）"
     return "现存分享码归属未知待核对（未认作自有）"
 
-def complete_skip_reason(name, info, state, led, fid, self_priority=True):
+# ---------- 画质洗版放行（v0.3.32） ----------
+# 粒度：电影按个判，剧集按原子季判（整季比、整季放行替换，不拆集换）。
+# SHA1 只判完全重复；画质按分辨率>动态范围>来源>体积阶梯比，
+# 只在明显更好时放行生成新自有分享，同档小差异不洗防重复分享违规。
+_Q_DYN_LABEL = {70:"DoVi P7",60:"DoVi P5",50:"DoVi P8",45:"DoVi",
+                40:"HDR10+",35:"HDR Vivid",30:"HDR10",20:"HLG",10:"SDR"}
+_Q_SRC_LABEL = {60:"REMUX",50:"BluRay",45:"BDRip",40:"WEB-DL",
+                30:"WEBRip",20:"HDTV",10:"DVDRip"}
+
+def _q_size(v):
+    try:
+        n = int(float(v))
+        return n if n > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+def _parse_quality(name, size=None):
+    """从文件名解析画质规格：分辨率/动态范围/来源，认不出为 None 不猜。
+    动态范围未标注且分辨率<=1080p 按 SDR（旧命名惯例）；2160p 未标注
+    动态范围不猜（HDR/SDR 都有），比较时记待复核。"""
+    s = " " + re.sub(r"[^0-9a-z+]+", " ", (name or "").lower()) + " "
+    res = None
+    for pat, val in ((r"\b(4320p|8k)\b",4320),(r"\b(2160p|4k|uhd)\b",2160),
+                     (r"\b1440p\b",1440),(r"\b(1080p|fhd)\b",1080),
+                     (r"\b720p\b",720),(r"\b576p\b",576),
+                     (r"\b480p\b",480),(r"\b360p\b",360)):
+        if re.search(pat, s):
+            res = val; break
+    dyn = None
+    m = re.search(r"\b(?:dovi|dolby vision|dv) p?(7|5|8)\b", s) or \
+        re.search(r"\b(?:dovi|dolby vision) profile (7|5|8)\b", s)
+    if m:
+        dyn = {"7":70,"5":60,"8":50}[m.group(1)]
+    elif re.search(r"\b(dovi|dolby vision|dv)\b", s):
+        dyn = 45
+    elif re.search(r"hdr10\+|hdr10plus", s):
+        dyn = 40
+    elif "hdr vivid" in s or "hdrvivid" in s:
+        dyn = 35
+    elif re.search(r"\bhdr10\b", s) or re.search(r"\bhdr\b", s):
+        dyn = 30
+    elif re.search(r"\bhlg\b", s):
+        dyn = 20
+    elif re.search(r"\bsdr\b", s):
+        dyn = 10
+    elif res is not None and res <= 1080:
+        dyn = 10
+    src = None
+    for pat, val in ((r"\bremux\b",60),(r"\b(bluray|blu ray)\b",50),
+                     (r"\b(bdrip|brrip)\b",45),
+                     (r"\b(web dl|webdl)\b",40),(r"\bwebrip\b",30),
+                     (r"\bhdtv\b",20),(r"\bdvdrip\b",10)):
+        if re.search(pat, s):
+            src = val; break
+    parts = []
+    if res: parts.append("%dp" % res)
+    if dyn: parts.append(_Q_DYN_LABEL[dyn])
+    if src: parts.append(_Q_SRC_LABEL[src])
+    return {"res":res,"dyn":dyn,"src":src,"size":_q_size(size),
+            "label":" ".join(parts) or "规格未知"}
+
+def _quality_compare(new, old):
+    """新旧规格比较：返回 (better/worse/equal/unknown, 说明)。
+    明显更好才算 better：升分辨率，或同分辨率动态范围升档，或同规格
+    来源升档（体积不明显更小），或同规格体积>=1.5倍（码率明显更高）。"""
+    desc = "新%s vs 旧%s" % (new["label"], old["label"])
+    if not new["res"] or not old["res"]:
+        return "unknown", desc + "，分辨率认不出"
+    if new["res"] != old["res"]:
+        return ("better" if new["res"] > old["res"] else "worse"), desc
+    if not new["dyn"] or not old["dyn"]:
+        return "unknown", desc + "，动态范围认不出"
+    if new["dyn"] != old["dyn"]:
+        return ("better" if new["dyn"] > old["dyn"] else "worse"), desc
+    ratio = None
+    if new["size"] and old["size"]:
+        ratio = new["size"] / old["size"]
+    if new["src"] and old["src"] and new["src"] != old["src"]:
+        if new["src"] > old["src"]:
+            if ratio is not None and ratio < 0.7:
+                return "unknown", desc + "，来源升档但体积明显更小"
+            return "better", desc
+        if ratio is not None and ratio > 1.43:
+            return "unknown", desc + "，来源降档但体积明显更大"
+        return "worse", desc
+    if ratio is not None:
+        if ratio >= 1.5:
+            return "better", desc + "，同规格体积%.1f倍" % ratio
+        if ratio <= 0.67:
+            return "worse", desc + "，同规格体积仅%.2f倍" % ratio
+    return "equal", desc
+
+def _q_best(items):
+    """同集/电影多版本取规格最高一份（分辨率>动态>来源>体积）。"""
+    return max(items, key=lambda x: (x["q"]["res"] or 0, x["q"]["dyn"] or 0,
+                                     x["q"]["src"] or 0, x["q"]["size"] or 0))
+
+def _wash_decision(name, info, entry, own_codes, videos, cand_eps, is_movie):
+    """自有已集齐时的洗版判定。返回 (release/skip/review, 说明)。
+    电影按个判；剧集按原子季判：每季整季比，任一季有集更差/规格
+    看不准/集号与旧版不一致，整部不放行记待复核，不拆集替换。"""
+    conflict, main_videos, specials, _extras, _tags = _attribution(videos, name)
+    if conflict:
+        return "review", "画质洗版待复核：候选归属冲突（%s）" % conflict
+    cand = []
+    for v in main_videos + specials:
+        pf = _parse_main_file(v.get("name") or "", v.get("path") or "")
+        if pf["cat"] not in ("ep", "movie"):
+            continue
+        size = _q_size(v.get("size"))
+        if pf["cat"] == "ep" and size and len(pf["eps"]) > 1:
+            size = size // len(pf["eps"])  # 合集文件按集摊体积再比
+        cand.append({"eps":pf["eps"],"cat":pf["cat"],"name":v.get("name") or "",
+                     "sha":str(v.get("sha") or "").strip().lower(),
+                     "q":_parse_quality(v.get("name") or "", size)})
+    old = []
+    for f in entry.get("files") or []:
+        if f.get("share_code") not in own_codes or f.get("cat") == "extra":
+            continue
+        fname = f.get("share_filename") or Path(f.get("path") or "").name
+        size = _q_size(f.get("share_size"))
+        if f.get("cat") == "ep" and size and len(f.get("eps") or ()) > 1:
+            size = size // len(f["eps"])
+        old.append({"eps":f.get("eps") or set(),"cat":f.get("cat"),
+                    "name":fname,
+                    "sha":str(f.get("share_sha") or "").strip().lower(),
+                    "q":_parse_quality(fname, size)})
+    def pair_verdict(c, o):
+        if c["sha"] and o["sha"] and c["sha"] == o["sha"]:
+            if c["q"]["size"] and o["q"]["size"] and \
+                    c["q"]["size"] != o["q"]["size"]:
+                return "unknown", "SHA1相同但体积不一致"
+            return "same", "与自有分享同一文件（SHA1相同）"
+        if not c["sha"] and c["name"].lower() == o["name"].lower():
+            return "same", "与自有分享同名同规格"
+        return _quality_compare(c["q"], o["q"])
+    if is_movie:
+        cs = [c for c in cand if c["cat"] == "movie"]
+        os_ = [o for o in old if o["cat"] == "movie"]
+        if not cs or not os_:
+            return "review", "画质洗版待复核：新旧电影文件对应不上"
+        verdict, desc = pair_verdict(_q_best(cs), _q_best(os_))
+        if verdict == "better":
+            return "release", "画质洗版放行（电影）：%s" % desc
+        if verdict == "unknown":
+            return "review", "画质洗版待复核（电影）：%s" % desc
+        return "skip", "画质未升级（电影）：%s" % desc
+    seasons = sorted({s for s, _e in cand_eps})
+    season_descs, any_better = [], False
+    for season in seasons:
+        eps = sorted(e for s, e in cand_eps if s == season)
+        old_eps = {e for o in old for (s, e) in (o["eps"] or set())
+                   if s == season}
+        if old_eps != set(eps):
+            return "review", ("画质洗版待复核：S%02d候选集号与旧版整季"
+                              "不一致，不拆季替换" % season)
+        verdicts = []
+        for e in eps:
+            cs = [c for c in cand if (season, e) in c["eps"]]
+            os_ = [o for o in old if (season, e) in (o["eps"] or set())]
+            if not cs or not os_:
+                return "review", ("画质洗版待复核：S%02dE%02d新旧文件"
+                                  "对应不上" % (season, e))
+            verdicts.append((e,) + pair_verdict(_q_best(cs), _q_best(os_)))
+        bad = [v for v in verdicts if v[1] in ("worse", "unknown")]
+        if bad:
+            e, verdict, desc = bad[0]
+            return "review", ("画质洗版待复核：S%02d整季不放行，"
+                              "E%02d%s（%s），不拆集替换"
+                              % (season, e,
+                                 "更差" if verdict == "worse" else "规格看不准",
+                                 desc))
+        better = [v for v in verdicts if v[1] == "better"]
+        if better:
+            any_better = True
+            season_descs.append("S%02d整季%d集升级（%s）"
+                                % (season, len(eps), better[0][2]))
+        else:
+            season_descs.append("S%02d整季%d集未升级（%s）"
+                                % (season, len(eps), verdicts[0][2]))
+    if any_better:
+        return "release", "画质洗版放行：" + "；".join(season_descs)
+    return "skip", "画质未升级：" + "；".join(season_descs)
+
+
+def complete_skip_reason(name, info, state, led, fid, self_priority=True,
+                         quality_wash=True, videos=None):
     """已集齐不再生成判定（自有优先口径，v0.3.21）：
     - 自有分享（注册表核实码）已覆盖候选季集/电影：跳过，不重复生成。
     - 只有第三方/归属未知引用哪怕全集：不算集齐，照常放行生成自有
@@ -2658,7 +2849,10 @@ def complete_skip_reason(name, info, state, led, fid, self_priority=True):
     - 生成中（moved/submitted，24 小时内）仍拦防同轮重复。
     - 分享库扫描成功且确实缺集：旧记录不拦补集（R8）；扫描状态
       不明（分享库不存在）保留旧账本拦截；该片 strm 不可读保守跳过。
-    - 关「自有分享优先」：旧口径，分享库全集（不分归属）就跳过。"""
+    - 关「自有分享优先」：旧口径，分享库全集（不分归属）就跳过。
+    - 画质洗版放行（默认开）：自有已集齐时先比新旧规格，明显更好
+      才放行生成新自有分享（电影按个、剧集按原子季整季比），同档/
+      更差/看不准不重复生成；放行仍过下方生成中/账本防重复护栏。"""
     info = info or {}
     cand_eps = {(int(s), int(e)) for s, e in (info.get("eps") or []) if s}
     is_movie = not cand_eps and info.get("type") != "剧集"
@@ -2686,7 +2880,17 @@ def complete_skip_reason(name, info, state, led, fid, self_priority=True):
         seasons = sorted({s for s, _ in cand_eps})
         scope = ("、".join("S%02d" % s for s in seasons) if cand_eps else "电影")
         if own_complete:
-            return "自有分享已集齐（%s），不再生成新分享" % scope
+            if quality_wash and self_priority and videos is not None:
+                verdict, desc = _wash_decision(
+                    name, info, entry, own_codes, videos, cand_eps, is_movie)
+                if verdict == "release":
+                    info["quality_wash"] = desc
+                    # 不直接放行：落到下方生成中/账本防重复护栏再判
+                else:
+                    return ("自有分享已集齐（%s），%s，不再生成新分享"
+                            % (scope, desc))
+            else:
+                return "自有分享已集齐（%s），不再生成新分享" % scope
         if not self_priority and total_complete:
             return "分享库已集齐（%s，共%d集 strm 已在库），不再生成新分享" % (
                 scope, len(cand_eps) if cand_eps else 1)
@@ -3560,7 +3764,8 @@ def _run_check(params, context, ctx):
                          "detail":detail,"info":info or {},"video_count":video_count,
                          "entries_fp":entries_fp,
                          "judged_at":int(time.time()),"logic_version":LOGIC_VERSION,
-                         "check_completeness":check_comp,"cleanup_enabled":cleanup}
+                         "check_completeness":check_comp,"cleanup_enabled":cleanup,
+                         "quality_wash":params.get("quality_wash") is not False}
     for u in units:
         u["fp"]=unit_fingerprint(u)
         if u.get("unknown"):
@@ -3576,7 +3781,8 @@ def _run_check(params, context, ctx):
         if (not c or c.get("fp")!=u["fp"]
                 or c.get("logic_version")!=LOGIC_VERSION
                 or c.get("check_completeness")!=check_comp
-                or c.get("cleanup_enabled")!=cleanup):
+                or c.get("cleanup_enabled")!=cleanup
+                or c.get("quality_wash")!=(params.get("quality_wash") is not False)):
             candidates.append((0,u)); continue
         result=c.get("result")
         if result=="ok" and now_ts-(c.get("judged_at") or 0) < OK_CACHE_TTL:
@@ -3804,17 +4010,24 @@ def _run_check(params, context, ctx):
             continue
         skip_reason = complete_skip_reason(
             name, info, state, led, fid,
-            self_priority=params.get("self_share_priority") is not False)
+            self_priority=params.get("self_share_priority") is not False,
+            quality_wash=params.get("quality_wash") is not False,
+            videos=videos)
+        if not skip_reason and info.get("quality_wash") \
+                and info["quality_wash"] not in detail:
+            detail = detail + "；" + info["quality_wash"]
         if skip_reason:
             detail2="《%s》%s，留监控目录不移动" % (info.get("title") or name, skip_reason)
-            if "待核对" in skip_reason:
+            if "待核对" in skip_reason or "待复核" in skip_reason:
                 # 保留防重复生成，但不当作自有全集，也不联动清理。
                 stats["review"]+=1
                 led.get("skipped_complete",{}).pop(fid,None)
                 set_cache(u,"transient",detail2,info,len(videos),entries_fp)
                 lines.append(detail2)
                 led["records"].append({"time":now_str(),"name":path,
-                                       "action":"归属待核对","detail":detail2})
+                                       "action":("待复核" if "待复核" in skip_reason
+                                                 else "归属待核对"),
+                                       "detail":detail2})
                 continue
             stats["dup_complete"]+=1
             # 自有全集跳过生成时，顺带清理并存的第三方旧引用
@@ -3971,7 +4184,7 @@ def _page_extra(action, payload, context):
 
 # ---------- 侧边栏设置页（与插件表单同一份 settings.json） ----------
 # 令牌只在实用工具表单配，侧栏不重复映射、只报已保存/未填
-_PAGE_FIELDS = [('staging_folder_id', 'text', '', None), ('interval_minutes', 'number', 30, (1, 10080)), ('enabled', 'boolean', True, None), ('check_completeness', 'boolean', True, None), ('cleanup_enabled', 'boolean', True, None), ('self_share_priority', 'boolean', True, None), ('backup_retention_days', 'number', 30, (0, 3650))]
+_PAGE_FIELDS = [('staging_folder_id', 'text', '', None), ('interval_minutes', 'number', 30, (1, 10080)), ('enabled', 'boolean', True, None), ('check_completeness', 'boolean', True, None), ('cleanup_enabled', 'boolean', True, None), ('self_share_priority', 'boolean', True, None), ('quality_wash', 'boolean', True, None), ('backup_retention_days', 'number', 30, (0, 3650))]
 
 
 def _page_settings_path(context):

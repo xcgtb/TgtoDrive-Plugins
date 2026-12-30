@@ -30,7 +30,7 @@ class ManifestV39(unittest.TestCase):
         self.assertEqual([i["name"] for i in m["inputs"]],
                          ["token", "enabled", "check_completeness",
                           "cleanup_enabled", "self_share_priority",
-                          "staging_folder_id", "interval_minutes",
+                          "quality_wash", "staging_folder_id", "interval_minutes",
                           "backup_retention_days"])
         self.assertEqual(m["sidebar"]["label"], "守门分享")
         names=[i["name"] for i in m["inputs"]]

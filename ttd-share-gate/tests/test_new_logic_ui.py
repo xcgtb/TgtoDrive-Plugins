@@ -86,7 +86,7 @@ class DynamicStatusAndWiring(unittest.TestCase):
         page_names = [f["name"] for f in config_fields()]
         self.assertEqual(page_names, [f[0] for f in plugin._PAGE_FIELDS][
             :0] + ["enabled", "check_completeness", "cleanup_enabled",
-                   "self_share_priority"] + ONCE)
+                   "self_share_priority", "quality_wash"] + ONCE)
         self.assertEqual(sorted(page_names),
                          sorted(f[0] for f in plugin._PAGE_FIELDS))
         inputs = {i["name"]: i for i in MANIFEST["inputs"]}
@@ -98,6 +98,7 @@ class DynamicStatusAndWiring(unittest.TestCase):
             if name in defaults and "default" in inp:
                 self.assertEqual(inp["default"], defaults[name], name)
         self.assertTrue(inputs["self_share_priority"]["default"])
+        self.assertTrue(inputs["quality_wash"]["default"])
 
     def test_version_aligned(self):
         self.assertEqual(MANIFEST["version"], plugin.__version__)

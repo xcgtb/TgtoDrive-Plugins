@@ -39,6 +39,13 @@
    "type": "boolean"
   },
   {
+   "default": true,
+   "help": "已集齐但新版画质明显更好时整季/整部洗版替换。",
+   "label": "画质洗版放行",
+   "name": "quality_wash",
+   "type": "boolean"
+  },
+  {
    "help": "真目录，如 影视媒体库/剧集；根目录不整体移动。",
    "label": "监控目录",
    "name": "staging_folder_id",
@@ -74,7 +81,7 @@
   ],
   "layout": "stack"
  },
- "version": "0.3.31",
+ "version": "0.3.32",
  "sidebar": {
   "label": "守门分享",
   "icon": "🛡️",
