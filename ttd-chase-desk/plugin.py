@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.83"
+__version__ = "1.10.84"
 import contextlib
 import fcntl
 import logging
@@ -7621,16 +7621,27 @@ def _edit_meta(params, payload, context):
     """确认/编辑订阅页真读取：TMDB 季数 + 本体 115 整理
     洗版实际阶梯。任一读不到回空，前端回退手填/原标签。"""
     media_type = payload.get('media_type') or 'tv'
-    seasons = []
-    if media_type == 'tv':
+    # 季数（本体详情+TMDB直连）与洗版策略（/api/env）互不依赖，
+    # 并行读：串行等完是编辑弹窗慢 2-3 秒的主因之一。
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _seasons():
+        if media_type != 'tv':
+            return []
         sub = {'tmdb_id': payload.get('tmdb_id'),
                'media_type': 'tv'}
         detail = _tmdb_detail(
             context, sub,
             lambda p: _page_req(params, p, timeout=5))
-        seasons = _season_options(detail)
-    strategies = _fetch_wash_strategies(
-        lambda p: _page_req(params, p, timeout=5))
+        return _season_options(detail)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fut_seasons = pool.submit(_seasons)
+        fut_strategies = pool.submit(
+            _fetch_wash_strategies,
+            lambda p: _page_req(params, p, timeout=5))
+        seasons = fut_seasons.result()
+        strategies = fut_strategies.result()
     strat = strategies.get('115')
     return {'seasons': seasons,
             'wash_summary': _wash_summary(strat),

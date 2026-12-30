@@ -1154,10 +1154,10 @@ function editForm(x, item, meta) {
     toggleRow('ed-enabled', !x || !!x.enabled, '启用追更',
       '关掉 = 暂停该订阅') +
     (((x || item).media_type !== 'movie')
-      ? seasonField(x, meta) : '') +
+      ? '<div id="ed-season-wrap">' + seasonField(x, meta) + '</div>' : '') +
     '<div class="cd-field"><span class="cd-field-label">转存到 ' +
     '<small>可多选，分别转存去重</small></span>' +
-    '<div class="cd-disk-chips">' +
+    '<div class="cd-disk-chips" id="ed-disk-chips">' +
     Object.entries(DISKS).map(([k, v]) =>
       '<label class="cd-disk-chip"><input type="checkbox" data-disk="' + k +
       '"' + (disks.includes(k) ? ' checked' : '') +
@@ -1180,7 +1180,7 @@ function editForm(x, item, meta) {
     '>4K 优先</option>' +
     '<option value="1080p"' + (quality === '1080p' ? ' selected' : '') +
     '>1080P 优先</option></select>' +
-    '<small class="cd-hint">' + (meta.wash_summary
+    '<small class="cd-hint" id="ed-wash-hint">' + (meta.wash_summary
       ? '当前 115 整理洗版：' + esc(meta.wash_summary) +
         '。选 4K/1080P 优先时同集先按所选分辨率排。'
       : '保留原设置 = 按 115 整理洗版。') + '</small></div>' +
@@ -1234,15 +1234,52 @@ function collectEdit(x) {
   return v;
 }
 
-async function openEdit(id) {
+let editSeq = 0;
+function patchEditMeta(x, meta, seq) {
+  // 慢数据回来只补季下拉/洗版提示/目录配置标注，不整表重渲染，
+  // 不覆盖用户已改的季号和网盘勾选；弹窗已关/已切到别的订阅不补。
+  if (seq !== editSeq || $('#cd-modal').hidden) return;
+  const wrap = $('#ed-season-wrap');
+  if (wrap && meta && (meta.seasons || []).length) {
+    const cur = $('#ed-season')
+      ? Number($('#ed-season').value || 0) : (x.season || 0);
+    wrap.innerHTML = seasonField({ ...x, season: cur }, meta);
+  }
+  const hint = $('#ed-wash-hint');
+  if (hint && meta && meta.wash_summary) {
+    hint.textContent = '当前 115 整理洗版：' + meta.wash_summary +
+      '。选 4K/1080P 优先时同集先按所选分辨率排。';
+  }
+  const chips = $('#ed-disk-chips');
+  if (chips && providers) {
+    const checked = new Set(Array.from(
+      chips.querySelectorAll('[data-disk]:checked'))
+      .map((c) => c.dataset.disk));
+    chips.innerHTML = Object.entries(DISKS).map(([k, v]) =>
+      '<label class="cd-disk-chip"><input type="checkbox" data-disk="' + k +
+      '"' + (checked.has(k) ? ' checked' : '') +
+      '><span class="cd-disk-name">' + esc(v) +
+      (providers[k] && !providers[k].configured
+        ? '<small>目录未配置</small>' : '') +
+      '</span></label>').join('');
+  }
+}
+
+function openEdit(id) {
   const x = (data.subs || []).find((v) => v.id === id);
   if (!x) return;
-  await loadProviders();
-  const meta = await loadEditMeta(x);
-  modal('编辑订阅', editForm(x, null, meta),
+  // 先用已有数据秒开弹窗：providers/edit_meta 是慢接口
+  // （edit_meta 要读 TMDB 季数+洗版策略），串行等完才弹要 2-3 秒。
+  // 改并行异步补，缓存命中时直接带上。
+  const seq = ++editSeq;
+  const cached = (x.tmdb_id && editMetaCache[x.tmdb_id]) || {};
+  modal('编辑订阅', editForm(x, null, cached),
     '<button type="button" class="cd-btn" id="ed-cancel">取消</button>' +
     '<button type="button" class="cd-btn primary" id="ed-save">保存修改</button>');
   wireFormEnhancements($('#cd-modal-body'));
+  Promise.all([loadProviders(), loadEditMeta(x)])
+    .then(([, meta]) => patchEditMeta(x, meta, seq))
+    .catch(() => {});
   $('#ed-cancel').addEventListener('click', closeModal);
   $('#ed-save').addEventListener('click', async () => {
     if (!validateNonNeg($('#ed-points'))) { $('#ed-points').focus(); return; }
@@ -1509,6 +1546,7 @@ async function load() {
   }
   try {
     data = await call('list_subs');
+    loadProviders(); // 预取目录配置，点编辑不再等这一路
     banner(data.settings);
     if (tab === 'subs') renderSubs();
     else if (tab === 'settings') renderSettings();
