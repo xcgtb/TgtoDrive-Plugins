@@ -44,9 +44,13 @@ class EditFastOpen(unittest.TestCase):
         self.assertIn("Number($('#ed-season').value || 0)", body)
         self.assertIn("[data-disk]:checked", body)
 
-    def test_providers_preloaded_after_list(self):
-        # v1.10.89：providers 预取与轻量列表并行，不挡串行队列
-        self.assertIn("loadProviders();", PAGE)
+    def test_providers_loaded_on_edit_not_prefetched(self):
+        # v1.10.91：providers 不预取，编辑/添加时再取走串行队列
+        load = PAGE[PAGE.index('async function load()'):
+                    PAGE.index("root.querySelectorAll('[data-tab]')")]
+        self.assertNotIn('loadProviders', load)
+        self.assertIn('loadProviders()',
+                      PAGE[PAGE.index('function openEdit'):])
         self.assertIn("call('list_subs', { light: true })", PAGE)
 
     def test_edit_meta_parallel(self):

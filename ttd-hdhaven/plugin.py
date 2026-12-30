@@ -1096,6 +1096,39 @@ def _notify_test(params, context):
 
 # ---------- 影视探索检索 ----------
 
+# 原站校验失效集合：搜索过滤与解锁前拦截共用同一判定，
+# 去全部空白并统一小写（" Invalid "、"EXPIRED"、" dead" 都算失效）。
+INVALID_VALIDATE_STATUSES = frozenset(("invalid", "expired", "dead"))
+
+
+def _validate_status(r):
+    value = r.get("validate_status") if isinstance(r, dict) else r
+    return "".join(str(value or "").split()).lower()
+
+
+def _is_invalid_validate(r):
+    return _validate_status(r) in INVALID_VALIDATE_STATUSES
+
+
+def _canonical_media_type(v):
+    s = "".join(str(v or "").split()).lower()
+    if s in ("movie", "film", "电影"):
+        return "movie"
+    if s in ("tv", "series", "剧集", "电视剧", "电视"):
+        return "tv"
+    return ""
+
+
+def _row_year_value(r):
+    """作品年份：优先结构化年份/日期字段，其次作品名、资源名里的年份。"""
+    r = r or {}
+    for key in ("year", "release_year", "release_date", "first_air_date",
+                "media_title", "title"):
+        m = re.search(r"(?:19|20)\d{2}", str(r.get(key) or ""))
+        if m:
+            return m.group(0)
+    return ""
+
 
 def _title_of(r):
     parts = []
@@ -1175,6 +1208,8 @@ def _quote_item(r, params=None, target_override=None):
     ED2K/磁力资源 provider 填离线目标网盘（默认 115，可在设置改光鸭；
     频道监控按频道目标网盘），备注标明离线类型。
     """
+    if _is_invalid_validate(r):
+        return None  # 校验失效不报价：搜索/认领/详情统一过滤
     pan = _canonical_pan(r.get("pan_type"))
     if pan in OFFLINE_PANS:
         provider = _ed2k_target(params, target_override)
@@ -1205,11 +1240,9 @@ def _quote_item(r, params=None, target_override=None):
         remark_bits.append(str(r["episode_range"]))
     # 原站校验状态：本体暂不收插件的 validate_status（平台控制，
     # 界面校验行恒未知），先透传占位，备注里标明给用户看
-    validate = str(r.get("validate_status") or "").strip().lower()
+    validate = _validate_status(r)
     if validate == "valid":
         remark_bits.append("校验有效")
-    elif validate in ("invalid", "expired", "dead"):
-        remark_bits.append("校验失效")
     try:
         file_count = int(r.get("file_count") or 0)
     except (TypeError, ValueError):
@@ -1243,6 +1276,21 @@ def _quote_item(r, params=None, target_override=None):
         item["unlock_points"] = points
     if validate:
         item["validate_status"] = validate
+    # 实际作品身份逐条透传：原词检索按钮按作品名+年份+类型命名，
+    # 不拿搜索词给所有结果起名；追更等下游也可按身份精确匹配。
+    media_title = str(r.get("media_title") or "").strip()
+    if media_title:
+        item["media_title"] = media_title
+        item["movie_title"] = media_title
+    media_type = _canonical_media_type(r.get("media_type"))
+    if media_type:
+        item["media_type"] = media_type
+    year = _row_year_value(r)
+    if year:
+        item["year"] = year
+    tmdb_id = str(r.get("tmdb_id") or "").strip()
+    if tmdb_id.isdigit():
+        item["tmdb_id"] = int(tmdb_id)
     if r.get("share_size"):
         item["size"] = str(r["share_size"])
     if r.get("video_resolution"):
@@ -1393,7 +1441,7 @@ def search_resources(query, params, context):
             continue
         if provider in OFFLINE_PANS and pan != provider:
             continue
-        if r.get("validate_status") == "invalid":
+        if _is_invalid_validate(r):
             continue
         item = _quote_item(r, params,
                            target_override=provider if provider in ED2K_TARGETS else None)
@@ -1527,6 +1575,10 @@ def resolve_resource(item, action, context):
     slug = str((item or {}).get("slug") or "").strip()
     if not slug:
         raise RuntimeError("资源标识缺失，重新检索再转存。")
+    if _is_invalid_validate(item or {}):
+        # 与搜索过滤同一判定：失效条目解锁前直接拦，不发解锁请求不扣分
+        return {"error": "resource_invalid", "points_spent": 0,
+                "message": "栖影资源校验失效，未解锁未扣分；重新检索再选。"}
     # 最高允许积分：非法/负数按 0（只许已解锁/明确免费），不放大授权
     max_points = _parse_points_value(
         context.get("max_points", (item or {}).get("max_points", 0)))
@@ -1568,6 +1620,9 @@ def resolve_resource(item, action, context):
             if _is_quota_err(e):
                 return _quota_resolve_result()
             raise
+    if _is_invalid_validate(detail):
+        return {"error": "resource_invalid", "points_spent": 0,
+                "message": "栖影资源校验失效，未解锁未扣分；重新检索再选。"}
     # 磁力/ED2K 与分享同路解锁：转存交本体离线、复制只回链接，
     # 不再要求 TTD OpenAPI 令牌，复制也不再报错
     price_state, price = _price_state(detail)
@@ -1984,7 +2039,7 @@ def _fallback_by_text(message, params, token, context=None):
     rows = data if isinstance(data, list) else (data.get("items") or [])
     scored = []
     for r in rows:
-        if not isinstance(r, dict) or r.get("validate_status") == "invalid":
+        if not isinstance(r, dict) or _is_invalid_validate(r):
             continue
         pan = _canonical_pan(r.get("pan_type"))
         # 正文写了网盘就只认该网盘（光鸭/guangya 同一网盘）；
@@ -2049,6 +2104,10 @@ def _fallback_by_text(message, params, token, context=None):
             return {"claimed": True,
                     "summary": "栖影《%s》价格未知且详情查询失败（%s），"
                                "未解锁未扣分；请人工确认。" % (name, e)}
+        if _is_invalid_validate(detail):
+            return {"claimed": True,
+                    "summary": "栖影《%s》资源校验失效，未解锁未扣分；"
+                               "重新检索再选。" % name}
         ok, _score, _flags = _identity_check(info, detail)
         detail_item = _quote_item(
             detail, params,
@@ -2292,19 +2351,51 @@ def _bot_episode(text):
     return ""
 
 
-def _bot_title(item, query_title, media_type="", year="", *, grouped=False):
-    """片名与集数在前；离线方式和报价提示始终保留，规格按剩余宽度取舍。"""
-    raw = query_title or "栖影资源"
-    clean = "".join(c for c in " ".join(str(raw).split())
+def _bot_actual_name(item):
+    """条目实际作品名：优先 media_title/movie_title，缺失时从资源名
+    剥掉集数与规格词兜底（原词检索逐条命名，不全用搜索词）。"""
+    for key in ("media_title", "movie_title"):
+        name = " ".join(str((item or {}).get(key) or "").split()).strip()
+        if name:
+            return name
+    name = " ".join(str((item or {}).get("title") or "").split()).strip()
+    name = re.sub(r"第\s*\d{1,2}\s*季\s*第?\s*\d{1,4}\s*集", " ", name)
+    name = re.sub(
+        r"(?<![A-Za-z0-9])(?:S\d{1,2})?E\d{1,4}"
+        r"(?:\s*[-~至]\s*(?:S\d{1,2})?E?\d{1,4})?(?!\d)"
+        r"|全\s*\d{1,4}\s*集|(?:第|更新至)\s*\d{1,4}"
+        r"(?:\s*[-~至]\s*\d{1,4})?\s*集", " ", name, flags=re.I)
+    name = re.sub(
+        r"(?<![A-Za-z0-9])(?:4320p|2160p|1080p|720p|480p|[248]k|DV|DoVi|"
+        r"HDR(?:10\+?)?|WEB[-.]?DL|WEBRip|BluRay|REMUX|HEVC|AV1|"
+        r"H\.?26[45])(?![A-Za-z0-9])|杜比视界", " ", name, flags=re.I)
+    name = re.sub(r"(?<![\d.])(?:\d+(?:\.\d+)?)\s*(?:TB|GB|MB)(?![A-Za-z])",
+                  " ", name, flags=re.I)
+    return " ".join(name.split()).strip(" ·-_/|")
+
+
+def _bot_title(item, query_title, media_type="", year="", *, grouped=False,
+               raw=False):
+    """片名与集数在前；离线方式和报价提示始终保留，规格按剩余宽度取舍。
+
+    原词检索（raw=True）逐条用实际作品名+年份+类型命名，不全用
+    搜索词；TMDB 匹配模式仍用规范片名。"""
+    item = item or {}
+    source = (_bot_actual_name(item) if raw else "") or query_title \
+        or _bot_actual_name(item) or "栖影资源"
+    clean = "".join(c for c in " ".join(str(source).split())
                     if unicodedata.category(c) not in ("Cc", "Cf"))
     name, typed_year = _tmdb_parse_args(clean)
     name = name or "资源"
     text = " ".join(str(item.get(k) or "") for k in ("title", "remark"))
     ep = _bot_episode(text)
-    kind = str(media_type or item.get("media_type") or "").lower()
-    movie = kind in ("movie", "film", "电影")
-    tv = kind in ("tv", "series", "电视剧", "剧集")
-    y = str(year or item.get("year") or typed_year or "")
+    kind = _canonical_media_type(
+        item.get("media_type") if raw and item.get("media_type")
+        else media_type or item.get("media_type"))
+    movie = kind == "movie"
+    tv = kind == "tv"
+    y = str((item.get("year") or typed_year or year) if raw
+            else (year or item.get("year") or typed_year) or "")
     show_year = bool(re.fullmatch(r"(?:19|20)\d{2}", y))
     date = "(%s)" % y if show_year else ""
     rtype = str(item.get("resource_type") or item.get("pan_type") or "").lower()
@@ -2326,7 +2417,7 @@ def _bot_title(item, query_title, media_type="", year="", *, grouped=False):
     extras = [size] + [str(t) for t in tags if re.fullmatch(
         r"WEB[-.]?DL|WEBRip|BluRay|REMUX|HDR(?:10\+?)?|DV|DoVi|H\.?26[45]|HEVC|AV1", str(t), re.I)]
     media = "电影" if movie else "剧集" if tv else ""
-    if not ep and media:
+    if not ep and media and not raw:
         ep = media
 
     limit = 28
@@ -2334,7 +2425,10 @@ def _bot_title(item, query_title, media_type="", year="", *, grouped=False):
         "HDR10+" if re.search(r"HDR10\+", text, re.I) else (
             "HDR" if re.search(r"(?<![A-Za-z])HDR(?![A-Za-z0-9])", text, re.I) else ""))
     def suffix():
-        specs = " ".join(v for v in (quality, hdr, route, state) if v)
+        # 原词模式类型词进规格段：集数/画质被宽度挤掉时类型仍保留
+        bits = ((media,) if raw and media else ()) \
+            + (quality, hdr, route, state)
+        specs = " ".join(v for v in bits if v)
         sep = " · " if _bot_width(name + date + ep + specs) + 5 <= limit else " "
         return date + (" " + ep if ep else "") + (sep + specs if specs else "")
 
@@ -2362,13 +2456,16 @@ def _bot_title(item, query_title, media_type="", year="", *, grouped=False):
     return label
 
 
-def _bot_numbered(items, keyword, site, cmd, page=1):
+def _bot_numbered(items, keyword, site, cmd, page=1, *, has_next=False,
+                  raw=False):
     """按钮标题自带编号+片名年份集数规格（本体不渲染 summary 正文）。
 
     本体插件协议只有一层资源按钮（点选直达转存），没有正文/网盘
     页签/翻页/关闭按钮通道；summary/message 带盘搜式编号全文，
     按钮编号与正文一一对应。按网盘分组排序、计数写进标题行，
-    翻页用命令参数「片名 第2页」。
+    翻页用命令参数「片名 第2页」；仅确有下一页（has_next 且
+    页码 <5，解析器只认第1-5页）才提示翻页，原词模式保留
+    「原词 片名 第N页」写法。
     """
     labels = {"115": "115网盘", "guangya": "光鸭云盘", "123": "123网盘",
               "magnet": "磁力", "ed2k": "ED2K"}
@@ -2383,12 +2480,17 @@ def _bot_numbered(items, keyword, site, cmd, page=1):
     tabs = " ".join("%s(%d)" % (labels.get(k, k or "资源"), v)
                     for k, v in sorted(counts.items(),
                                        key=lambda kv: order.get(kv[0], 9)))
+    hints = ["💡 点对应编号按钮转存"]
+    if has_next and page < 5:
+        hints.append("翻页 /%s %s%s 第%d页" % (
+            cmd, "原词 " if raw else "", keyword, page + 1))
+    hints.append("带年份选片 /%s 片名 2026" % cmd)
+    if not raw:
+        hints.append("原词直搜 /%s 原词 片名" % cmd)
     lines = ["🔍 %s搜索结果 · %s" % (site, tabs),
              "🎬 关键词：%s" % keyword,
              "📄 第 %d 页 | 显示 1-%d / %d 条" % (page, len(items), len(items)),
-             "💡 点对应编号按钮转存；翻页 /%s %s 第%d页；"
-             "带年份选片 /%s 片名 2026；原词直搜 /%s 原词 片名"
-             % (cmd, keyword, page + 1, cmd, cmd)]
+             "；".join(hints)]
     for i, it in enumerate(items, 1):
         full = str(it.get("title") or "").strip()
         pts = it.get("unlock_points")
@@ -2436,7 +2538,8 @@ def handle_command(command, args, context):
     else:
         queries = [_tmdb_query(title, context.get("source_id") or "hdhaven",
                                match={})]
-    deduped, seen, first_err = [], set(), None
+    deduped, seen, first_err, error_result = [], set(), None, None
+    group_rows = []  # (该组全部条目, 本页实际消费到的下标) 判下一页用
     per = 20 // len(queries)
     offset = (page - 1) * per
     # 同名多组并行查：协议一层按钮须一次回全部组，串行三组
@@ -2459,17 +2562,26 @@ def handle_command(command, args, context):
         fetched = [_fetch(q) for q in queries]
     for query, (result, err) in zip(queries, fetched):
         if err is not None:
-            if first_err is None:
-                first_err = err
+            # 并行分组一撞额度不整轮空错误：先记下，保留其他组
+            # 已成功的只读结果合并；全组无结果才回额度错误。
+            # 不为补齐失败组新增任何付费/计额度调用。
+            if first_err is None and error_result is None:
+                if _is_quota_err(err):
+                    error_result = _quota_search_result()
+                else:
+                    first_err = err
             continue
         if isinstance(result, dict) and result.get("error_code"):
-            if not deduped:
-                return result
+            if first_err is None and error_result is None:
+                error_result = result
             continue
-        taken = 0
-        for it in ((result or {}).get("items") or [])[offset:]:
+        rows = list((result or {}).get("items") or [])
+        taken, consumed = 0, offset
+        for idx in range(offset, len(rows)):
             if taken >= per:
                 break
+            consumed = idx + 1
+            it = rows[idx]
             slug = str((it or {}).get("slug") or "")
             if slug and slug in seen:
                 continue
@@ -2477,13 +2589,30 @@ def handle_command(command, args, context):
             entry = dict(it)
             entry["title"] = _bot_title(entry, query.get("title") or title,
                                         query.get("media_type"),
-                                        query.get("year"), grouped=show_year)
+                                        query.get("year"), grouped=show_year,
+                                        raw=raw)
             deduped.append(entry)
             taken += 1
+        group_rows.append((rows, consumed))
     if deduped:
+        has_next = False
+        if page < 5:
+            seen_up_to = {str((it or {}).get("slug") or "")
+                          for rows, consumed in group_rows
+                          for it in rows[:consumed]}
+            has_next = any(
+                str((it or {}).get("slug") or "") not in seen_up_to
+                for rows, _consumed in group_rows
+                for it in rows[offset + per:offset + 2 * per])
         items, text = _bot_numbered(deduped[:20], title, "栖影",
-                                    "hdhaven", page)
+                                    "hdhaven", page, has_next=has_next,
+                                    raw=raw)
+        if error_result is not None and \
+                error_result.get("error_code") == "quota_exceeded":
+            text += "\n⚠️ 部分分组今日额度用完，结果可能不全，未扣分。"
         return {"items": items, "summary": text, "message": text}
+    if error_result is not None:
+        return error_result
     if first_err is not None:
         e = first_err
         if isinstance(e, HavenError):
@@ -2525,6 +2654,10 @@ def handle_message(message, context):
     if slug:
         try:
             detail = _detail_cached(slug, token, context)
+            if _is_invalid_validate(detail):
+                return {"claimed": True,
+                        "summary": "栖影资源校验失效，未解锁未扣分；"
+                                   "重新检索再选。"}
             item = _quote_item(detail, params)
             # 价格未知（详情已查仍未知）或与正文/链接标识明确冲突时，
             # 不交本体自动解锁，只回执提示人工确认。

@@ -1115,7 +1115,10 @@ def search_resources(query, params, context, keep_slug=False):
     5 分钟，异常时 15 分钟内旧缓存兜底（stale 标注）。部分失败
     （某部资源接口失败/预算内没查完）不写缓存，空结果只在全部
     查完确认无资源时才缓存（业务失败对象/缺字段不负缓存，
-    仅合法空列表负缓存）。补签/请求/重试共用统一截止时间。
+    仅合法空列表负缓存）。机器人满页（截断）结果按账号文件+
+    查询键+页范围（_bot_limit）单独写页缓存，连续同查询直接
+    命中不再打上游，且不覆盖影视探索的完整结果缓存。
+    补签/请求/重试共用统一截止时间。
     """
     params = _ctx_params(params, context)
     key = _require_key(params, context)
@@ -1145,6 +1148,12 @@ def search_resources(query, params, context, keep_slug=False):
         return {"items": items, **extra}
     deadline = (context or {}).get("_bot_deadline") or time.time() + SEARCH_BUDGET
     bot_limit = (context or {}).get("_bot_limit") if keep_slug else None
+    try:
+        bot_limit = int(bot_limit) if bot_limit else None
+    except (TypeError, ValueError):
+        bot_limit = None
+    if bot_limit is not None and bot_limit <= 0:
+        bot_limit = None
     if not (context or {}).get("read_only"):
         _maybe_checkin(params, context, deadline=deadline)
 
@@ -1154,6 +1163,9 @@ def search_resources(query, params, context, keep_slug=False):
         ["tmdb-v2", qs, str(query.get("year") or ""), query.get("media_type") or "",
          aliases, str(query.get("tmdb_id") or ""), _mode_of(params),
          provider], sort_keys=True, ensure_ascii=False)
+    # 页缓存键 = 查询键 + 页范围；账号隔离靠 cache_path 按 Key 分文件
+    page_cache_key = ("%s|bot-page:%d" % (cache_key, bot_limit)
+                      if bot_limit else None)
     cache_path = _scoped_path(context, "search_cache.json", api_key=key)
     cache = _load_json(cache_path, {})
     if not isinstance(cache, dict):
@@ -1164,8 +1176,34 @@ def search_resources(query, params, context, keep_slug=False):
     hit_age = time.time() - hit.get("at", 0)
     if hit.get("items") is not None and hit_age < CACHE_TTL:
         return _out(hit["items"])
+    page_hit = cache.get(page_cache_key) or {} if page_cache_key else {}
+    if not isinstance(page_hit, dict):
+        page_hit = {}
+    page_age = time.time() - page_hit.get("at", 0)
+    if page_hit.get("items") is not None and page_age < CACHE_TTL:
+        return _out(page_hit["items"])  # 满页缓存命中，不重复上游调用
     stale = hit.get("items") if hit.get("items") is not None \
         and hit_age < STALE_TTL else None
+    if stale is None and page_hit.get("items") is not None \
+            and page_age < STALE_TTL:
+        stale = page_hit["items"]
+
+    def _write_cache(key, value):
+        def _put(cache):
+            if not isinstance(cache, dict):
+                cache = {}
+            cache[key] = {"at": time.time(), "items": value}
+            if len(cache) > 30:
+                for k in sorted(
+                        cache,
+                        key=lambda k: cache[k].get("at", 0)
+                        if isinstance(cache[k], dict) else 0)[:-30]:
+                    cache.pop(k, None)
+            return cache
+        try:
+            _update_json(cache_path, {}, _put)
+        except OSError:
+            pass
     try:
         _check_cooldown(context, key)
     except JuyingError:
@@ -1249,8 +1287,10 @@ def search_resources(query, params, context, keep_slug=False):
                 seen.add(sig)
                 items.append(item)
                 if bot_limit and len(items) >= bot_limit:
-                    # 只取本页所需条目，截断结果不可覆盖影视探索的完整缓存。
-                    return _out(items)
+                    # 满页截断结果写独立页缓存（不覆盖探索完整缓存），
+                    # 连续同查询同页范围直接命中、不重复上游调用。
+                    _write_cache(page_cache_key, items[:bot_limit])
+                    return _out(items[:bot_limit])
                 if len(items) >= 100:
                     break
         except JuyingError as e:
@@ -1276,18 +1316,7 @@ def search_resources(query, params, context, keep_slug=False):
         if stale is not None:
             return _out(stale, stale=True)
         return {"items": []}
-    def _put(cache):
-        if not isinstance(cache, dict):
-            cache = {}
-        cache[cache_key] = {"at": time.time(), "items": items}
-        if len(cache) > 30:
-            for k in sorted(cache, key=lambda k: cache[k].get("at", 0))[:-30]:
-                cache.pop(k, None)
-        return cache
-    try:
-        _update_json(cache_path, {}, _put)
-    except OSError:
-        pass
+    _write_cache(cache_key, items)
     return _out(items)
 
 
@@ -1613,13 +1642,16 @@ def _bot_items(result, query, params, context, title, cap=20, *, grouped=False):
     return items
 
 
-def _bot_numbered(items, keyword, site, cmd, page=1):
+def _bot_numbered(items, keyword, site, cmd, page=1, *, has_next=False,
+                  raw=False):
     """按钮标题自带编号+片名年份集数规格（本体不渲染 summary 正文）。
 
     本体插件协议只有一层资源按钮（点选直达转存），没有正文/网盘
     页签/翻页/关闭按钮通道；summary/message 带盘搜式编号全文，
     按钮编号与正文一一对应。按网盘分组排序、计数写进标题行，
-    翻页用命令参数「片名 第2页」。
+    翻页用命令参数「片名 第2页」；仅确有下一页（has_next 且
+    页码 <5，解析器只认第1-5页）才提示翻页，原词模式保留
+    「原词 片名 第N页」写法。
     """
     labels = {"115": "115网盘", "guangya": "光鸭云盘", "123": "123网盘",
               "magnet": "磁力", "ed2k": "ED2K"}
@@ -1634,12 +1666,17 @@ def _bot_numbered(items, keyword, site, cmd, page=1):
     tabs = " ".join("%s(%d)" % (labels.get(k, k or "资源"), v)
                     for k, v in sorted(counts.items(),
                                        key=lambda kv: order.get(kv[0], 9)))
+    hints = ["💡 点对应编号按钮转存"]
+    if has_next and page < 5:
+        hints.append("翻页 /%s %s%s 第%d页" % (
+            cmd, "原词 " if raw else "", keyword, page + 1))
+    hints.append("带年份选片 /%s 片名 2026" % cmd)
+    if not raw:
+        hints.append("原词直搜 /%s 原词 片名" % cmd)
     lines = ["🔍 %s搜索结果 · %s" % (site, tabs),
              "🎬 关键词：%s" % keyword,
              "📄 第 %d 页 | 显示 1-%d / %d 条" % (page, len(items), len(items)),
-             "💡 点对应编号按钮转存；翻页 /%s %s 第%d页；"
-             "带年份选片 /%s 片名 2026；原词直搜 /%s 原词 片名"
-             % (cmd, keyword, page + 1, cmd, cmd)]
+             "；".join(hints)]
     for i, it in enumerate(items, 1):
         full = str(it.get("title") or "").strip()
         pts = it.get("unlock_points")
@@ -1694,6 +1731,7 @@ def handle_command(command, args, context):
                                match={})]
     # match={} 表示已查 TMDB 无命中，不再重复打接口、按片名直搜
     items, seen, first_err = [], set(), None
+    has_next = False
     per = 20 // len(queries)
     offset = (page - 1) * per
     for pos, query in enumerate(queries):
@@ -1701,7 +1739,10 @@ def handle_command(command, args, context):
         if now >= deadline:
             break
         context["_bot_deadline"] = now + (deadline - now) / (len(queries) - pos)
-        context["_bot_limit"] = offset + per
+        # 多取 1 条探下一页：确有第 offset+per+1 条才提示翻页；
+        # 第5页不再探（解析器不认第6页，探了也无法提示）
+        probe = 1 if page < 5 else 0
+        context["_bot_limit"] = offset + per + probe
         try:
             result = search_resources(query, params, context, keep_slug=True)
         except JuyingError as e:
@@ -1713,8 +1754,15 @@ def handle_command(command, args, context):
                 return result
             continue
         entries = _bot_items(result, query, params, context, title,
-                             offset + per, grouped=show_year)
-        for entry in entries[offset:]:
+                             offset + per + probe, grouped=show_year)
+        seen_up_to = {(e.get("slug") or e.get("url"))
+                      for e in entries[:offset + per]}
+        if len(entries) > offset + per:
+            probe = entries[offset + per]
+            if (probe.get("slug") or probe.get("url")) not in seen_up_to \
+                    and (probe.get("slug") or probe.get("url")) not in seen:
+                has_next = True
+        for entry in entries[offset:offset + per]:
             k = entry.get("slug") or entry.get("url")
             if k in seen:
                 continue
@@ -1728,7 +1776,8 @@ def handle_command(command, args, context):
             if link.startswith("https://jying.top/movie/") and links.count(link) > 1:
                 it["url"] = link + "#" + hashlib.sha256(it["slug"].encode()).hexdigest()[:16]
         numbered, text = _bot_numbered(items[:20], title, "聚影",
-                                       "juying", page)
+                                       "juying", page,
+                                       has_next=has_next, raw=raw)
         return {"items": numbered, "summary": text, "message": text}
     if first_err is not None:
         e = first_err

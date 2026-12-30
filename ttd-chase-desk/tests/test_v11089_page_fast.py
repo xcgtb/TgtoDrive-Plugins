@@ -94,7 +94,7 @@ class PageFastStatic(unittest.TestCase):
         self.assertIn('seq !== listSeq', PAGE)
         self.assertIn("posterSrc(u, 'w342')", PAGE)
         self.assertIn('检查运行中，稍等', PAGE)
-        self.assertIn('TTD.call(\'providers\')', PAGE)
+        self.assertIn('call(\'providers\')', PAGE)
         self.assertNotIn('setTimeout(r, 1500)', PAGE)
 
 
