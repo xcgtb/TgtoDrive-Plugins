@@ -85,6 +85,20 @@ function updateSummary() {
       (paused ? ' · ' + paused + ' 部已暂停' : '')
     : '还没有订阅';
 }
+const fmtNextEp = (x) => {
+  const ne = x && x.next_episode;
+  if (!ne || x.media_type === 'movie' || x.finished_stopped) return '';
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ne.air_date || ''));
+  if (!m) return '';
+  const d = new Date(+m[1], +m[2] - 1, +m[3]);
+  const wk = '日一二三四五六'[d.getDay()];
+  const when = (+m[1] === new Date().getFullYear() ? '' : m[1] + '-')
+    + m[2] + '-' + m[3] + ' 周' + wk;
+  const ep = ne.episode ? ' · ' + (ne.season
+    ? 'S' + String(ne.season).padStart(2, '0') + 'E' + ne.episode
+    : '第 ' + ne.episode + ' 集') : '';
+  return '<div class="cd-meta cd-next-ep">下次更新 ' + esc(when + ep) + '</div>';
+};
 function cardHtml(x) {
   const state = x.finished_stopped ? ['已完结已停止', '']
     : !x.enabled ? ['已暂停', '']
@@ -110,7 +124,7 @@ function cardHtml(x) {
     posterImg(x.poster_url) + '</div>' +
     '<div class="cd-info"><div class="cd-title">' + esc(x.title) +
     (x.year ? '<span class="cd-year">' + esc(x.year) + '</span>' : '') + '</div>' +
-    '<div class="cd-badges">' + badges + '</div>' + meta +
+    '<div class="cd-badges">' + badges + '</div>' + fmtNextEp(x) + meta +
     '<div class="cd-card-actions">' +
     '<button type="button" class="cd-btn small soft" data-act="check" data-id="' + x.id + '">立即检查</button>' +
     '<button type="button" class="cd-btn small" data-act="edit" data-id="' + x.id + '">编辑</button>' +
@@ -1374,6 +1388,14 @@ $('#cd-main').addEventListener('click', (e) => {
     const was = menu.hidden;
     root.querySelectorAll('.cd-menu').forEach((m) => { m.hidden = true; });
     menu.hidden = !was;
+    if (!menu.hidden) {
+      // 菜单按视口钳位：左列卡菜单不溢出屏幕左缘被裁
+      menu.style.right = '0px';
+      const r = menu.getBoundingClientRect();
+      if (r.left < 8) menu.style.right = (r.left - 8) + 'px';
+      else if (r.right > window.innerWidth - 8)
+        menu.style.right = (r.right - window.innerWidth + 8) + 'px';
+    }
     return;
   }
   root.querySelectorAll('.cd-menu').forEach((m) => { m.hidden = true; });

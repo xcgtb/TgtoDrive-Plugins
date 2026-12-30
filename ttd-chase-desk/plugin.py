@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.70"
+__version__ = "1.10.71"
 import contextlib
 import fcntl
 import hashlib
@@ -1839,6 +1839,23 @@ def _tmdb_ended_ep(sub, episodes, detail):
     return None
 
 
+def _next_episode(detail):
+    """TMDB next_episode_to_air 归一化：只留官方播出日期/季/集，
+    无日期返回 None（卡片不显示、不编造）。"""
+    raw = (detail or {}).get('next_episode_to_air') \
+        or (detail or {}).get('next_episode')
+    if not isinstance(raw, dict):
+        return None
+    air = str(raw.get('air_date') or raw.get('airDate') or '')[:10]
+    if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', air):
+        return None
+    return {'air_date': air,
+            'season': _ep_int(raw.get('season_number')
+                              or raw.get('season')) or None,
+            'episode': _ep_int(raw.get('episode_number')
+                               or raw.get('episode')) or None}
+
+
 def _tmdb_detail(context, sub, fetch):
     """经本体详情接口读 TMDB 状态/总季/总集，缓存 6 小时到
     data_dir（列表页/心跳不反复打接口）；读不到用旧缓存，
@@ -1864,6 +1881,7 @@ def _tmdb_detail(context, sub, fetch):
     key = 'tv:%d' % tmdb
     ent = cache.get(key) if isinstance(cache.get(key), dict) else {}
     if ent.get('detail') and 'seasons' in ent['detail'] \
+            and 'next_episode' in ent['detail'] \
             and time.time() - (ent.get('at') or 0) < 21600:
         return ent['detail']
     try:
@@ -1876,6 +1894,7 @@ def _tmdb_detail(context, sub, fetch):
         return ent.get('detail') or {}
     keep = {k: detail.get(k) for k in (
         'status', 'number_of_seasons', 'number_of_episodes')}
+    keep['next_episode'] = _next_episode(detail)
     keep['seasons'] = [
         {'season_number': _ep_int(e.get('season_number'), 999),
          'episode_count': _ep_int(e.get('episode_count'))}
@@ -5590,6 +5609,25 @@ def _list_subs(params, context):
         _save_json_locked(cache_path, poster_cache)
     except Exception:
         pass
+    # 下次官方更新：TMDB next_episode_to_air（6 小时缓存），
+    # 已过期（早于昨天，容时区差）不显示；读不到不挡列表
+    import datetime as _dt
+    _floor = (_dt.date.today() - _dt.timedelta(days=1)).isoformat()
+    def _next_of(s):
+        try:
+            if (s.get('media_type') or s.get('entity_type')) == 'movie':
+                return s['id'], None
+            ne = _tmdb_detail(
+                context, s,
+                lambda p: _page_req(params, p, timeout=3)
+            ).get('next_episode')
+            if ne and str(ne.get('air_date') or '') >= _floor:
+                return s['id'], ne
+        except Exception:
+            pass
+        return s['id'], None
+    with _TPE(max_workers=4) as ex:
+        next_eps = dict(ex.map(_next_of, subs))
     out = []
     for s in subs:
         # 与追更一致：旧订阅无规则才补默认网盘，全停用不显示假目标
@@ -5639,6 +5677,7 @@ def _list_subs(params, context):
             'season': (s.get('metadata') or {}).get('season'),
             'interval_minutes': s.get('interval_minutes'),
             'next_check_at': s.get('next_check_at'),
+            'next_episode': next_eps.get(s['id']),
             'poster_url': poster, 'targets': targets,
             'pending': pending.get(s['id'], 0),
             'finished_stopped': bool(

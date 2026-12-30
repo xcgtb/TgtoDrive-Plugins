@@ -595,3 +595,14 @@ details.cd-cands{margin-top:8px}details.cd-cands>summary{cursor:pointer;font-siz
 .cd-badge{font-size:11px}
 .cd-meta{font-size:11px}
 }
+
+/* v1.10.71 菜单不被卡片裁切 + 下次更新一行 */
+.cd-card{position:relative;overflow:visible}
+.cd-card:has(.cd-menu:not([hidden])){z-index:30}
+.cd-poster{border-radius:20px 20px 0 0}
+.cd-menu{z-index:60;max-width:calc(100vw - 24px)}
+.cd-next-ep{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:640px){
+.cd-poster{border-radius:14px 14px 0 0}
+.cd-next-ep{font-size:11px;margin-top:4px}
+}
