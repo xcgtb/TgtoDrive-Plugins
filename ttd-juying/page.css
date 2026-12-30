@@ -154,3 +154,4 @@ background:color-mix(in srgb,var(--ttd-text,#e2e8f0) 25%,transparent)}
 .sp-details{margin-top:8px;padding-top:8px;border-top:1px solid var(--sp-line)}
 .sp-details summary{cursor:pointer;font-weight:600;padding:2px 0;font-size:14px}
 .sp-details div{padding:2px 0;color:var(--ttd-sub);font-size:13.5px}
+.sp-bot-hint{margin:10px 0 0;font-size:12px;line-height:1.5;color:var(--sp-muted,#8a8f98)}
