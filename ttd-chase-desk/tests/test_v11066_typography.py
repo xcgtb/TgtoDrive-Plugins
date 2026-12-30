@@ -24,8 +24,8 @@ class T(unittest.TestCase):
   self.assertIn('min-height:100dvh', css)  # 全屏不回小框
  def test_version_and_manual_save_kept(self):
   j = json.loads((root/'plugin.json').read_text())
-  self.assertEqual(j['version'], '1.10.67')
-  self.assertTrue((root/'README.md').read_text().startswith('# 追更订阅 v1.10.67'))
+  self.assertEqual(j['version'], '1.10.68')
+  self.assertTrue((root/'README.md').read_text().startswith('# 追更订阅 v1.10.68'))
   js = (root/'page.js').read_text()
   self.assertIn('cd-save-bar', js)
   self.assertNotIn('requestSubmit', js)  # 手动保存防误触不回退
