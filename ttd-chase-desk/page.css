@@ -324,6 +324,24 @@ html{scroll-padding-bottom:132px}
 .cd-hist-filters{display:flex;gap:8px;flex-wrap:wrap;margin:0 2px 12px}
 .cd-chip{border:1px solid var(--cd-line);background:var(--cd-surface);color:var(--ttd-sub);border-radius:999px;padding:7px 14px;font-size:13.5px;cursor:pointer}
 .cd-chip.on{color:#fff;background:var(--cd-primary,#2563eb);border-color:transparent}
+.cd-ledger-nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:3px;padding:4px;background:var(--cd-surface);border:1px solid var(--cd-line);border-radius:14px;margin-bottom:12px}
+.cd-ledger-nav button{cursor:pointer;min-width:0;padding:7px 0;border:0;border-radius:10px;background:transparent;color:var(--ttd-sub);font:inherit;font-size:13px;line-height:1.35}
+.cd-ledger-nav small{display:block;font-size:12px;margin-top:2px;font-variant-numeric:tabular-nums}
+.cd-ledger-nav [aria-pressed=true]{background:var(--cd-primary-soft);color:var(--cd-primary);font-weight:700}
+.cd-entries{display:grid;gap:10px}
+.cd-entry{padding:13px 15px;background:var(--cd-surface);border:1px solid var(--cd-line);border-radius:16px;min-width:0;color:var(--ttd-sub);font-size:13px;overflow-wrap:anywhere}
+.cd-entry header,.cd-entry-title{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.cd-entry header span{font-weight:650;color:var(--cd-primary)}
+.cd-entry time{font-size:12px;font-variant-numeric:tabular-nums}
+.cd-entry-title{margin:4px 0}
+.cd-entry-title strong{font-size:16px;line-height:1.4;color:var(--ttd-text)}
+.cd-entry-title span{flex:none;font-weight:600}
+.cd-entry .good{color:var(--ttd-success,#22a777)}
+.cd-entry .warn,.cd-entry-hint{color:var(--ttd-warning,#db8c29)}
+.cd-entry-points,.cd-entry-hint{margin-top:4px}
+.cd-ledger-note{margin:12px 2px;font-size:12px;color:var(--ttd-sub)}
+.cd-ledger-more{display:block;margin:14px auto}
+@media(max-width:430px){.cd-hist-filters{gap:5px}.cd-hist-filters .cd-chip{padding:7px clamp(5px,2.3vw,10px);font-size:13px}}
 .cd-cands{display:grid;gap:8px;margin-top:4px}
 .cd-cands-t{font-weight:700;font-size:13.5px}
 .cd-cand{display:grid;gap:3px;padding:9px 11px;border:1px solid var(--cd-line);border-radius:12px}

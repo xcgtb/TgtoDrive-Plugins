@@ -248,6 +248,8 @@ function groupConsecutive(list, pred) {
 }
 
 let histFilter = 'all';
+let ledgerSource = '全部';
+let ledgerLimit = 20;
 let histSub = null; // 点海报指定剧集：{id, title}，只看该剧记录
 function histMatchesSub(it) {
   if (!histSub) return true;
@@ -264,6 +266,8 @@ function openSubHistory(id) {
   const x = ((data && data.subs) || []).find((v) => v.id === id);
   if (!x) return;
   histSub = { id: x.id, title: x.title };
+  ledgerSource = '全部';
+  ledgerLimit = 20;
   histFilter = 'all';
   const btn = root.querySelector('[data-tab="history"]');
   if (btn) btn.click();
@@ -369,8 +373,8 @@ function histSummary(it) {
     ? st.summary + ' · 部分失败' : st.summary;
   if (it.kind === 'ledger') {
     const e = it.ledger || {};
-    return (e.transferred ? '已转存' : '待转存') + ' · ' +
-      (e.points || 0) + '分';
+    return (e.state || (e.transferred ? '已转存' : '待转存')) + ' · ' +
+      (e.charge || (e.points || 0) + '分');
   }
   if (it.kind === 'body') {
     return [STATUS[it.status] || it.status || '',
@@ -406,8 +410,8 @@ function histDetail(it, titles, types, histKey) {
         : 'E' + e.episode) : '集数未知';
     rows.push([esc('栖影'),
       esc([DISKS[e.target] || e.target || '—', ep].join(' · ')),
-      esc((e.points || 0) + '分'),
-      resultCell(e.transferred ? '已转存' : '待转存', '')]);
+      esc(e.charge || (e.points || 0) + '分'),
+      resultCell(e.state || (e.transferred ? '已转存' : '待转存'), '')]);
   };
   const candBlocks = [];
   const addBody = (b) => {
@@ -493,6 +497,49 @@ function histDetail(it, titles, types, histKey) {
   if (!html) html = '<div class="cd-notes">' + esc(histSummary(it)) + '</div>';
   return html;
 }
+function resourceLedgerHtml(h) {
+  // 仅切换本次 history 已返回的公开字段，不重新查源或触发转存。
+  const rows = (h.resource_ledger || []).filter((row) => !histSub ||
+    (row.subscription_id != null ? String(row.subscription_id) === String(histSub.id)
+      : row.title === histSub.title));
+  const sources = ['全部', 'Re0', '栖影', '聚影', '盘搜'];
+  const selected = rows.filter((row) => ledgerSource === '全部' || row.source === ledgerSource);
+  let html = '<div class="cd-ledger-nav" role="group" aria-label="资源来源">' +
+    sources.map((name) => {
+      const count = name === '全部' ? rows.length : rows.filter((r) => r.source === name).length;
+      return '<button type="button" data-ledger-source="' + name +
+        '" aria-pressed="' + (ledgerSource === name) + '">' + name +
+        '<small>' + count + '</small></button>';
+    }).join('') + '</div>';
+  if (h.body_history_unavailable && ['全部', 'Re0'].includes(ledgerSource)) {
+    html += '<p class="cd-ledger-note">本体历史暂时读取不完整，Re0 记录可能缺失。</p>';
+  }
+  if (!selected.length) {
+    return html + '<div class="cd-empty">暂无' +
+      (ledgerSource === '全部' ? '资源' : esc(ledgerSource)) + '记录</div>';
+  }
+  html += '<div class="cd-entries">' + selected.slice(0, ledgerLimit).map((row) => {
+    const good = ['已转存', '已提交离线'].includes(row.status);
+    const tone = good ? 'good' : /失败|限流|冷静|待核对/.test(row.status) ? 'warn' : '';
+    const meta = [row.episode, row.quality, row.method, DISKS[row.target] || row.target]
+      .filter(Boolean).join(' · ');
+    const hint = [row.reason !== row.status && row.reason,
+      row.retry_at && ('建议重试 ' + fmtTime(row.retry_at))].filter(Boolean).join(' · ');
+    return '<article class="cd-entry"><header><span>' + esc(row.source) +
+      '</span><time>' + esc(fmtTime(row.at) || '时间未知') + '</time></header>' +
+      '<div class="cd-entry-title"><strong>' + esc(row.title) + '</strong>' +
+      '<span class="' + tone + '">' + esc(row.status) + '</span></div>' +
+      (meta ? '<div>' + esc(meta) + '</div>' : '') +
+      (row.points ? '<div class="cd-entry-points">' + esc(row.points) + '</div>' : '') +
+      (hint ? '<div class="cd-entry-hint">' + esc(hint) + '</div>' : '') + '</article>';
+  }).join('') + '</div>';
+  if (selected.length > ledgerLimit) {
+    html += '<button type="button" class="cd-chip cd-ledger-more" data-ledger-more>再看 ' +
+      Math.min(20, selected.length - ledgerLimit) + ' 条</button>';
+  }
+  return html + '<p class="cd-ledger-note">每个来源最多显示最近 40 条。实际扣分以平台回执为准。</p>';
+}
+
 function renderHistory(h) {
   const chev = '<span class="cd-chev">›</span>';
   let items = h.items || [];
@@ -511,7 +558,7 @@ function renderHistory(h) {
       .sort((a, b) => (new Date(b.at) || b.at || 0) - (new Date(a.at) || a.at || 0));
   }
   const filters = [['all', '全部'], ['changed', '有转存/失败'],
-    ['quiet', '无新集'], ['ledger', '栖影账本']];
+    ['quiet', '无新集'], ['ledger', '资源账本']];
   const isHeartbeatOnly = (it) => {
     if (it.kind !== 'chase' || it.changed) return false;
     const st = it.stats || {};
@@ -522,10 +569,8 @@ function renderHistory(h) {
   };
   const matched = items.filter((it) => !isHeartbeatOnly(it))
     .filter(histMatchesSub);
-  const shown = (histFilter === 'ledger'
-    ? matched.filter((it) => it.kind === 'ledger')
-    : mergeHistRounds(matched)).filter((it) =>
-    histFilter === 'all' || histFilter === 'ledger' ? true
+  const shown = histFilter === 'ledger' ? [] : mergeHistRounds(matched).filter((it) =>
+    histFilter === 'all' ? true
     : histFilter === 'changed' ? it.changed
     : !it.changed);
   let html = '<div class="cd-sec">追更记录' +
@@ -536,7 +581,9 @@ function renderHistory(h) {
       '<button type="button" class="cd-chip' +
       (histFilter === f[0] ? ' on' : '') + '" data-hist-filter="' + f[0] +
       '">' + f[1] + '</button>').join('') + '</div>';
-  if (!shown.length) {
+  if (histFilter === 'ledger') {
+    html += resourceLedgerHtml(h);
+  } else if (!shown.length) {
     html += '<div class="cd-empty">' + (histSub
       ? '《' + esc(histSub.title) + '》还没有符合的追更记录，点上方「✕ 全部」看全部。'
       : '还没有追更记录，定时心跳或手动运行后会出现在这里。') + '</div>';
@@ -604,6 +651,18 @@ function renderHistory(h) {
     }
   }
   $('#cd-main').innerHTML = html;
+  root.querySelectorAll('[data-ledger-source]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      ledgerSource = btn.dataset.ledgerSource;
+      ledgerLimit = 20;
+      renderHistory(h);
+    });
+  });
+  const more = root.querySelector('[data-ledger-more]');
+  if (more) more.addEventListener('click', () => {
+    ledgerLimit += 20;
+    renderHistory(h);
+  });
   const clearBtn = root.querySelector('[data-hist-clear]');
   if (clearBtn) clearBtn.addEventListener('click', () => {
     histSub = null;
@@ -612,6 +671,8 @@ function renderHistory(h) {
   root.querySelectorAll('[data-hist-filter]').forEach((btn) => {
     btn.addEventListener('click', () => {
       histFilter = btn.dataset.histFilter;
+      ledgerSource = '全部';
+      ledgerLimit = 20;
       if (historyData) renderHistory(historyData);
     });
   });

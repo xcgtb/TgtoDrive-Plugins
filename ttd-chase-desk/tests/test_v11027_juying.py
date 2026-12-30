@@ -67,10 +67,24 @@ class Juying(Case):
             self.assertEqual('ab12', tr[0]['password'])
             self.assertIn('聚影·《嫁金钗》', msg)
             led = json.loads(Path(td, 'juying_ledger.json').read_text())
+            row = next(iter(led.values()))
+            self.assertGreater(row['at'], 0)
+            self.assertEqual(row['quality'], '2160p')
             self.assertTrue(led['17|115|https://115.com/s/jy20']['transferred'])  # v1.10.33 复合键
             # 第二轮账本防重复
             msg2, tr2, _ = self.run_chase(td, [jy(20, password='ab12')])
             self.assertEqual([], tr2, msg2)
+
+    def test_cooldown_is_not_missing_key_or_transfer(self):
+        with tempfile.TemporaryDirectory() as td:
+            msg, transfers, _ = self.run_chase(
+                td, jy_err={'error_code': 'api_key_cooldown', 'retry_after': 90})
+            self.assertFalse(transfers)
+            self.assertIn('冷静期', msg)
+            event = json.loads(Path(td, 'resource_issues.json').read_text())[0]
+            self.assertEqual(event['status'], '冷静期')
+            self.assertEqual(event['retry_at'] - event['at'], 90)
+            self.assertFalse(Path(td, 'juying_ledger.json').exists())
 
     def test_guangya_domain(self):
         with tempfile.TemporaryDirectory() as td:
