@@ -2,11 +2,11 @@
   "schema_version": 1,
   "id": "ttd-pansou",
   "name": "盘搜 PanSou",
-  "version": "0.2.24",
+  "version": "0.2.25",
   "author": "β",
   "entry": "plugin.py",
   "timeout": 30,
-  "description": "盘搜资源接入影视探索和侧边栏，检索115/123/光鸭/磁力/ED2K并转存；机器人 /pansou 先 TMDB 匹配再搜索，匹配不到按片名搜。",
+  "description": "盘搜资源接入影视探索和侧边栏，检索115/123/光鸭/磁力/ED2K并转存。",
   "inputs": [
     {
       "name": "enable_115",
@@ -60,17 +60,7 @@
       "id": "pansou",
       "label": "盘搜",
       "search": true,
-      "resolve": true,
-      "commands": [
-        {
-          "command": "pansou",
-          "label": "盘搜搜索"
-        }
-      ],
-      "default_message_limits": {
-        "single": 0,
-        "daily": 0
-      },
+      "resolve": false,
       "icon": "plugin://icons/pansou.png"
     }
   ],
