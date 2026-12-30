@@ -96,8 +96,9 @@ class HandleCommand(unittest.TestCase):
         self.assertTrue(all(m == "GET" for m, _ in calls))
 
     def test_command_empty_and_unknown_and_unauthorized(self):
-        self.assertEqual(plugin.handle_command("hdhaven", "  ", self.ctx),
-                         {"items": []})
+        result = plugin.handle_command("hdhaven", "  ", self.ctx)
+        self.assertEqual(result["items"], [])
+        self.assertIn("/hdhaven 庆余年", result["summary"])
         with self.assertRaises(ValueError):
             plugin.handle_command("other", "作品甲", self.ctx)
         ctx = {"data_dir": self.tmp.name, "params": {},

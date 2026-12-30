@@ -70,9 +70,9 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
     def test_empty_args_and_unknown_command(self):
-        self.assertEqual(
-            plugin.handle_command("juying", "  ", self.ctx()),
-            {"items": []})
+        result = plugin.handle_command("juying", "  ", self.ctx())
+        self.assertEqual(result["items"], [])
+        self.assertIn("/juying 庆余年", result["summary"])
         self.assertEqual(self.calls, [])
         with self.assertRaises(ValueError):
             plugin.handle_command("hdhaven", "测试片", self.ctx())

@@ -833,17 +833,52 @@ function renderHistory(h) {
 
 // ---------- 设置 / 编辑 / 新增 / 删除 ----------
 let providers = null;
+let modalOpener = null;
+const overlay = $('#cd-modal');
+function fitModal() {
+  const view = window.visualViewport;
+  if (overlay.hidden || !view || view.scale !== 1) return;
+  overlay.style.setProperty('--cd-top', view.offsetTop + 'px');
+  overlay.style.setProperty('--cd-height', view.height + 'px');
+  overlay.classList.toggle('cd-keyboard', window.innerHeight - view.height > 100);
+}
 function modal(title, body, foot) {
+  if (overlay.hidden) {
+    modalOpener = root.activeElement || document.activeElement;
+    for (const sibling of overlay.parentElement.children) {
+      if (sibling !== overlay) sibling.inert = true;
+    }
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', fitModal);
+      window.visualViewport.addEventListener('scroll', fitModal);
+    }
+  }
   $('#cd-modal-title').textContent = title;
   $('#cd-modal-body').innerHTML = body;
   $('#cd-modal-foot').innerHTML = foot || '';
-  $('#cd-modal').hidden = false;
+  overlay.hidden = false;
+  fitModal();
+  $('#cd-modal-body').scrollTop = 0;
+  $('#cd-modal-close').focus({preventScroll: true});
 }
 function closeModal() {
-  $('#cd-modal').hidden = true;
+  if (overlay.hidden) return;
+  overlay.hidden = true;
+  if (window.visualViewport) {
+    window.visualViewport.removeEventListener('resize', fitModal);
+    window.visualViewport.removeEventListener('scroll', fitModal);
+  }
+  for (const sibling of overlay.parentElement.children) {
+    if (sibling !== overlay) sibling.inert = false;
+  }
+  if (modalOpener && modalOpener.isConnected) modalOpener.focus({preventScroll: true});
+  modalOpener = null;
   searchSeq++; // 作废未回来的搜索结果，关弹窗后不再回填
   if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
 }
+overlay.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); closeModal(); }
+});
 $('#cd-modal-close').addEventListener('click', closeModal);
 $('#cd-modal').addEventListener('click', (e) => {
   if (e.target === $('#cd-modal')) closeModal();

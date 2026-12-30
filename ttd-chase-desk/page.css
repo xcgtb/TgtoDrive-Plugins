@@ -134,11 +134,26 @@ html,body{margin:0;padding:0;width:100%;max-width:none}
 
 /* ---- 弹窗 / 表单 ---- */
 .cd-modal{position:fixed;inset:0;background:rgba(0,0,0,.55);backdrop-filter:blur(3px);
-  display:flex;align-items:flex-start;justify-content:center;padding:24px 12px;z-index:50;overflow:auto}
+  display:flex;align-items:center;justify-content:center;padding:24px 12px;z-index:90;
+  overflow:hidden;overscroll-behavior:none;top:var(--cd-top,0);bottom:auto;
+  height:100vh;height:var(--cd-height,100dvh)}
+html:has(#cd-modal:not([hidden])),body:has(#cd-modal:not([hidden])){
+  overflow:hidden;overscroll-behavior:none}
 .cd-modal[hidden]{display:none}
 .cd-modal-box{background:var(--ttd-bg,#0b1220);color:var(--ttd-text);
   border:1px solid var(--cd-line);border-radius:20px;max-width:640px;width:100%;
+  display:flex;flex-direction:column;min-width:0;max-height:100%;overflow:hidden;
   padding:22px;font-size:15px;box-shadow:0 24px 60px rgba(0,0,0,.45)}
+.cd-modal-head,.cd-modal-foot{flex:none;touch-action:manipulation}
+.cd-modal-foot:empty{display:none}
+#cd-modal-body{min-height:0;min-width:0;overflow:auto;overflow-x:hidden;
+  overscroll-behavior:contain;touch-action:pan-y pinch-zoom;overflow-wrap:anywhere;
+  padding:3px;scroll-padding-block:12px}
+#cd-modal-body .cd-form,#cd-modal-body .cd-field,#cd-modal-body .cd-form label{
+  min-width:0;grid-template-columns:minmax(0,1fr)}
+#cd-modal-body :is(input,select,button){min-width:0;max-width:100%}
+#cd-modal-body .cd-segmented button{white-space:normal}
+#cd-modal-body input,#cd-modal-body select{font-size:16px}
 .cd-modal-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}
 .cd-modal-head b{font-size:18px}
 .cd-modal-foot{display:flex;gap:8px;justify-content:flex-end;margin-top:18px;flex-wrap:wrap}
@@ -202,7 +217,9 @@ html,body{margin:0;padding:0;width:100%;max-width:none}
 .cd-poster,.cd-skel-poster{width:62px;border-radius:10px}
 .cd-title{font-size:16px}
 .cd-card-actions .cd-btn{padding:7px 12px}
-.cd-modal{padding:12px 8px}
+.cd-modal{padding:12px 8px calc(86px + env(safe-area-inset-bottom,0px))}
+.cd-modal.cd-keyboard{padding-block:8px}
+.cd-modal-foot .cd-btn{flex:1 1 0}
 .cd-modal-box{padding:18px 16px;border-radius:18px}
 #cd-settings-form{padding:16px}
 }
@@ -750,3 +767,10 @@ details.cd-cands{margin-top:8px}details.cd-cands>summary{cursor:pointer;font-siz
 }
 .cd-unassigned{margin-top:14px}
 .cd-unassigned>summary{font-size:13px;color:var(--ttd-sub);cursor:pointer;padding:10px 0}
+
+@media(max-height:480px){
+  .cd-modal{padding-block:6px}
+  .cd-modal-box{padding-block:10px}
+  .cd-modal-head{margin-bottom:6px}
+  .cd-modal-foot{margin-top:8px}
+}

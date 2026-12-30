@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.82"
+__version__ = "1.10.83"
 import contextlib
 import fcntl
 import logging

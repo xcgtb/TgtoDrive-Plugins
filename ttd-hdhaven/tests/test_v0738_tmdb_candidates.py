@@ -14,7 +14,7 @@ class T(unittest.TestCase):
    out=m.handle_command("hdhaven","凡人修仙传",{"params":{}})
   self.assertEqual(seen,[106449,243224])
   self.assertEqual(len(out["items"]),20)
-  titles=[i["title"] for i in out["items"]]
-  self.assertTrue(any("凡人修仙传(2020)" in t for t in titles))
-  self.assertTrue(any("凡人修仙传(2025)" in t for t in titles))
+  self.assertIn("凡人修仙传(2020)",out["summary"])
+  self.assertIn("凡人修仙传(2025)",out["summary"])
+  self.assertTrue(all(i["title"].split(".")[0].isdigit() for i in out["items"]))
 if __name__=="__main__": unittest.main()

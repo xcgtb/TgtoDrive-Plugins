@@ -101,8 +101,8 @@ class AlignTest(unittest.TestCase):
         by_type = {it["resource_type"]: it for it in items}
         self.assertEqual(by_type["115"]["provider"], "115")
         self.assertEqual(by_type["guangya"]["provider"], "guangya")
-        self.assertEqual(by_type["guangya"]["url"],
-                         "https://jying.top/movie/7")  # 裸链接
+        self.assertEqual(len({i["url"] for i in items}), 4)
+        self.assertRegex(by_type["guangya"]["url"], r"^https://jying\.top/movie/7#[a-f0-9]{16}$")
         self.assertNotIn("password", by_type["guangya"])  # 命令条目不带提取码
         # 磁力/ED2K provider = 离线目标（设置 ed2k_target=guangya）
         self.assertEqual(by_type["magnet"]["provider"], "guangya")

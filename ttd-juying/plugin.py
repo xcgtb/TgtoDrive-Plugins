@@ -628,7 +628,8 @@ def _decode_slug(slug, params, context):
             key = _api_key(params, context)
             if not key:
                 return "", ""
-            resources = _fetch_resources(movie_id, key, context=context)
+            resources = _fetch_resources(movie_id, key, context=context,
+                                         deadline=time.time() + SEARCH_BUDGET)
             for r in resources:
                 if not isinstance(r, dict):
                     continue
@@ -1142,7 +1143,8 @@ def search_resources(query, params, context, keep_slug=False):
             items = [{k: v for k, v in i.items() if k != "slug"}
                      if isinstance(i, dict) else i for i in items]
         return {"items": items, **extra}
-    deadline = time.time() + SEARCH_BUDGET
+    deadline = (context or {}).get("_bot_deadline") or time.time() + SEARCH_BUDGET
+    bot_limit = (context or {}).get("_bot_limit") if keep_slug else None
     if not (context or {}).get("read_only"):
         _maybe_checkin(params, context, deadline=deadline)
 
@@ -1246,6 +1248,9 @@ def search_resources(query, params, context, keep_slug=False):
                     continue
                 seen.add(sig)
                 items.append(item)
+                if bot_limit and len(items) >= bot_limit:
+                    # 只取本页所需条目，截断结果不可覆盖影视探索的完整缓存。
+                    return _out(items)
                 if len(items) >= 100:
                     break
         except JuyingError as e:
@@ -1255,6 +1260,8 @@ def search_resources(query, params, context, keep_slug=False):
                     return _out(items[:100])
                 if stale is not None:
                     return _out(stale, stale=True)
+                raise
+            if bot_limit and not items and stale is None and pos == len(candidates) - 1:
                 raise
             failures += 1  # 单部失败不影响剩余候选，但结果不完整
             continue
@@ -1387,10 +1394,8 @@ def _tmdb_candidates(args):
         if year and cyear:
             if cyear == year:
                 score += 40
-            elif abs(int(cyear) - int(year)) <= 1:
-                score += 10
             else:
-                continue  # 年份明确冲突，同名翻拍不误选
+                continue  # 带年份只选该年作品，相邻年份也不选
         try:
             pop = float(row.get("popularity") or 0)
         except (TypeError, ValueError):
@@ -1449,35 +1454,100 @@ def _tmdb_query(args, source_id, match=None):
 
 
 
-def _bot_title(item, provider, query_title, media_type="", year=""):
-    """机器人按钮标题：本体已前缀「网盘 · 0积分」，这里不重复。
+def _bot_args(args):
+    """本体仅提供一层点选，原词检索和翻页通过命令参数完成。"""
+    text = str(args or "").strip()[:240]
+    raw = re.match(r"^原词(?:直搜)?\s*[:：]?\s+", text) or re.match(r"^原词(?:直搜)?\s*[:：]\s*", text)
+    if raw:
+        text = text[raw.end():]
+    page = re.search(r"\s+第\s*([1-5])\s*页$", text)
+    return (text[:page.start()].rstrip() if page else text,
+            bool(raw), int(page[1]) if page else 1)
 
-    只在资源类型与本体网盘不同（磁力/ED2K 离线到 115 等）时带类型。
-    """
-    labels = {"115": "115", "guangya": "光鸭", "123": "123",
-              "magnet": "磁力", "ed2k": "ED2K", "光鸭": "光鸭"}
-    rtype = str(item.get("resource_type") or item.get("pan_type") or "")
-    pan = labels.get(rtype) or labels.get(provider) or "资源"
-    name = str(item.get("movie_title") or query_title or "聚影资源").strip()
-    name = re.sub(r"\s+(?:19|20)\d{2}$", "", name)[:24]
-    if year and str(year) not in name:
-        name = "%s(%s)" % (name, year)
-    bits = []
-    mtype = str(media_type or item.get("media_type") or "").lower()
-    if mtype in ("tv", "series", "电视剧", "剧集"): bits.append("剧集")
-    elif mtype in ("movie", "film", "电影"): bits.append("电影")
-    if pan != (labels.get(provider) or ""): bits.append(pan)
-    bits.append(name)
+
+def _bot_width(text):
+    # Telegram 原生按钮不换行，预留本体「网盘 · 积分」前缀。
+    return sum(2 if unicodedata.east_asian_width(c) in "WFA" else 1
+               for c in text if not unicodedata.combining(c))
+
+
+def _bot_episode(text):
+    m = re.search(r"第\s*(\d{1,2})\s*季\s*第?\s*(\d{1,4})\s*集", text)
+    if m:
+        return "S%02dE%02d" % (int(m[1]), int(m[2]))
+    match = re.search(
+        r"(?<![A-Za-z0-9])(?:S\d{1,2})?E\d{1,4}(?:\s*[-~至]\s*(?:S\d{1,2})?E?\d{1,4})?(?!\d)"
+        r"|全\s*\d{1,4}\s*集|(?:第|更新至)\s*\d{1,4}(?:\s*[-~至]\s*\d{1,4})?\s*集",
+        text, re.I)
+    if match:
+        return re.sub(r"\s+", "", match[0]).upper()
+    return ""
+
+
+def _bot_title(item, provider, query_title, media_type="", year="", *, grouped=False):
+    """片名与集数在前；离线方式和报价提示始终保留，规格按剩余宽度取舍。"""
+    raw = item.get("movie_title") or query_title or "聚影资源"
+    clean = "".join(c for c in " ".join(str(raw).split())
+                    if unicodedata.category(c) not in ("Cc", "Cf"))
+    name, typed_year = _tmdb_parse_args(clean)
+    name = name or "资源"
     text = " ".join(str(item.get(k) or "") for k in ("title", "remark"))
-    ep = re.search(r"(?:S\d{1,2})?E\d{1,3}(?:\s*[-~]\s*E?\d{1,3})?|更新至\s*E\d{1,3}|全\d{1,3}集", text, re.I)
-    if ep: bits.append(ep.group(0).replace(" ", ""))
-    for v in [item.get("resolution")] + list(item.get("source_tags") or [])[:2]:
-        if v and str(v) not in bits: bits.append(str(v))
-    if item.get("size"): bits.append(str(item["size"]))
-    head = bits.index(name) + 1
-    return " · ".join(bits[:head]) + (" " + " ".join(bits[head:]) if len(bits) > head else "")
+    ep = _bot_episode(text)
+    kind = str(media_type or item.get("media_type") or "").lower()
+    movie = kind in ("movie", "film", "电影")
+    tv = kind in ("tv", "series", "电视剧", "剧集")
+    y = str(year or item.get("year") or typed_year or "")
+    show_year = (grouped or movie or typed_year) and re.fullmatch(r"(?:19|20)\d{2}", y)
+    date = "(%s)" % y if show_year else ""
+    rtype = str(item.get("resource_type") or item.get("pan_type") or "").lower()
+    route = {"magnet": "磁力", "ed2k": "ED2K"}.get(rtype, "")
+    state = ""
+    res = str(item.get("resolution") or "").strip().lower()
+    if not res:
+        match = re.search(r"(?<!\d)(?:[248]k|(?:4320|2160|1080|720|480)p)\b", text, re.I)
+        res = match[0].lower() if match else ""
+    quality = {"2160p": "4K", "4320p": "8K", "4k": "4K", "8k": "8K",
+               "2k": "2K", "1080p": "1080p", "720p": "720p", "480p": "480p"}.get(res, "")
+    size = re.sub(r"\s+", "", str(item.get("size") or "")).upper()
+    if not re.fullmatch(r"\d+(?:\.\d+)?[KMGT](?:I?B)?", size):
+        size = ""
+    tags = item.get("source_tags") or []
+    if isinstance(tags, str):
+        tags = [tags]
+    extras = [size] + [str(t) for t in tags if re.fullmatch(
+        r"WEB[-.]?DL|WEBRip|BluRay|REMUX|HDR(?:10\+?)?|DV|DoVi|H\.?26[45]|HEVC|AV1", str(t), re.I)]
+    media = "电影" if movie else "剧集" if tv else ""
+    if not ep and media:
+        ep = media
 
-def _bot_items(result, query, params, context, title, cap=20):
+    def suffix():
+        specs = " ".join(v for v in (quality, route, state) if v)
+        return date + (" " + ep if ep else "") + (" · " + specs if specs else "")
+
+    # 先舍弃可选信息，年份、价态、离线方式不截半；集数范围不可截成错误的单集。
+    limit = 28
+    if _bot_width(suffix()) + min(8, _bot_width(name)) > limit:
+        quality = ""
+    if _bot_width(suffix()) + min(5, _bot_width(name)) > limit:
+        ep = ""
+    tail = suffix()
+    if _bot_width(name + tail) > limit:
+        while name and _bot_width(name + "…" + tail) > limit:
+            name = name[:-1]
+        name = name.rstrip() + "…"
+    label = name + tail
+    separator = " " if " · " in tail else " · "
+    for value in extras:
+        if not value or value.lower() in label.lower():
+            continue
+        candidate = label + separator + value
+        if _bot_width(candidate) <= limit:
+            label = candidate
+            separator = " "
+    return label
+
+
+def _bot_items(result, query, params, context, title, cap=20, *, grouped=False):
     """命令结果条目：待解析形态+短标题（类型·片名(年份) 集数规格），
     本体机器人只展示前 20 条，故 cap 默认 20；分组时每组限额。"""
     items = []
@@ -1508,12 +1578,58 @@ def _bot_items(result, query, params, context, title, cap=20):
         entry["title"] = _bot_title(entry, provider,
                                     query.get("title") or title,
                                     query.get("media_type"),
-                                    query.get("year"))
+                                    query.get("year"), grouped=grouped)
         items.append({**entry, "link_type": "resolve", "slug": slug,
                       "provider": provider, "target_provider": provider,
                       "unlock_points": 0, "points_known": True,
                       "price_state": "free", "is_unlocked": True})
     return items
+
+
+def _bot_numbered(items, keyword, site, cmd, page=1):
+    """学本体盘搜排版：正文编号列表写全，按钮编号+短规格。
+
+    本体插件协议只有一层资源按钮（点选直达转存），没有正文/网盘
+    页签/翻页/关闭按钮通道；summary/message 带盘搜式编号全文，
+    按钮编号与正文一一对应。按网盘分组排序、计数写进标题行，
+    翻页用命令参数「片名 第2页」。
+    """
+    labels = {"115": "115网盘", "guangya": "光鸭云盘", "123": "123网盘",
+              "magnet": "磁力", "ed2k": "ED2K"}
+    order = {"115": 0, "guangya": 1, "123": 2, "magnet": 3, "ed2k": 4}
+    def _pan(it):
+        r = str(it.get("resource_type") or it.get("pan_type") or "").lower()
+        return r if r in ("magnet", "ed2k") else str(it.get("provider") or "")
+    items = sorted(items, key=lambda it: order.get(_pan(it), 9))
+    counts = {}
+    for it in items:
+        counts[_pan(it)] = counts.get(_pan(it), 0) + 1
+    tabs = " ".join("%s(%d)" % (labels.get(k, k or "资源"), v)
+                    for k, v in sorted(counts.items(),
+                                       key=lambda kv: order.get(kv[0], 9)))
+    lines = ["🔍 %s搜索结果 · %s" % (site, tabs),
+             "🎬 关键词：%s" % keyword,
+             "📄 第 %d 页 | 显示 1-%d / %d 条" % (page, len(items), len(items)),
+             "💡 点对应编号按钮转存；翻页 /%s %s 第%d页；"
+             "带年份选片 /%s 片名 2026；原词直搜 /%s 原词 片名"
+             % (cmd, keyword, page + 1, cmd, cmd)]
+    for i, it in enumerate(items, 1):
+        full = str(it.get("title") or "").strip()
+        pts = it.get("unlock_points")
+        state = "已解锁" if it.get("is_unlocked") else (
+            "价格未知" if it.get("points_known") is False
+            else "%s积分" % pts)
+        lines.append("%d. [%s] %s · %s" % (
+            i, labels.get(_pan(it), "资源"), full, state))
+        short = re.findall(
+            r"全\d{1,4}集|更新至\d{1,4}集|S\d{1,2}E\d{1,4}(?:-E?\d{1,4})?"
+            r"|4K|8K|1080p|720p|磁力|ED2K|剧集|电影", full, re.I)
+        seen, bits = set(), []
+        for b in short:
+            if b.lower() not in seen:
+                seen.add(b.lower()); bits.append(b)
+        it["title"] = "%d. %s" % (i, " ".join(bits[:3]) or "转存")
+    return items, "\n".join(lines)
 
 
 def handle_command(command, args, context):
@@ -1528,9 +1644,10 @@ def handle_command(command, args, context):
     """
     if str(command or "").strip().lower() != "juying":
         raise ValueError("未知命令：%s" % command)
-    title = str(args or "").strip()[:240]
+    title, raw, page = _bot_args(args)
     if not title:
-        return {"items": []}
+        hint = "请输入片名，例如 /juying 庆余年。也可加年份或使用 /juying 原词 庆余年。"
+        return {"items": [], "message": hint, "summary": hint}
     context = dict(context or {})
     context["read_only"] = True
     context["max_points"] = 0
@@ -1539,8 +1656,11 @@ def handle_command(command, args, context):
     if not _api_key(params, context):
         return {"items": [], "error_code": "unauthorized",
                 "error": KEY_HINT, "message": KEY_HINT, "summary": KEY_HINT}
-    cands = _tmdb_candidates(title)
+    # TMDB、同名候选、翻页与重试共用整条命令的时间预算。
+    deadline = time.time() + SEARCH_BUDGET
+    cands = [] if raw else _tmdb_candidates(title)
     groups = _tmdb_ambiguous(title, cands)
+    show_year = bool(groups or _tmdb_parse_args(title)[1])
     if groups:
         queries = [_tmdb_query(title, context.get("source_id") or "juying",
                                match=g) for g in groups]
@@ -1552,8 +1672,14 @@ def handle_command(command, args, context):
                                match={})]
     # match={} 表示已查 TMDB 无命中，不再重复打接口、按片名直搜
     items, seen, first_err = [], set(), None
-    per = max(1, 20 // len(queries)) if len(queries) > 1 else 20
-    for query in queries:
+    per = 20 // len(queries)
+    offset = (page - 1) * per
+    for pos, query in enumerate(queries):
+        now = time.time()
+        if now >= deadline:
+            break
+        context["_bot_deadline"] = now + (deadline - now) / (len(queries) - pos)
+        context["_bot_limit"] = offset + per
         try:
             result = search_resources(query, params, context, keep_slug=True)
         except JuyingError as e:
@@ -1564,14 +1690,24 @@ def handle_command(command, args, context):
             if not items:
                 return result
             continue
-        for entry in _bot_items(result, query, params, context, title, per):
+        entries = _bot_items(result, query, params, context, title,
+                             offset + per, grouped=show_year)
+        for entry in entries[offset:]:
             k = entry.get("slug") or entry.get("url")
             if k in seen:
                 continue
             seen.add(k)
             items.append(entry)
     if items:
-        return {"items": items[:20]}
+        # 同一影片多个选项指向相同详情页，避免本体按 URL 合并按钮。
+        links = [it.get("url") for it in items]
+        for it in items:
+            link = it.get("url") or ""
+            if link.startswith("https://jying.top/movie/") and links.count(link) > 1:
+                it["url"] = link + "#" + hashlib.sha256(it["slug"].encode()).hexdigest()[:16]
+        numbered, text = _bot_numbered(items[:20], title, "聚影",
+                                       "juying", page)
+        return {"items": numbered, "summary": text, "message": text}
     if first_err is not None:
         e = first_err
         code = str(e.code or "")
@@ -1580,7 +1716,11 @@ def handle_command(command, args, context):
             msg = "聚影 API Key 无效或已停用，请在插件设置里更新 Key。"
             return {"items": [], "error_code": "unauthorized",
                     "error": msg, "message": msg, "summary": msg}
-        if code in ("api_key_cooldown", "busy", "429", "rate_limited"):
+        if code in ("NETWORK", "business_error") or code.startswith("HTTP_5"):
+            msg = "聚影暂时未能返回结果，请稍后重试，或用 /juying 原词 " + title[:50]
+            return {"items": [], "error_code": "search_failed",
+                    "error": msg, "message": msg, "summary": msg}
+        if code in ("api_key_cooldown", "busy", "429", "rate_limited", "too_many_requests", "HTTP_429"):
             left = _cooldown_left(context, _api_key(params, context))
             msg = ("聚影正处于冷静期/限流保护，还需等待约 %s 分钟，"
                    "未发请求、未转存。" % max(1, (left + 59) // 60)
@@ -1607,7 +1747,8 @@ def resolve_resource(item, action, context):
     if not url:
         url = str(item.get("url") or item.get("share_url")
                   or item.get("link") or "").strip()
-    if not url:
+    if not url or _host_of(url) in ("jying.top", "www.jying.top"):
+        # 站内影片页仅用于展示，解析失败时不可把它当作网盘分享。
         if str(item.get("slug") or "").strip().startswith("j1."):
             _require_key(params, context)
         raise RuntimeError("资源链接缺失，重新检索再转存。")
