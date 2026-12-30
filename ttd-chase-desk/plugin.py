@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.86"
+__version__ = "1.10.87"
 import contextlib
 import fcntl
 import logging
@@ -1780,7 +1780,7 @@ def _mark_stopped(stopped, sid, season, ep=None):
     import time
     key = (sid, _season_key(season))
     if key in stopped:
-        if ep and not (stopped[key] or {}).get('ep'):
+        if ep and ep > (_ep_int((stopped[key] or {}).get('ep')) or 0):
             stopped[key] = {**(stopped[key] or {}), 'ep': ep}
             return True
         return False
@@ -1880,33 +1880,160 @@ def _tmdb_covered(episodes, sid, season, count):
     return False
 
 
-def _tmdb_stops(sub, episodes, detail):
+def _tmdb_last_episode(detail):
+    """TMDB 末集归一化 {air_date,season,episode}：认
+    last_episode_to_air/last_episode/last_air_date，缺失返回 None。"""
+    detail = detail if isinstance(detail, dict) else {}
+    for key in ('last_episode_to_air', 'last_episode'):
+        raw = detail.get(key)
+        if isinstance(raw, dict):
+            got = _next_episode({'next_episode_to_air': raw})
+            if got:
+                return got
+    air = str(detail.get('last_air_date') or '')[:10]
+    if re.fullmatch(r'\d{4}-\d{2}-\d{2}', air):
+        return {'air_date': air, 'season': None, 'episode': None}
+    return None
+
+
+def _tmdb_air_age_days(detail, today=None):
+    """末集播出距今天数；无日期/解析不了返回 None。"""
+    import datetime
+    last = _tmdb_last_episode(detail)
+    if not last:
+        return None
+    try:
+        air = datetime.date.fromisoformat(last['air_date'])
+        if today is None:
+            today = datetime.date.today()
+        elif isinstance(today, str):
+            today = datetime.date.fromisoformat(today[:10])
+        return (today - air).days
+    except Exception:
+        return None
+
+
+def _tmdb_true_finished(detail, season=None, count=None, today=None):
+    """TMDB 未标 Ended 的真完结：末集就是该季/整剧最后一集、
+    播出已满 7 天、且没有下一集排期。拿不准一律 False。"""
+    detail = detail if isinstance(detail, dict) else {}
+    nxt = _next_episode(detail)
+    if nxt:
+        import datetime
+        try:
+            _today = today if isinstance(today, datetime.date) \
+                else datetime.date.fromisoformat(str(today)[:10]) \
+                if today else datetime.date.today()
+        except Exception:
+            _today = datetime.date.today()
+        if nxt['air_date'] >= _today.isoformat():
+            return False
+        if count and (nxt.get('episode') or 0) > count:
+            return False
+    last = _tmdb_last_episode(detail)
+    if not last:
+        return False
+    if season and last.get('season') and last['season'] != season:
+        return False
+    if count and last.get('episode') and last['episode'] < count:
+        return False
+    age = _tmdb_air_age_days(detail, today)
+    return age is not None and age >= 7
+
+
+def _tmdb_all_covered(sub, episodes, detail):
+    """各季（或指定季）是否无缺口集齐 TMDB 集数；返回总集数或 0。"""
+    counts = _tmdb_season_counts(detail)
+    total_seasons = _ep_int(detail.get('number_of_seasons')) or (
+        max(counts) if counts else 0)
+    eps_total = _ep_int(detail.get('number_of_episodes')) or (
+        sum(counts.values()) if counts else 0)
+    want = _season_key(((sub or {}).get('metadata') or {}).get('season'))
+    sid = (sub or {}).get('id')
+    if counts and total_seasons:
+        seasons = [want] if want else list(range(1, total_seasons + 1))
+        if all(x in counts and _tmdb_covered(
+                episodes, sid, x, counts[x]) for x in seasons):
+            return counts[want] if want else eps_total
+        return 0
+    if eps_total and _tmdb_covered(
+            episodes, sid, want or 1, eps_total):
+        return eps_total
+    return 0
+
+
+def _tmdb_pending_finish(sub, episodes, detail, today=None):
+    """已集齐但 TMDB 未标完结、末集播出未满 7 天：卡片明示
+    「已集齐，待 TMDB 标完结」，不提前停、也不装作还在追新。"""
+    detail = detail if isinstance(detail, dict) else {}
+    if str(detail.get('status') or '').strip().lower() in (
+            'ended', 'canceled', 'cancelled'):
+        return False
+    if not _tmdb_all_covered(sub, episodes, detail):
+        return False
+    if _tmdb_true_finished(detail, today=today):
+        return False
+    nxt = _next_episode(detail)
+    if nxt and nxt['air_date'] >= (
+            str(today)[:10] if today else
+            __import__('datetime').date.today().isoformat()):
+        return False
+    return True
+
+
+def _reactivate_stopped(sub, stopped, detail):
+    """TMDB 总集/该季集数变大（加集/新季）自动恢复追更：
+    停止账本记的 ep 是停止时总集数，现集数更大就删该停止项。
+    返回是否变化。"""
+    sid = (sub or {}).get('id')
+    counts = _tmdb_season_counts(detail)
+    total = _ep_int((detail or {}).get('number_of_episodes')) or (
+        sum(counts.values()) if counts else 0)
+    changed = False
+    for key in [k for k in (stopped or {}) if k[0] == sid]:
+        season = key[1]
+        recorded = _ep_int((stopped.get(key) or {}).get('ep'))
+        if not recorded:
+            continue
+        now_total = total if season is None else counts.get(season, 0)
+        if now_total and now_total > recorded:
+            stopped.pop(key, None)
+            changed = True
+    return changed
+
+
+def _tmdb_stops(sub, episodes, detail, today=None):
     """TMDB 每季对账停止清单 [(季或None整部, 集数)]：每季
     集数以 TMDB seasons[].episode_count 为权威，已转无缺口
-    齐到该季集数、且该季已是过去季（或整剧 Ended）才停
-    该季；最新季未完结不误停（TMDB 可能再加集）；整剧
-    Ended 且各季全齐才整停。无每季数据退回总集对账。"""
+    齐到该季集数、且该季已是过去季（或整剧 Ended/末集播出
+    满 7 天真完结）才停该季；最新季刚播完未满 7 天不误停
+    （TMDB 可能再加集，加集后 _reactivate_stopped 恢复）；
+    整剧 Ended/真完结且各季全齐才整停。无每季数据退回总集对账。"""
     sub = sub or {}
     detail = detail if isinstance(detail, dict) else {}
     counts = _tmdb_season_counts(detail)
     ended = str(detail.get('status') or '').strip(
-    ).lower() == 'ended'
+    ).lower() in ('ended', 'canceled', 'cancelled')
     total_seasons = _ep_int(detail.get('number_of_seasons')) or (
         max(counts) if counts else 0)
     want = _season_key((sub.get('metadata') or {}).get('season'))
     sid = sub.get('id')
     if not counts:
-        ep = _tmdb_ended_ep(sub, episodes, detail)
+        ep = _tmdb_ended_ep(sub, episodes, detail, today=today)
         return [(None, ep)] if ep else []
     stops = []
     for season in sorted(counts):
         if want and season != want:
             continue
-        if not (ended or season < total_seasons):
+        if not (ended or season < total_seasons or (
+                season == total_seasons and _tmdb_true_finished(
+                    detail, season, counts[season], today))):
             continue
         if _tmdb_covered(episodes, sid, season, counts[season]):
             stops.append((season, counts[season]))
-    if ended and not want and total_seasons \
+    true_done = ended or _tmdb_true_finished(
+        detail, total_seasons, counts.get(total_seasons), today)
+    if true_done and not want and total_seasons \
             and all(season in counts
                     and _tmdb_covered(episodes, sid, season,
                                       counts[season])
@@ -1917,17 +2044,18 @@ def _tmdb_stops(sub, episodes, detail):
     return stops
 
 
-def _tmdb_ended_ep(sub, episodes, detail):
-    """TMDB 完结交叉验证（纯判定）：TMDB status=Ended 且已转
-    集数无缺口齐到 TMDB 总集数才算整部完结，返回总集数；
+def _tmdb_ended_ep(sub, episodes, detail, today=None):
+    """TMDB 完结交叉验证（纯判定）：TMDB status=Ended，或末集
+    播出满 7 天且无下一集（Returning 未标 Ended 的真完结），
+    且已转集数无缺口齐到 TMDB 总集数才算整部完结，返回总集数；
     拿不准返回 None 继续追。有每季集数时逐季对账（各季
     覆盖 1..该季集数）；无每季数据单季覆盖 1..总集数、多季
     每季连续且最高集之和等于总集数；指定季订阅只在单季
     时判整部（多季指定季走 _tmdb_stops 停该季）。"""
     sub = sub or {}
     detail = detail if isinstance(detail, dict) else {}
-    if str(detail.get('status') or '').strip().lower() != 'ended':
-        return None
+    ended = str(detail.get('status') or '').strip().lower() in (
+        'ended', 'canceled', 'cancelled')
     seasons_total = _ep_int(detail.get('number_of_seasons')) or 0
     eps_total = _ep_int(detail.get('number_of_episodes')) or 0
     counts = _tmdb_season_counts(detail)
@@ -1938,6 +2066,10 @@ def _tmdb_ended_ep(sub, episodes, detail):
     if counts and not eps_total:
         eps_total = sum(counts.values())
     if not eps_total:
+        return None
+    if not ended and not _tmdb_true_finished(
+            detail, seasons_total,
+            counts.get(seasons_total) or eps_total, today):
         return None
     want = _season_key((sub.get('metadata') or {}).get('season'))
     if want and not (seasons_total == 1 and want == 1):
@@ -2473,6 +2605,8 @@ def _tmdb_direct(tmdb):
             'number_of_seasons': d.get('number_of_seasons'),
             'number_of_episodes': d.get('number_of_episodes'),
             'next_episode': nxt, 'upcoming': upcoming,
+            'last_episode': _tmdb_last_episode(d),
+            'last_air_date': d.get('last_air_date'),
             'seasons': seasons, 'direct': True}
 
 def _tmdb_detail(context, sub, fetch):
@@ -2499,8 +2633,11 @@ def _tmdb_detail(context, sub, fetch):
         cache = {}
     key = 'tv:%d' % tmdb
     ent = cache.get(key) if isinstance(cache.get(key), dict) else {}
-    if ent.get('detail') and 'upcoming' in ent['detail'] and (
+    if ent.get('detail') and 'upcoming' in ent['detail'] \
+            and 'last_episode' in ent['detail'] and (
             ent['detail'].get('direct')
+            or str(ent['detail'].get('status') or '').lower()
+            in ('ended', 'canceled', 'cancelled')
             or (ent['detail'].get('next_episode')
                 and ent['detail'].get('seasons'))) \
             and time.time() - (ent.get('at') or 0) < 21600:
@@ -2525,6 +2662,8 @@ def _tmdb_detail(context, sub, fetch):
     keep = {k: detail.get(k) for k in (
         'status', 'number_of_seasons', 'number_of_episodes')}
     keep['next_episode'] = _next_episode(detail)
+    keep['last_episode'] = _tmdb_last_episode(detail)
+    keep['last_air_date'] = detail.get('last_air_date')
     keep['seasons'] = [
         {'season_number': _ep_int(e.get('season_number'), 999),
          'episode_count': _ep_int(e.get('episode_count'))}
@@ -2554,22 +2693,44 @@ def _derive_stopped_tmdb(context, subs_by_id, stopped, episodes,
                          fetch, persist=True):
     """存量派生（TMDB 路）：本体没标完结的全集包靠 TMDB
     权威状态对账——每季集数 seasons[].episode_count 逐季
-    核，已转无缺口齐集的过去季停该季，整剧 Ended 各季
-    全齐才整停。只查已有集数记录、未整停的订阅；读不到
-    TMDB 不停止。"""
+    核，已转无缺口齐集的过去季停该季，整剧 Ended/末集播出
+    满 7 天真完结各季全齐才整停。已停止的也查：TMDB 总集
+    变大自动恢复追更。读不到 TMDB 不停止不恢复。"""
     changed = False
     for sid, sub in (subs_by_id or {}).items():
-        if _stop_whole(sub, stopped):
-            continue
-        if not any(s_ == sid and (ent or {}).get('eps')
-                   for (s_, _t, _season), ent
-                   in (episodes or {}).items()):
+        has_eps = any(s_ == sid and (ent or {}).get('eps')
+                      for (s_, _t, _season), ent
+                      in (episodes or {}).items())
+        has_stop = any(k[0] == sid for k in (stopped or {}))
+        if not has_eps and not has_stop:
             continue
         detail = _tmdb_detail(context, sub, fetch)
+        if not detail:
+            continue
+        if _reactivate_stopped(sub, stopped, detail):
+            changed = True
         for season, ep in _tmdb_stops(sub, episodes, detail):
             if _mark_stopped(stopped, sid, season, ep):
                 changed = True
     if persist and changed:
+        try:
+            _save_stopped(context, stopped)
+        except Exception:
+            pass
+    return changed
+
+
+def _reactivate_stopped_early(context, subs_by_id, stopped, fetch):
+    """追更开轮前先查已停止订阅的 TMDB 总集：变大先恢复，
+    否则整停订阅根本进不了本轮、加集永远追不回来。"""
+    changed = False
+    for sid, sub in (subs_by_id or {}).items():
+        if not any(k[0] == sid for k in (stopped or {})):
+            continue
+        detail = _tmdb_detail(context, sub, fetch)
+        if detail and _reactivate_stopped(sub, stopped, detail):
+            changed = True
+    if changed:
         try:
             _save_stopped(context, stopped)
         except Exception:
@@ -3295,16 +3456,21 @@ def _needs_guard(sub):
 
 
 def _guard_patch_body(sub):
-    body = {'enabled': False,
-            'preferences': {**_pref_dict(sub), 'max_points': 0}}
-    rules = []
-    for r in (sub.get('rules') or []):
-        if isinstance(r, dict):
-            rules.append({**r, 'max_points': 0,
+    """护栏 PATCH 体：只写需要改的字段。preferences 上限已 0
+    不重写、rules 全部已 0 不带 rules——带 rules 重建规则会
+    清掉本体去重基线，本体随后把已转集当新集 0 分重复转。"""
+    body = {'enabled': False}
+    if _pref_dict(sub).get('max_points') != 0:
+        body['preferences'] = {**_pref_dict(sub), 'max_points': 0}
+    raw_rules = [r for r in (sub.get('rules') or [])
+                 if isinstance(r, dict)]
+    if any(r.get('max_points') != 0
+           or _pref_dict(r).get('max_points') != 0
+           for r in raw_rules):
+        body['rules'] = [{**r, 'max_points': 0,
                           'preferences': {**_pref_dict(r),
-                                          'max_points': 0}})
-    if rules:
-        body['rules'] = rules
+                                          'max_points': 0}}
+                         for r in raw_rules]
     return body
 
 
@@ -3976,6 +4142,82 @@ def _hdhaven_prefetch(params, context, subs, req, manual):
     return out
 
 
+def _candidate_source_kind(cand, c=None):
+    """本体候选来源归类：plugin:ttd-hdhaven:hdhaven 归栖影、
+    plugin:ttd-juying:juying 归聚影、盘搜归盘搜，其余 Re0。
+    分来源上限/标签/kind 都按这个归类，不固定走 Re0。"""
+    cand = cand if isinstance(cand, dict) else {}
+    c = c if isinstance(c, dict) else {}
+    src = ' '.join(str(x or '') for x in (
+        cand.get('source'), c.get('source'),
+        cand.get('provider'), c.get('provider'))).lower()
+    if 'hdhaven' in src:
+        return 'hdhaven'
+    if 'juying' in src:
+        return 'juying'
+    if 'pansou' in src:
+        return 'pansou'
+    return 're0'
+
+
+SOURCE_LABELS = {'re0': 'Re0', 'hdhaven': '栖影',
+                 'juying': '聚影', 'pansou': '盘搜'}
+
+
+def _candidate_cap(params, kind, sub, rule):
+    """本体候选有效上限按来源归类：栖影含全局上限，聚影/Re0
+    按订阅/规则，盘搜零分；分来源上限只压对应那一路。"""
+    if kind == 'pansou':
+        return 0
+    if kind == 'hdhaven':
+        return _cap_for_source(params, 'hdhaven', sub, rule,
+                               _global_cap(params))
+    return _cap_for_source(params, kind, sub, rule)
+
+
+def _wait_body_settle(req, sids, started_at, wait_seconds=90,
+                      poll_interval=2.0, sleep=None, now_fn=None):
+    """Re0 run 超时后等本体后台落定再汇总：轮询候选，本轮新
+    候选出现且签名连续两次不变算落定（多条转存一起等齐）；
+    超时仍没落定返回 pending，调用方本轮不重复转、下轮对账，
+    不报「已跳过」假装本体没在转。返回 (cands, settled, pending)。"""
+    import time as _time
+    sleep = sleep or _time.sleep
+    now_fn = now_fn or _time.time
+    want = set(sids or [])
+    deadline = now_fn() + max(0, wait_seconds)
+    cands, settled, last_sig, stable = [], set(), {}, {}
+    while True:
+        try:
+            cands = _rows(req(
+                '/api/media/subscriptions/candidates?limit=300'))
+        except Exception:
+            cands = cands or []
+        for sid in list(want - settled):
+            mine = [c for c in cands if isinstance(c, dict)
+                    and c.get('subscription_id') == sid
+                    and (_parse_at(c.get('transferred_at'))
+                         or _parse_at(c.get('updated_at'))
+                         or _parse_at(c.get('created_at')) or 0)
+                    >= started_at - 5]
+            if not mine:
+                continue
+            sig = tuple(sorted(
+                (str(c.get('id')), str(c.get('status')),
+                 str(c.get('transferred_at') or ''))
+                for c in mine))
+            if last_sig.get(sid) == sig:
+                stable[sid] = stable.get(sid, 0) + 1
+            else:
+                last_sig[sid], stable[sid] = sig, 0
+            if stable[sid] >= 1:
+                settled.add(sid)
+        if want <= settled or now_fn() >= deadline:
+            break
+        sleep(min(poll_interval, max(0.01, deadline - now_fn())))
+    return cands, settled, want - settled
+
+
 def chase_fix(params, context=None):
     """追更：集数由本体识别；115/光鸭/123 多网盘分别转存、分别去重。
 
@@ -4040,6 +4282,8 @@ def chase_fix(params, context=None):
         _state.get('last_check'), dict) else {}
     stopped = _load_stopped(context)
     auto_stop = _complete_auto_stop(params)
+    if auto_stop:
+        _reactivate_stopped_early(context, subs, stopped, req)
     not_due_lines = []
     _active = {}
     for _sid in sorted(subs):
@@ -4117,6 +4361,7 @@ def chase_fix(params, context=None):
                             req, manual)
     run_due_err = None
     _re0_skipped = []
+    _re0_timeout = []  # run 已发出但超时：本体后台可能还在转
     for _sid in sorted(subs):
         _sub = subs[_sid]
         if not _sub.get('enabled'):
@@ -4131,7 +4376,7 @@ def chase_fix(params, context=None):
         try:
             req('/api/media/subscriptions/%d/run' % _sid, 'POST', {})
         except TimeoutError:
-            _re0_skipped.append(_sid)
+            _re0_timeout.append(_sid)
         except Exception as exc:
             # 检索失败不吞：下面只是已有候选，不冒充本轮已检索
             run_due_err = exc
@@ -4149,9 +4394,17 @@ def chase_fix(params, context=None):
             _save_json_locked(_state_path, _state)
         except Exception:
             pass
-    cands = _rows(req(
-        '/api/media/subscriptions/candidates?limit=300')) if any(
-            s.get('enabled') for s in subs.values()) else []
+    _body_pending = set()
+    if _re0_timeout:
+        # 等本体 run 落定再汇总：落定后 body_done 覆盖本轮已转，
+        # 同集无更好版本 skip 生效，不再插件+本体各转一份重复
+        cands, _settled, _body_pending = _wait_body_settle(
+            req, _re0_timeout, search_started,
+            wait_seconds=params.get('_body_settle_seconds', 90))
+    else:
+        cands = _rows(req(
+            '/api/media/subscriptions/candidates?limit=300')) if any(
+                s.get('enabled') for s in subs.values()) else []
     import time as _t2
     def _fut_result(fut, label):
         try:
@@ -4180,6 +4433,7 @@ def chase_fix(params, context=None):
                            cand0.get('target_provider')
                            or c.get('target_provider') or '115'))
     params['_body_done'] = ['%s|%s' % kv for kv in body_done]
+    params['_body_pending'] = sorted(_body_pending)
     _round_done = set()
     params['_round_done'] = _round_done
     disk_label = {'115': '115 网盘', 'guangya': '光鸭云盘', '123': '123 云盘'}
@@ -4399,10 +4653,8 @@ def chase_fix(params, context=None):
             else:
                 st['latest'] = max(st['latest'],
                                    (-1 if _season is None else _season, e))
-            _src = str(cand.get('source') or c.get('source') or
-                       cand.get('provider') or '').strip()
-            if _src:
-                st['sources'].add(_source_label(_src))
+            _src_kind = _candidate_source_kind(cand, c)
+            st['sources'].add(SOURCE_LABELS[_src_kind])
             if _all_segments_blocked(info, _candidate_text(cand),
                                      subs[sid], stopped, auto_stop):
                 _reason(st, '该季已完结已停止'
@@ -4417,8 +4669,8 @@ def chase_fix(params, context=None):
             if kws and not all(k.lower() in (cand.get('remark') or '').lower() for k in kws):
                 _reason(st, '必含关键词不符')
                 continue
-            cap = _cap_for_source(params, 're0', subs[sid], rule)
-            st['cap'] = cap
+            cap = _candidate_cap(params, _src_kind, subs[sid], rule)
+            st['cap'] = min(st['cap'], cap)
             _qual = _quality_of(cand, _wash_strategy(params, target))
             _kind, _cand_eps, _gaps = _classify_segments(
                 info, _candidate_text(cand), episodes, sid, target,
@@ -4432,6 +4684,9 @@ def chase_fix(params, context=None):
                         if e == _effective_have(have, sid, target,
                                                 info['season'])
                         else '已有集数高于候选且不覆盖缺口')
+                continue
+            if sid in _body_pending:
+                _reason(st, '本体后台转存未落定，本轮不重复转')
                 continue
             if (sid, target) in body_done and _kind != 'gap':
                 _reason(st, '本体本轮已转存，不重复转')
@@ -4447,7 +4702,8 @@ def chase_fix(params, context=None):
                 continue
             _season = _season_key(info['season'])
             pool.setdefault((sid, target), []).append({
-                'kind': 're0', 'source_label': 'Re0',
+                'kind': _src_kind,
+                'source_label': SOURCE_LABELS[_src_kind],
                 'key': _pool_key(_season, info, pts, _qual,
                                  _pref_rank(cand, pref),
                                  gap=_kind == 'gap',
@@ -4549,6 +4805,9 @@ def chase_fix(params, context=None):
                     if _kind == 'skip':
                         _reason(st, '已有集数高于候选且不覆盖缺口')
                         continue
+                    if sid in _body_pending:
+                        _reason(st, '本体后台转存未落定，本轮不重复转')
+                        continue
                     if (sid, target) in body_done and _kind != 'gap':
                         _reason(st, '本体本轮已转存，不重复转')
                         continue
@@ -4594,6 +4853,7 @@ def chase_fix(params, context=None):
                     continue
                 st = {'count': 0, 'latest': (-1, 0), 'reasons': {},
                       'have': _have_text(have, sid, target, complete, sub=sub)}
+                st['min_pts'] = None
                 juying_detail[(sid, target)] = st
                 pref = {**_pref_dict(sub), **_pref_dict(rule)}
                 for row in rows:
@@ -4655,6 +4915,9 @@ def chase_fix(params, context=None):
                     if _kind == 'skip':
                         _reason(st, '已有集数高于候选且不覆盖缺口')
                         continue
+                    if sid in _body_pending:
+                        _reason(st, '本体后台转存未落定，本轮不重复转')
+                        continue
                     if (sid, target) in body_done and _kind != 'gap':
                         _reason(st, '本体本轮已转存，不重复转')
                         continue
@@ -4674,13 +4937,17 @@ def chase_fix(params, context=None):
                                                  sub, rule):
                         _reason(st, '积分超上限')
                         continue
+                    if st.get('min_pts') is None or \
+                            _jcost < st['min_pts']:
+                        st['min_pts'] = _jcost
                     pool.setdefault((sid, target), []).append({
                         'kind': 'juying', 'source_label': '聚影',
-                        'key': _pool_key(_season, info, 0, _qual,
+                        'key': _pool_key(_season, info, _jcost, _qual,
                                          _pref_rank(row, pref),
                                          gap=_kind == 'gap', offline=_off,
                                          movie=bool(info.get('movie'))),
-                        'row': row, 'url': url, 'e': e, 'pts': 0, 'offline': _off,
+                        'row': row, 'url': url, 'e': e, 'pts': _jcost,
+                        'quote_pts': _jcost, 'offline': _off,
                         'season': _season, 'gap': _kind == 'gap',
                         'cand_eps': _cand_eps,
                         'comp_unknown': _is_complete_unknown(info),
@@ -4761,6 +5028,14 @@ def chase_fix(params, context=None):
     # Re0 逐部执行，超时只属于本轮没查到的订阅。
     for sid in _re0_skipped:
         lines.append('《%s》Re0查询超时，已跳过该路' % subs[sid].get('title'))
+    for sid in _re0_timeout:
+        if sid in _body_pending:
+            lines.append('《%s》Re0查询超时，本体后台仍在处理，'
+                         '本轮未重复转，下轮对账'
+                         % subs[sid].get('title'))
+        else:
+            lines.append('《%s》Re0查询超时，已等本体落定后汇总'
+                         % subs[sid].get('title'))
     if manual:
         lines.append('手动立即追更：栖影/盘搜/聚影不受检查间隔限制，'
                      '积分/额度/暂停/去重照常')
@@ -4824,12 +5099,28 @@ def chase_fix(params, context=None):
                         str(x) for x in _miss[:10])
             wash_txt = '洗版' if ent['wash'] else ''
             if ent['kind'] in ('pansou', 'juying') and \
-                    _url_ledger_transferred(
+                    ent.get('url') and _url_ledger_transferred(
                         pansou_ledger if ent['kind'] == 'pansou'
                         else juying_ledger, sid, target, ent['url']):
                 continue  # 本轮同订阅同网盘同链接已提交，不重复
             try:
-                if ent['kind'] in ('pansou', 'juying') and ent.get('offline'):
+                if ent.get('cand') is not None:
+                    cand = ent['cand']
+                    _url, _code = _normalize_share(
+                        cand.get('share_url'), target,
+                        cand.get('password')
+                        or cand.get('access_code') or '')
+                    body = {'source': cand.get('source'),
+                            'provider': cand.get('provider'),
+                            'target_provider': target,
+                            'slug': cand.get('slug'),
+                            'share_url': _url or cand.get('share_url'),
+                            'candidate_item_id': ent['c']['id']}
+                    if _code and _url:
+                        body['password'] = _code
+                    r = req('/api/media/resources/transfer', 'POST',
+                            body)
+                elif ent['kind'] in ('pansou', 'juying') and ent.get('offline'):
                     r = req('/api/media/resources/offline', 'POST',
                             {'source': 'plugin:ttd-%s:%s' % (
                                 ent['kind'], ent['kind']),
@@ -4866,7 +5157,7 @@ def chase_fix(params, context=None):
                             body)
                 _check_transfer_receipt(r)
             except Exception as exc:
-                if ent['kind'] in ('pansou', 'juying'):
+                if ent['kind'] in ('pansou', 'juying') and ent.get('row'):
                     _record_issue(context, ent['source_label'], sid, exc, title=subs[sid].get('title'),
                                   target=target, entry=ent)
                 fails.append('%s%s%s转存失败（%s分）：%s'
@@ -4881,7 +5172,7 @@ def chase_fix(params, context=None):
                 ent.get('cand_eps') or {}, qual=ent['qual'],
                 source=ent['source_label'],
                 transferred_at=_time.time())
-            if ent['kind'] in ('pansou', 'juying'):
+            if ent['kind'] in ('pansou', 'juying') and ent.get('row'):
                 _led = (pansou_ledger if ent['kind'] == 'pansou'
                         else juying_ledger)
                 _led_path = (pansou_ledger_path
@@ -4900,7 +5191,13 @@ def chase_fix(params, context=None):
                     'episodes': sorted(_flatten_eps(
                         ent.get('cand_eps'))),
                     'segments': ent['info'].get('segments') or [],
-                    'episode': 0 if ent['comp_unknown'] else ent['e'], 'offline': bool(ent.get('offline'))}
+                    'episode': 0 if ent['comp_unknown'] else ent['e'], 'offline': bool(ent.get('offline')),
+                    'points_listed': ent.get('quote_pts', ent['pts']),
+                    'points_charged': ent.get('_charged_pts'),
+                    'charge_confirmed': ent.get('_charged_pts') is not None,
+                    'points': (ent['_charged_pts']
+                               if ent.get('_charged_pts') is not None
+                               else ent['pts'])}
                 try:
                     _led_path.parent.mkdir(
                         parents=True, exist_ok=True)
@@ -4913,10 +5210,21 @@ def chase_fix(params, context=None):
                 auto_stop=auto_stop)
             msg = r.get('message', '已转存') if isinstance(r, dict) \
                 else '已转存'
-            result = ('%s已%s%s%s，%s分：%s'
+            _charged = _charged_of(r) if isinstance(r, dict) else None
+            if _charged is None and isinstance(r, dict) and \
+                    isinstance(r.get('data'), dict):
+                _charged = _charged_of(r['data'])
+            ent['_charged_pts'] = _charged
+            if ent['kind'] == 'juying' and ent.get('row'):
+                _pts_txt = ('%s分（实扣，报价%s分）' % (_charged, ent['pts'])
+                            if _charged is not None else
+                            '%s分（报价，实扣未确认）' % ent['pts'])
+            else:
+                _pts_txt = '%s分' % ent['pts']
+            result = ('%s已%s%s%s，%s：%s'
                       % (ent['source_label'], wash_txt,
                          ('离线提交到' + target) if ent.get('offline') else '转存', ep_txt,
-                         ent['pts'], msg))
+                         _pts_txt, msg))
             _whole_now = _stopped_now and (
                 _stop_whole(subs.get(sid) or {}, stopped)
                 or _season_stopped(stopped, sid, ent['season']))
@@ -5014,11 +5322,13 @@ def chase_fix(params, context=None):
                 '%s%s' % (k, '×%d' % v if v > 1 else '')
                 for k, v in st['reasons'].items()) or '无新集'
             result = '无新集，跳过：' + why
+        _jpts = ('候选最低报价%s分' % st['min_pts']
+                 if st.get('min_pts') is not None else '报价未知')
         juying_lines.append(
             '聚影·《%s》→%s：来源聚影，候选%d条，最新%s，已有%s，'
-            '0分；%s' % (sub.get('title'),
-                         disk_label.get(target, target),
-                         st['count'], latest, st['have'], result))
+            '%s；%s' % (sub.get('title'),
+                        disk_label.get(target, target),
+                        st['count'], latest, st['have'], _jpts, result))
     lines += juying_lines
     lines += hdhaven_chase(params, context, subs, have, _rules_of,
                            disk_label, req, ledger, ledger_path,
@@ -5656,6 +5966,11 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         for rule in rules:
             target = rule['target_provider']
             label = disk_label.get(target, target)
+            if sid in (params.get('_body_pending') or []):
+                lines.append('栖影·《%s》→%s：本体后台转存未落定，'
+                             '本轮不重复解锁转存'
+                             % (sub.get('title'), label))
+                continue
             if '%s|%s' % (sid, target) in (
                     params.get('_body_done') or []):
                 lines.append('栖影·《%s》→%s：本体本轮已转存，'
@@ -6237,6 +6552,31 @@ def _get_settings(params, context):
     return {'settings': _settings_dict(params, context)}
 
 
+def _quality_value(resolutions):
+    """resolutions 偏好归一成画质值：2160p/1080p/keep。"""
+    first = (resolutions or [None])[0] if isinstance(
+        resolutions, (list, tuple)) else None
+    return first if first in ('2160p', '1080p') else 'keep'
+
+
+def _quality_display(sub):
+    """订阅画质显示：订阅级+各启用规则画质不一致为混合状态。
+    返回 (mixed, resolutions, values)；混合时 resolutions 为空、
+    values 逐网盘标明，不拿首规则冒充整部设置。"""
+    sub = sub or {}
+    values = {'订阅': _quality_value(
+        _pref_dict(sub).get('resolutions'))}
+    for rule in _rules_of(sub):
+        values[rule['target_provider']] = _quality_value(
+            _pref_dict(rule).get('resolutions'))
+    distinct = set(values.values())
+    if len(distinct) > 1:
+        return True, [], values
+    only = distinct.pop() if distinct else 'keep'
+    return False, ([] if only == 'keep' else
+                   [only, '1080p' if only == '2160p' else '2160p']), values
+
+
 def _list_subs(params, context):
     import json
     from concurrent.futures import ThreadPoolExecutor
@@ -6385,13 +6725,14 @@ def _list_subs(params, context):
                 if detail.get('next_episode') else [])
             ne = _pick_next_episode(
                 upcoming, _have_by_season(episodes, s['id']), _floor)
-            if ne:
-                return s['id'], ne
+            return s['id'], (ne, detail)
         except Exception:
             pass
-        return s['id'], None
+        return s['id'], (None, {})
     with _TPE(max_workers=4) as ex:
-        next_eps = dict(ex.map(_next_of, subs))
+        _next_map = dict(ex.map(_next_of, subs))
+    next_eps = {k: v[0] for k, v in _next_map.items()}
+    tmdb_details = {k: v[1] for k, v in _next_map.items()}
     out = []
     for s in subs:
         # 与追更一致：旧订阅无规则才补默认网盘，全停用不显示假目标
@@ -6450,6 +6791,11 @@ def _list_subs(params, context):
             'finished_stopped': bool(
                 _complete_auto_stop(params)
                 and _stop_whole(s, stopped)),
+            'pending_finish': bool(
+                _complete_auto_stop(params)
+                and not _stop_whole(s, stopped)
+                and _tmdb_pending_finish(
+                    s, episodes, tmdb_details.get(s['id']) or {})),
             'finished_seasons': sorted(
                 x for x in _stopped_seasons(stopped, s['id'])
                 if x is not None) if _complete_auto_stop(params)
@@ -6461,8 +6807,9 @@ def _list_subs(params, context):
                        s.get('preferences') or {}).get('sharer') or '',
             'must_contain': ((s.get('rules') or [{}])[0].get('preferences') or
                              s.get('preferences') or {}).get('must_contain') or [],
-            'resolutions': ((s.get('rules') or [{}])[0].get('preferences') or
-                            s.get('preferences') or {}).get('resolutions') or [],
+            'resolutions': _quality_display(s)[1],
+            'quality_mixed': _quality_display(s)[0],
+            'quality_values': _quality_display(s)[2],
         })
     try:
         pending_add = _pending_add({}, context).get('pending')
@@ -6538,7 +6885,8 @@ def _run_stats(message):
         done = _re.search(
             r'已(洗版)?(转存|离线提交到\S+?|解锁转存|复用已解锁链接转存)'
             r'([^，；：:]*)', tail)
-        if done and '无新集' not in tail and '跳过' not in tail.split(
+        if done and '无新集' not in tail and '本体本轮已转存' not in tail \
+                and '本体后台转存未落定' not in tail and '跳过' not in tail.split(
                 done.group(0))[0]:
             ep = _ep(done.group(3).strip()) or row['latest']
             if source == '栖影' and '；' not in rest:
@@ -6553,8 +6901,15 @@ def _run_stats(message):
                    if source == '栖影' and '；' not in rest
                    else _re.search(r'(\d+)分', tail))
             row['points'] = int(pts.group(1)) if pts else 0
-        elif '本体本轮已转存' in tail or '本体本轮已转存' in rest:
-            row['result'] = '本体已转'
+        elif '本体本轮已转存' in tail or \
+                '本体后台转存未落定' in tail:
+            # 本体已转/未落定不是栖影转存：来源标本体、不计栖影
+            # 候选与积分（栖影行候选0曾被误读成栖影转了0分）
+            row['source'] = '本体'
+            row['candidates'] = 0
+            row['points'] = 0
+            row['result'] = ('本体已转' if '本体本轮已转存' in tail
+                             else '本体处理中')
         elif '失败' in tail:
             row['result'] = '失败'
             row['reason'] = _reason(_re.sub(r'^.*?失败[：:]?', '', tail))
@@ -6625,6 +6980,10 @@ def _run_stats(message):
                      if r['result'].startswith(('转存', '洗版'))]
         summary = '%s%s · %d分' % (
             who, '、'.join(dict.fromkeys(r['result'] for r in done_rows)), spent)
+    elif any(r['result'] in ('本体已转', '本体处理中') for r in rows):
+        summary = '%s%s · 0分' % (who, next(
+            r['result'] for r in rows
+            if r['result'] in ('本体已转', '本体处理中')))
     elif failed:
         summary = '%s检查失败 · 候选%d' % (who, cand)
         if timeout_notes:
@@ -6961,7 +7320,9 @@ def _ledger_points(ent):
         return '积分未知'
     if cost == 0 and ent.get('charge_confirmed') is False:
         return '扣分未确认'
-    return ('预计 %d 分' if ent.get('charge_confirmed') is False else '记录 %d 分') % cost
+    if ent.get('charge_confirmed') is False:
+        return '报价 %d 分（实扣未确认）' % cost
+    return '记录 %d 分' % cost
 
 
 def _history_placeholder(name):
@@ -7100,7 +7461,10 @@ def _resource_ledger(data_dir, haven, candidates, history, titles, movie_ids):
                 add(source, sid, ent.get('at'), status, ent.get('target'),
                     _ledger_episode(ent, movie), ent.get('quality'),
                     method,
-                    _ledger_points(ent) if source == '栖影' else '免费', reason, ent.get('next_retry_at'),
+                    _ledger_points(ent) if source in ('栖影', '聚影')
+                    and (ent.get('points') is not None
+                         or ent.get('points_charged') is not None)
+                    else '免费', reason, ent.get('next_retry_at'),
                     title=ent.get('subscription_title'), sharer=sharer,
                     listed=ent.get('points_listed'), meta=meta)
             except (TypeError, ValueError):
@@ -7373,9 +7737,12 @@ def _save_settings(params, payload, context):
     try:
         _pts = payload.get('hdhaven_global_max_points')
         if isinstance(_pts, bool) or (
-                isinstance(_pts, float) and not _pts.is_integer()):
+                isinstance(_pts, float) and not _pts.is_integer()) or (
+                isinstance(_pts, str) and _pts.strip()
+                and not re.fullmatch(r'\d+', _pts.strip())):
             raise ValueError('栖影全局积分上限必须是整数。')
-        pts = 10 if _pts is None or _pts == '' else int(_pts)
+        pts = 10 if _pts is None or (
+            isinstance(_pts, str) and not _pts.strip()) else int(_pts)
     except (TypeError, ValueError):
         raise ValueError('栖影全局积分上限必须是整数。')
     if pts < 0 or pts > 100000:
@@ -7393,8 +7760,12 @@ def _save_settings(params, payload, context):
         if _v is None or (isinstance(_v, str) and not _v.strip()):
             new[_field] = ''
             continue
+        # 只认真空值继承；负号/不完整指数等坏输入前端以空串
+        # 发来时靠 badInput 拦截，后端再挡字符串形态（-1/1e/1e3/+5）
         if isinstance(_v, bool) or (
-                isinstance(_v, float) and not _v.is_integer()):
+                isinstance(_v, float) and not _v.is_integer()) or (
+                isinstance(_v, str)
+                and not re.fullmatch(r'\d+', _v.strip())):
             raise ValueError(_label + '必须是整数。')
         try:
             _n = int(str(_v).strip())
@@ -7483,7 +7854,8 @@ def _sub_payload(payload, current=None):
     # 明确改画质选「跟随洗版策略」(keep)：清掉旧 resolutions 偏好，
     # 回到按整理洗版；未改画质项（changed 没带 quality）不误清，
     # 旧客户端没带 changed 也不清（分不清明确选与没改）。
-    _quality_explicit = changed is not None and 'quality' in changed
+    _quality_explicit = changed is not None and 'quality' in changed \
+        and quality != 'mixed'
     if _quality_explicit:
         if resolutions:
             sub_pref['resolutions'] = resolutions

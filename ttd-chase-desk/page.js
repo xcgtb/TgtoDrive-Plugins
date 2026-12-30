@@ -109,6 +109,7 @@ const fmtNextEp = (x) => {
 };
 function cardHtml(x) {
   const state = x.finished_stopped ? ['已完结已停止', '']
+    : x.pending_finish ? ['已集齐，待 TMDB 标完结', ' on']
     : !x.enabled ? ['已暂停', '']
     : x.status === 'failed' ? ['检查失败', ' warn']
     : x.status === 'running' ? ['检查中', ' busy'] : ['追更中', ' on'];
@@ -942,7 +943,10 @@ function pointsField(id, title, value, hint, placeholder) {
 function validateNonNeg(input) {
   if (!input) return true;
   const v = String(input.value == null ? '' : input.value).trim();
-  const ok = v === '' || /^\d+$/.test(v);
+  // 减号/不完整指数等坏输入时 value 是空串、validity.badInput
+  // 为真：不能当真空值（继承）保存，必须拦下报错
+  const bad = !!(input.validity && input.validity.badInput);
+  const ok = !bad && (v === '' || /^\d+$/.test(v));
   const err = root.querySelector('#' + input.id + '-err');
   if (err) err.hidden = ok;
   input.classList.toggle('cd-invalid', !ok);
@@ -975,6 +979,9 @@ function wireFormEnhancements(scope) {
     btn.addEventListener('click', () => {
       const input = root.querySelector('#' + btn.dataset.stepFor);
       if (!input) return;
+      if (input.validity && input.validity.badInput) {
+        validateNonNeg(input); input.focus(); return;
+      }
       const cur = /^\d+$/.test(String(input.value).trim())
         ? Number(input.value) : 0;
       input.value = Math.max(0, cur + Number(btn.dataset.step));
@@ -990,6 +997,7 @@ function wireFormEnhancements(scope) {
       const sel = $('#ed-quality');
       if (!sel) return;
       sel.value = btn.dataset.quality;
+      sel.dataset.touched = '1';
       box.querySelectorAll('[data-quality]').forEach((b) => {
         const on = b === btn;
         b.classList.toggle('on', on);
@@ -1049,7 +1057,9 @@ function renderSettings() {
     'set-jy-enabled','set-offline-enabled','set-complete-stop'];
   const snapPoints=['set-re0-points','set-hd-src-points','set-jy-points'];
   const snap=()=>JSON.stringify([snapToggles.map((id)=>$('#'+id).checked),
-    snapPoints.map((id)=>$('#'+id).value.trim())]);
+    snapPoints.map((id)=>{const el=$('#'+id);
+      return (el.validity && el.validity.badInput ? '!' : '')
+        + el.value.trim();})]);
   let savedSnap=snap();
   const refreshSaveBar=()=>{saveBar.hidden=(snap()===savedSnap);};
   form.addEventListener('change',refreshSaveBar);
@@ -1061,8 +1071,10 @@ function renderSettings() {
       validateNonNeg($('#'+id));});
     refreshSaveBar();
   });
+  let saving=false;
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (saving) return;
     if (!validateNonNeg($('#set-hd-points'))) {
       $('#set-hd-points').focus();
       return;
@@ -1082,26 +1094,34 @@ function renderSettings() {
       TTD.notify('OpenAPI 令牌必填，请先到实用工具填写', 'error');
       return;
     }
+    // 提交时记录快照并禁用字段：等待期间改回旧值不会让页面与
+    // 服务端不一致还藏保存条；成功后只确认这次提交的值
+    const submittedSnap=snap();
+    const payload={
+      token: $('#set-token').value,
+      enabled: $('#set-enabled').checked,
+      hdhaven_enabled: $('#set-hd-enabled').checked,
+      pansou_enabled: $('#set-ps-enabled').checked,
+      juying_enabled: $('#set-jy-enabled').checked,
+      offline_enabled: $('#set-offline-enabled').checked,
+      complete_auto_stop: $('#set-complete-stop').checked,
+      hdhaven_global_max_points: ($('#set-hd-points').value === '' ? 10 : Number($('#set-hd-points').value)),
+      re0_max_points: srcCap('set-re0-points'),
+      hdhaven_max_points: srcCap('set-hd-src-points'),
+      juying_max_points: srcCap('set-jy-points'),
+      hdhaven_token: $('#set-hd-token').value.trim(),
+      clear_hdhaven_token: $('#set-hd-clear').checked };
+    saving=true;
+    const lockEls=[...snapToggles,...snapPoints].map((id)=>$('#'+id))
+      .concat(Array.from(form.querySelectorAll(
+        '#cd-save-bar button, [data-step]')));
+    lockEls.forEach((el)=>{ if (el) el.disabled=true; });
     try {
-      const r = await call('save_settings', {
-        token: $('#set-token').value,
-        enabled: $('#set-enabled').checked,
-        hdhaven_enabled: $('#set-hd-enabled').checked,
-        pansou_enabled: $('#set-ps-enabled').checked,
-        juying_enabled: $('#set-jy-enabled').checked,
-        offline_enabled: $('#set-offline-enabled').checked,
-        complete_auto_stop: $('#set-complete-stop').checked,
-        hdhaven_global_max_points: ($('#set-hd-points').value === '' ? 10 : Number($('#set-hd-points').value)),
-        re0_max_points: srcCap('set-re0-points'),
-        hdhaven_max_points: srcCap('set-hd-src-points'),
-        juying_max_points: srcCap('set-jy-points'),
-        hdhaven_token: $('#set-hd-token').value,
-        clear_hdhaven_token: $('#set-hd-clear').checked });
+      const r = await call('save_settings', payload);
       if (data) data.settings = r.settings;
       settingsData = r.settings;
       banner(r.settings);
       mutationSeq++;
-      // 只清密码框，不整表重渲染（保留滚动/焦点/其他输入）
       $('#set-token').value = '';
       $('#set-token').placeholder = '已保存，填新令牌可更换';
       $('#set-hd-token').value = '';
@@ -1109,10 +1129,35 @@ function renderSettings() {
         $('#set-hd-token').placeholder = '已保存，留空不改';
       }
       $('#set-hd-clear').checked = false;
-      savedSnap=snap(); refreshSaveBar();
+      if (snap()===submittedSnap) {
+        // 以服务端返回为准同步（继承空值/归一化），再确认快照
+        const sv=r.settings;
+        const togMap={'set-enabled':sv.enabled!==false,
+          'set-hd-enabled':!!sv.hdhaven_enabled,
+          'set-ps-enabled':sv.pansou_enabled!==false,
+          'set-jy-enabled':sv.juying_enabled===true,
+          'set-offline-enabled':sv.offline_enabled===true,
+          'set-complete-stop':sv.complete_auto_stop!==false};
+        snapToggles.forEach((id)=>{$('#'+id).checked=togMap[id];});
+        const ptMap={'set-re0-points':sv.re0_max_points,
+          'set-hd-src-points':sv.hdhaven_max_points,
+          'set-jy-points':sv.juying_max_points};
+        snapPoints.forEach((id)=>{
+          $('#'+id).value=(ptMap[id]==null?'':ptMap[id]);
+          validateNonNeg($('#'+id));});
+        savedSnap=snap();
+      } else {
+        // 表单已变化：只确认本次提交，保留待保存提示
+        savedSnap=submittedSnap;
+      }
+      refreshSaveBar();
       TTD.notify('已保存', 'success');
     } catch (err) {
       TTD.notify(err.message || '保存失败', 'error');
+      refreshSaveBar();
+    } finally {
+      saving=false;
+      lockEls.forEach((el)=>{ if (el) el.disabled=false; });
     }
   });
 }
@@ -1171,8 +1216,15 @@ function editForm(x, item, meta) {
   const interval = x ? (x.interval_minutes || 360) : 360;
   const opts = [30, 60, 180, 360, 720, 1440];
   if (!opts.includes(interval)) opts.push(interval);
-  const quality = x && x.resolutions && x.resolutions[0] === '1080p' ? '1080p'
+  const quality = x && x.quality_mixed ? 'mixed'
+    : x && x.resolutions && x.resolutions[0] === '1080p' ? '1080p'
     : x && x.resolutions && x.resolutions[0] === '2160p' ? '2160p' : 'keep';
+  const qualityMixedHint = quality === 'mixed'
+    ? '各网盘画质不同（' + Object.entries(x.quality_values || {})
+        .map(([k, v]) => (DISKS[k] || k) + ' ' +
+          (v === '2160p' ? '4K 优先' : v === '1080p' ? '1080P 优先'
+            : '跟随洗版')).join('、') +
+      '），点选后统一改，不点保留各盘设置。' : '';
   const qualityOpts = [['keep', '跟随洗版策略'], ['2160p', '4K 优先'],
     ['1080p', '1080P 优先']];
   return '<form class="cd-form" id="cd-edit-form" novalidate>' +
@@ -1200,13 +1252,16 @@ function editForm(x, item, meta) {
     // 隐藏 select 保留 #ed-quality 值语义，collectEdit 读值不变
     '<select id="ed-quality" class="cd-visually-hidden" tabindex="-1" ' +
     'aria-hidden="true">' +
+    (quality === 'mixed'
+      ? '<option value="mixed" selected>各网盘不同</option>' : '') +
     '<option value="keep"' + (quality === 'keep' ? ' selected' : '') +
     '>跟随洗版策略（按 115 整理洗版）</option>' +
     '<option value="2160p"' + (quality === '2160p' ? ' selected' : '') +
     '>4K 优先</option>' +
     '<option value="1080p"' + (quality === '1080p' ? ' selected' : '') +
     '>1080P 优先</option></select>' +
-    '<small class="cd-hint" id="ed-wash-hint">' + (meta.wash_summary
+    '<small class="cd-hint" id="ed-wash-hint">' + (qualityMixedHint
+      ? esc(qualityMixedHint) : meta.wash_summary
       ? '当前 115 整理洗版：' + esc(meta.wash_summary) +
         '。选 4K/1080P 优先时同集先按所选分辨率排。'
       : '跟随洗版策略 = 按 115 整理洗版。') + '</small></div>' +
@@ -1244,14 +1299,20 @@ function collectEdit(x) {
     // 只报明确改过的字段，后端据此保留各网盘独立设置
     const normKw = (t) => String(t || '').replace(/，/g, ',').split(',')
       .map((a) => a.trim()).filter(Boolean).join(',');
-    const initQuality = x.resolutions && x.resolutions[0] === '1080p' ? '1080p'
+    const initQuality = x.quality_mixed ? 'mixed'
+      : x.resolutions && x.resolutions[0] === '1080p' ? '1080p'
       : x.resolutions && x.resolutions[0] === '2160p' ? '2160p' : 'keep';
     const initDisks = (x.targets || []).map((t) => t.provider).sort().join(',');
     v.changed = [];
     if (v.enabled !== !!x.enabled) v.changed.push('enabled');
     if (v.season !== (x.season || 0)) v.changed.push('season');
     if (v.disks.slice().sort().join(',') !== initDisks) v.changed.push('disks');
-    if (v.quality !== initQuality) v.changed.push('quality');
+    // 单独记录用户主动点选：混合状态点「跟随」也要报 changed，
+    // 后端据此清订阅级+全部规则；没点只改其他字段保留各盘偏好
+    if (v.quality !== initQuality ||
+        ($('#ed-quality').dataset &&
+         $('#ed-quality').dataset.touched === '1' &&
+         v.quality !== 'mixed')) v.changed.push('quality');
     if (v.interval !== (x.interval_minutes || 360)) v.changed.push('interval');
     if (v.sharer.trim() !== (x.sharer || '')) v.changed.push('sharer');
     if (normKw(v.keywords) !== normKw((x.must_contain || []).join(','))) v.changed.push('keywords');
@@ -1272,7 +1333,8 @@ function patchEditMeta(x, meta, seq) {
     wrap.innerHTML = seasonField({ ...x, season: cur }, meta);
   }
   const hint = $('#ed-wash-hint');
-  if (hint && meta && meta.wash_summary) {
+  if (hint && meta && meta.wash_summary &&
+      !($('#ed-quality') && $('#ed-quality').value === 'mixed')) {
     hint.textContent = '当前 115 整理洗版：' + meta.wash_summary +
       '。选 4K/1080P 优先时同集先按所选分辨率排。';
   }
