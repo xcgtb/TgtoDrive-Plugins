@@ -489,7 +489,9 @@ CONFIG.buttons.forEach((b) => {
       if (!e.isValidation) banner('失败：' + ((e && e.message) || e), 'err');
     } finally { busy(btn, false); }
   });
-  $('#sp-actions').appendChild(btn);
+  $('#sp-actions').insertBefore(btn, $('#sp-refresh'));
 });
+const refreshBtn = $('#sp-refresh');
+if (refreshBtn) refreshBtn.addEventListener('click', () => load());
 refreshSaveBar();
 load();
