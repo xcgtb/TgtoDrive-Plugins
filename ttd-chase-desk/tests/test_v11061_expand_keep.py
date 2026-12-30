@@ -6,8 +6,8 @@ js = (root / "page.js").read_text()
 
 def test_version():
     j = json.loads((root / "plugin.json").read_text())
-    assert j["version"] == "1.10.67" and m.__version__ == "1.10.67"
-    assert (root / "README.md").read_text().startswith("# 追更订阅 v1.10.67")
+    assert m.__version__ == j["version"]
+    assert (root / "README.md").read_text().splitlines()[0] == f"# 追更订阅 v{j['version']}"
 
 def test_expand_state_kept_across_refresh():
     # 展开状态按稳定键保存，重建 DOM 时恢复 open/hidden

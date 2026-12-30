@@ -106,16 +106,16 @@ class AdaptTest(unittest.TestCase):
             self.assertNotIn("ttd_token", out["values"])
 
     def test_version_author_readme_sync(self):
-        self.assertEqual(MANIFEST["version"], "1.1.14")
+        version = MANIFEST["version"]
         self.assertEqual(MANIFEST["author"], "G od、执风")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("v1.1.14", readme)
-        self.assertIn("ttd-juying-v1.1.14.zip", readme)
+        self.assertTrue(readme.splitlines()[0].endswith(f" v{version}"))
+        self.assertIn(f"ttd-juying-v{version}.zip", readme)
         root_readme = (ROOT.parent / "README.md").read_text(encoding="utf-8")
         row = [x for x in root_readme.splitlines()
                if "ttd-juying" in x and x.startswith("|")][0]
-        self.assertIn("v1.1.14", row)
-        self.assertIn("releases/ttd-juying-v1.1.14.zip", row)
+        self.assertIn(f"| v{version} |", row)
+        self.assertIn(f"releases/ttd-juying-v{version}.zip", row)
 
 
 if __name__ == "__main__":

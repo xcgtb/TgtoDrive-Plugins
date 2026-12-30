@@ -3,8 +3,7 @@ root = pathlib.Path(__file__).parents[1]
 
 def test_version():
     j = json.loads((root / 'plugin.json').read_text())
-    assert j['version'] == '1.10.67'
-    assert (root / 'README.md').read_text().startswith('# 追更订阅 v1.10.67')
+    assert (root / "README.md").read_text().splitlines()[0] == f"# 追更订阅 v{j['version']}"
 
 def test_poster_click_opens_sub_history():
     js = (root / 'page.js').read_text()

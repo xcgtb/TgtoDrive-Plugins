@@ -161,7 +161,8 @@ class WheelTest(unittest.TestCase):
         self.assertIn("width:100vw", css)
         self.assertIn("width:20%", css)
         self.assertIn("translateY(-118%)", js)
-        self.assertEqual(json.loads((ROOT / "plugin.json").read_text())["version"], "0.7.10")
+        version = json.loads((ROOT / "plugin.json").read_text())["version"]
+        self.assertEqual((ROOT / "README.md").read_text().splitlines()[0], f"# 随机选片转盘 v{version}")
         # 内容上移适配手机导航：不靠底部留白
         self.assertIn("min-height:0;padding:2px 0 10px", css)
         self.assertIn("width:min(94vw,calc(100dvh - 340px))", css)

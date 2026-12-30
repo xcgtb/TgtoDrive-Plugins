@@ -110,15 +110,15 @@ class SidebarExpandRefresh(unittest.TestCase):
 class VersionAlign(unittest.TestCase):
     def test_version_readme_root(self):
         m = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(m["version"], "0.7.28")
+        version = m["version"]
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertTrue(readme.startswith("# 栖影 HDHaven 站点适配插件 v0.7.28"))
+        self.assertEqual(readme.splitlines()[0], f"# 栖影 HDHaven 站点适配插件 v{version}")
         root = ROOT.parent / "README.md"
         if root.exists():
             line = [x for x in root.read_text(encoding="utf-8").splitlines()
                     if "ttd-hdhaven/" in x]
-            self.assertTrue(line and "v0.7.28" in line[0]
-                            and "ttd-hdhaven-v0.7.28.zip" in line[0], line)
+            self.assertTrue(line and f"| v{version} |" in line[0]
+                            and f"ttd-hdhaven-v{version}.zip" in line[0], line)
 
 
 if __name__ == "__main__":

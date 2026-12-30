@@ -63,7 +63,7 @@ class TestFormElegant(unittest.TestCase):
         self.assertIn("e.isValidation = true", JS)
 
     def test_manifest_ui_no_action_field_grid(self):
-        self.assertEqual(MANIFEST["version"], "1.1.14")
+        self.assertRegex(MANIFEST["version"], r"^\d+\.\d+\.\d+$")
         comps = ui_components()
         field_names = [c["name"] for c in comps if c.get("type") == "field"]
         self.assertNotIn("action", field_names)  # 按钮已覆盖

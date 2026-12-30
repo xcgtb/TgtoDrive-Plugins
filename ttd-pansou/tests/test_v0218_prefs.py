@@ -8,7 +8,8 @@ def test_prefs_memory_removed():
     assert "localStorage.removeItem('ttd-pansou-prefs-v1')" in js
     assert "var kindFilter = 'all'" in js  # 电影/剧集每次默认全部
     assert "记住" not in html
-    assert json.loads((ROOT / "plugin.json").read_text())["version"] == "0.2.23"
+    version = json.loads((ROOT / "plugin.json").read_text())["version"]
+    assert (ROOT / "README.md").read_text().splitlines()[0] == f"# 盘搜 PanSou v{version}"
 def test_no_grid():
     css = (ROOT / "page.css").read_text()
     assert "border-left:1px solid var(--ps-line)" not in css

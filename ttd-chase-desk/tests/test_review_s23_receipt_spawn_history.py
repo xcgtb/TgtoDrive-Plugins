@@ -137,7 +137,8 @@ def test_scheduled_due_history_one_not_due_zero():
 
 def test_scheduled_due_failure_history_one():
     with tempfile.TemporaryDirectory() as td:
-        p = {'token': 't', 'hdhaven_enabled': False}
+        # 候选请求失败会提前返回，避免并行盘搜在临时目录清理时仍写缓存。
+        p = {'token': 't', 'hdhaven_enabled': False, 'pansou_enabled': False}
         with mock.patch.object(
                 urllib.request, 'urlopen',
                 _fake(_sub(),

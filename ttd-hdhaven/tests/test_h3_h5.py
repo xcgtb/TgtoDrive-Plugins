@@ -387,7 +387,7 @@ class TestVersion(unittest.TestCase):
     def test_version_aligned(self):
         manifest = json.loads((ROOT / "plugin.json").read_text(
             encoding="utf-8"))
-        self.assertEqual(manifest["version"], "0.7.28")
+        self.assertRegex(manifest["version"], r"^\d+\.\d+\.\d+$")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("v0.7.17", readme)
         self.assertIn("__HDHAVEN_CLIENT_ID__",

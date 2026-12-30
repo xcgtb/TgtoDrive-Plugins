@@ -153,7 +153,6 @@ class TestFrontBackCopySync(unittest.TestCase):
     def test_manifest_py_equals_plugin_json(self):
         for key in ("version", "description", "inputs", "ui", "sidebar"):
             self.assertEqual(plugin.PLUGIN_MANIFEST[key], MANIFEST[key], key)
-        self.assertEqual(MANIFEST["version"], "1.2.13")
 
     def test_sidebar_fields_synced_with_inputs(self):
         inputs = {i["name"]: i for i in MANIFEST["inputs"]}
@@ -173,7 +172,10 @@ class TestFrontBackCopySync(unittest.TestCase):
 
     def test_readme_detailed_not_trimmed(self):
         # mdc 联动逐项保留
-        for needle in ("v1.2.13", "strm-incremental-sync-v1.2.13.zip",
+        version = MANIFEST["version"]
+        archive = f"strm-incremental-sync-v{version}.zip"
+        self.assertEqual(README.splitlines()[0], f"# STRM 增量同步触发 v{version}")
+        for needle in (archive,
                        "/api/toolbox/plugins/strm-incremental-sync/run",
                        "批次完成（全部刮削结束）",
                        "`Content-Type` = `application/json`",
@@ -183,9 +185,10 @@ class TestFrontBackCopySync(unittest.TestCase):
                        "/api/manual-strm-sync/run",
                        "password 框、无 placeholder，本体回显小眼睛"):
             self.assertIn(needle, README, needle)
-        self.assertIn("v1.2.13", ROOT_README)
-        self.assertIn("releases/strm-incremental-sync-v1.2.13.zip",
-                      ROOT_README)
+        row = next(line for line in ROOT_README.splitlines()
+                   if "](strm-incremental-sync/)" in line)
+        self.assertIn(f"| v{version} |", row)
+        self.assertIn(f"releases/{archive}", row)
 
 
 if __name__ == "__main__":

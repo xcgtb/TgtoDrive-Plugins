@@ -9,7 +9,7 @@ CSS = (ROOT / "page.css").read_text()
 
 
 def test_version():
-    assert MANIFEST["version"] == m.VERSION == "0.2.23"
+    assert m.VERSION == MANIFEST["version"]
 
 
 def test_sources_display_only_hidden_when_off():
@@ -83,8 +83,10 @@ def test_token_and_base_unchanged():
 
 def test_root_readme_synced():
     root_readme = (ROOT.parent / "README.md").read_text(encoding="utf-8")
-    assert "v0.2.23" in root_readme
-    assert "releases/ttd-pansou-v0.2.23.zip" in root_readme
+    version = MANIFEST["version"]
+    row = next(line for line in root_readme.splitlines() if "](ttd-pansou/)" in line)
+    assert f"| v{version} |" in row
+    assert f"releases/ttd-pansou-v{version}.zip" in row
 
 
 def test_guide_copy_in_root_readme_scope():

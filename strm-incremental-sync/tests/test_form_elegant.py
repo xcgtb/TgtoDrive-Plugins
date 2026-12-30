@@ -66,7 +66,7 @@ class TestFormElegant(unittest.TestCase):
         self.assertIn("e.isValidation = true", JS)
 
     def test_manifest_ui_grid_no_action(self):
-        self.assertEqual(MANIFEST["version"], "1.2.13")
+        self.assertRegex(MANIFEST["version"], r"^\d+\.\d+\.\d+$")
         comps = ui_components()
         field_names = [c["name"] for c in comps if c.get("type") == "field"]
         self.assertEqual(field_names,

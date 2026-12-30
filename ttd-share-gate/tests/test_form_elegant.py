@@ -41,7 +41,7 @@ class TestFormElegant(unittest.TestCase):
         self.assertEqual(token["default"], "")
 
     def test_name_version_fullscreen_unchanged(self):
-        self.assertEqual(MANIFEST["version"], "0.3.28")
+        self.assertRegex(MANIFEST["version"], r"^\d+\.\d+\.\d+$")
         self.assertEqual(MANIFEST["sidebar"]["label"], "守门分享")
         self.assertIn("<h1>守门分享</h1>", HTML)
         self.assertIn("max-width:none", CSS)

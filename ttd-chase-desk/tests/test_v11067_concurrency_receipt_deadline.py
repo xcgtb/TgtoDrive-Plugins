@@ -5,8 +5,8 @@ m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 
 def test_version():
     j = json.loads((root / 'plugin.json').read_text())
-    assert j['version'] == '1.10.67' and m.__version__ == '1.10.67'
-    assert (root / 'README.md').read_text().startswith('# 追更订阅 v1.10.67')
+    assert m.__version__ == j["version"]
+    assert (root / "README.md").read_text().splitlines()[0] == f"# 追更订阅 v{j['version']}"
 
 def _worker(ctx, i):
     for j in range(10):
