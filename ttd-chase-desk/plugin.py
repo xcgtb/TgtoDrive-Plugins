@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.74"
+__version__ = "1.10.75"
 import contextlib
 import fcntl
 import hashlib
@@ -751,7 +751,7 @@ def _unlock_url_code(raw_url, code=''):
 
 
 def _offline_on(params):
-    return (params or {}).get('offline_enabled') is True
+    return _source_enabled(params, 'offline_enabled', False)
 
 
 def _offline_target_ok(url, target):
@@ -2185,6 +2185,21 @@ def _falsy_flag(value):
             and value.strip().lower() in ('false', '0', 'no'))
 
 
+def _source_enabled(params, name, default):
+    """来源开关归一：栖影/盘搜默认开、聚影/离线默认关；
+    本体/旧设置可能存字符串 'true'/'false' 或 1/0，一律按
+    真假标记判，不因类型不是 bool 就把已开的聚影当关闭
+    （此前聚影 is not True、栖影 is False 判断不对称）。"""
+    value = (params or {}).get(name, default)
+    if value is None:
+        return bool(default)
+    if _truthy_flag(value):
+        return True
+    if _falsy_flag(value):
+        return False
+    return bool(default)
+
+
 def _price_of(obj):
     """候选价格：返回 (标价或 None, 是否已解锁, 实际成本或 None)。
 
@@ -3028,7 +3043,7 @@ def _pansou_fetch(params, context, subs, req, manual):
     该部失败，不影响其他来源。返回 {sid: {rows,error,skipped}}。"""
     import json, time
     from concurrent.futures import ThreadPoolExecutor
-    if params.get('pansou_enabled', True) is False:
+    if not _source_enabled(params, 'pansou_enabled', True):
         return {}
     data_dir = Path((context or {}).get('data_dir') or '.')
     state_path = data_dir / 'pansou_state.json'
@@ -3150,7 +3165,7 @@ def _juying_fetch(params, context, subs, req, manual):
     手动强制。没填 Key（未配置/unauthorized）记跳过不刷屏，
     报错只记该部，不影响其他来源。接 115/123/光鸭。"""
     import json, time
-    if params.get('juying_enabled') is not True:
+    if not _source_enabled(params, 'juying_enabled', False):
         return {}
     data_dir = Path((context or {}).get('data_dir') or '.')
     state_path = data_dir / 'juying_state.json'
@@ -3263,7 +3278,7 @@ def _hdhaven_prefetch(params, context, subs, req, manual):
     先行计数；预取不到返回 {}，由 hdhaven_chase 原路报告。"""
     import json, time
     from concurrent.futures import ThreadPoolExecutor
-    if params.get('hdhaven_enabled', True) is False:
+    if not _source_enabled(params, 'hdhaven_enabled', True):
         return {}
     if HDHAVEN_APP_KEY.startswith('__'):
         return {}
@@ -3862,7 +3877,7 @@ def chase_fix(params, context=None):
                 'wash': _wash, 'qual': _qual, 'info': info})
     # ---- 盘搜候选入池（115/123/光鸭分享，离线开关开才进）----
     pansou_detail = {}
-    if params.get('pansou_enabled', True) is False:
+    if not _source_enabled(params, 'pansou_enabled', True):
         pansou_lines = ['盘搜联动已关闭，跳过']
     else:
         pansou_lines = []
@@ -3969,7 +3984,7 @@ def chase_fix(params, context=None):
     # ---- 聚影候选入池（115/123/光鸭分享；离线兜底开时磁力
     # 可离线到三网盘、ED2K 仅 115/光鸭）----
     juying_detail = {}
-    if params.get('juying_enabled') is not True:
+    if not _source_enabled(params, 'juying_enabled', False):
         juying_lines = ['聚影联动已关闭，跳过']
     else:
         juying_lines = []
@@ -4131,6 +4146,17 @@ def chase_fix(params, context=None):
             defer.add(bkey)
 
     lines = list(not_due_lines)
+    if not subs and only_sub is None:
+        # 无订阅/全未到期/全完结停止：各路都没查，明说原因，
+        # 不只剩「栖影联动已关闭」一行让人以为只查栖影不查聚影
+        _srcs = '/'.join(_enabled_sources(params))
+        if not guarded:
+            lines.append('没有订阅，本轮未查%s（先在追更页添加订阅）'
+                         % _srcs)
+        else:
+            lines.append('本轮无到期启用订阅，%s均未查'
+                         '（未到检查间隔/已完结停止，点立即检查可强制查）'
+                         % _srcs)
     # Re0 逐部执行，超时只属于本轮没查到的订阅。
     for sid in _re0_skipped:
         lines.append('《%s》Re0查询超时，已跳过该路' % subs[sid].get('title'))
@@ -4466,7 +4492,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
     全部按当前栖影账号隔离；旧账本归属不明暂停自动复用。
     """
     import json, time, urllib.error, urllib.parse, urllib.request
-    if params.get('hdhaven_enabled', True) is False:
+    if not _source_enabled(params, 'hdhaven_enabled', True):
         return ['栖影联动已关闭，跳过']
     manual_force = bool(params.get('manual_force'))
     if complete is None:
@@ -5362,11 +5388,11 @@ def _enabled_sources(params):
     """实际启用来源：Re0 恒开，栖影/盘搜默认开，聚影默认关。"""
     params = params or {}
     out = ['Re0']
-    if params.get('hdhaven_enabled', True) is not False:
+    if _source_enabled(params, 'hdhaven_enabled', True):
         out.append('栖影')
-    if params.get('pansou_enabled', True) is not False:
+    if _source_enabled(params, 'pansou_enabled', True):
         out.append('盘搜')
-    if params.get('juying_enabled') is True:
+    if _source_enabled(params, 'juying_enabled', False):
         out.append('聚影')
     return out
 
@@ -5559,10 +5585,10 @@ def _settings_dict(params, context):
     params = params or {}
     return {
         'enabled': _plugin_enabled(params),
-        'hdhaven_enabled': params.get('hdhaven_enabled', True) is not False,
-        'pansou_enabled': params.get('pansou_enabled', True) is not False,
-        'juying_enabled': params.get('juying_enabled') is True,
-        'offline_enabled': params.get('offline_enabled') is True,
+        'hdhaven_enabled': _source_enabled(params, 'hdhaven_enabled', True),
+        'pansou_enabled': _source_enabled(params, 'pansou_enabled', True),
+        'juying_enabled': _source_enabled(params, 'juying_enabled', False),
+        'offline_enabled': _source_enabled(params, 'offline_enabled', False),
         'complete_auto_stop': _complete_auto_stop(params),
         'hdhaven_global_max_points': _global_cap(params),
         'token_saved': bool(str(params.get('token') or '').strip()),
@@ -5974,7 +6000,8 @@ _HEARTBEAT_FILLER = ('未到期', '未到检查间隔', '已完结已停止',
                      '已暂停', '栖影预算', '栖影余额',
                      '栖影联动子预算', '栖影积分余额',
                      '聚影未开启', '栖影未开启',
-                     '聚影联动已关闭', '栖影联动已关闭', '详情页')
+                     '聚影联动已关闭', '栖影联动已关闭', '详情页',
+                     '均未查', '没有订阅')
 
 
 def _heartbeat_only_stats(st):
@@ -6289,9 +6316,9 @@ def _save_settings(params, payload, context):
     return {'message': '设置已保存', 'settings': {
         'enabled': new['enabled'],
         'hdhaven_enabled': new['hdhaven_enabled'],
-        'pansou_enabled': new.get('pansou_enabled', True) is not False,
-        'juying_enabled': new.get('juying_enabled') is True,
-        'offline_enabled': new.get('offline_enabled') is True,
+        'pansou_enabled': _source_enabled(new, 'pansou_enabled', True),
+        'juying_enabled': _source_enabled(new, 'juying_enabled', False),
+        'offline_enabled': _source_enabled(new, 'offline_enabled', False),
         'complete_auto_stop': _complete_auto_stop(new),
         'hdhaven_global_max_points': pts,
         'token_saved': bool((new.get('token') or '').strip()),
