@@ -487,8 +487,7 @@ class TestVersion(unittest.TestCase):
         manifest = json.loads((ROOT / "plugin.json").read_text(
             encoding="utf-8"))
         self.assertTrue(manifest["version"])
-        self.assertIn("G od", manifest["author"])
-        self.assertIn("执风", manifest["author"])
+        self.assertEqual(manifest["author"], "β")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("v"+manifest["version"], readme)
         self.assertIn("ttd-juying-v%s.zip"%manifest["version"], readme)

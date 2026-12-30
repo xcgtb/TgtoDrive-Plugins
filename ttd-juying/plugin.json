@@ -2,9 +2,9 @@
   "schema_version": 1,
   "id": "ttd-juying",
   "name": "聚影 Juying",
-  "version": "1.2.1",
-  "description": "作者：G od（原版）、执风（侧边栏改版）。聚影检索转存与每日签到，115/光鸭/123/磁力/ED2K 按开关，安装可留空、使用前填自己的 API Key。",
-  "author": "G od、执风",
+  "version": "1.2.2",
+  "description": "作者：β。聚影检索转存与每日签到，115/光鸭/123/磁力/ED2K 按开关，安装可留空、使用前填自己的 API Key。",
+  "author": "β",
   "entry": "plugin.py",
   "timeout": 120,
   "media_sources": [

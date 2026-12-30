@@ -107,7 +107,7 @@ class AdaptTest(unittest.TestCase):
 
     def test_version_author_readme_sync(self):
         self.assertTrue(MANIFEST["version"])
-        self.assertEqual(MANIFEST["author"], "G od、执风")
+        self.assertEqual(MANIFEST["author"], "β")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("v"+MANIFEST["version"], readme)
         self.assertIn("ttd-juying-v%s.zip"%MANIFEST["version"], readme)

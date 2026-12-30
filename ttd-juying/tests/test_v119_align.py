@@ -62,8 +62,7 @@ class AlignTest(unittest.TestCase):
     def test_manifest_align(self):
         m = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
         self.assertTrue(m["version"])
-        self.assertIn("G od", m["author"])
-        self.assertIn("执风", m["author"])
+        self.assertEqual(m["author"], "β")
         ms = m["media_sources"][0]
         self.assertTrue(ms["search"])
         self.assertTrue(ms["resolve"])
