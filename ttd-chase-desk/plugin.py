@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.85"
+__version__ = "1.10.86"
 import contextlib
 import fcntl
 import logging
@@ -346,7 +346,7 @@ def _latest_text(st, sub=None):
 def _pref_rank(obj, pref):
     """画质偏好序（4K/1080P 优先真生效）：按本体结构化规格
     识别分辨率，命中偏好列表越靠前越优先，未命中排最后；
-    4320p 算 4K 档。无偏好（保留原设置）恒 0，不干预洗版阶梯。"""
+    4320p 算 4K 档。无偏好（跟随洗版策略）恒 0，不干预洗版阶梯。"""
     want = [str(x).lower() for x in ((pref or {}).get('resolutions')
                                      or []) if x]
     if not want:
@@ -2715,6 +2715,31 @@ def _cap_for(sub, rule, global_cap=None):
         _pref_cap(rule)])
 
 
+# 分来源积分上限字段：留空继承该路原有效上限，填了只压该路
+# （有效 = min(原有效上限, 分来源上限)，0 只放免费/已解锁）。
+# 盘搜零分不设字段。字段用文本存留空，避免本体把空数字 coercion 成 0。
+SOURCE_CAP_FIELDS = {'re0': 're0_max_points',
+                     'hdhaven': 'hdhaven_max_points',
+                     'juying': 'juying_max_points'}
+
+
+def _source_cap(params, source):
+    """分来源上限原值解析：留空/未设置返回 None（继承），
+    显式 0 返回 0，非法值返回 0（禁止付费）。"""
+    field = SOURCE_CAP_FIELDS.get(source)
+    if not field:
+        return None
+    return _cap_value((params or {}).get(field))
+
+
+def _cap_for_source(params, source, sub, rule, global_cap=None):
+    """该路有效上限 = min(原有效上限, 分来源上限)；分来源留空
+    不参与，原有效上限口径不变（栖影含全局，Re0/聚影为订阅/规则）。"""
+    base = _cap_for(sub, rule, global_cap)
+    own = _source_cap(params, source)
+    return base if own is None else min(base, own)
+
+
 def _truthy_flag(value):
     return value is True or value == 1 and not isinstance(value, bool) \
         or (isinstance(value, str)
@@ -4328,7 +4353,7 @@ def chase_fix(params, context=None):
         if not _sub.get('enabled'):
             continue
         for _rule in _rules_of(_sub):
-            _cap = _cap_for(_sub, _rule)
+            _cap = _cap_for_source(params, 're0', _sub, _rule)
             detail[(_sid, _rule['target_provider'])] = {
                 'count': 0, 'latest': (-1, 0), 'sources': set(),
                 'reasons': {}, 'min_pts': None, 'cap': _cap,
@@ -4364,7 +4389,7 @@ def chase_fix(params, context=None):
             st = detail.setdefault((sid, target), {
                 'count': 0, 'latest': (-1, 0), 'sources': set(),
                 'reasons': {}, 'min_pts': None,
-                'cap': _cap_for(subs[sid], rule),
+                'cap': _cap_for_source(params, 're0', subs[sid], rule),
                 'have': _have_text(have, sid, target, complete,
                                    sub=subs[sid])})
             st['count'] += 1
@@ -4392,7 +4417,7 @@ def chase_fix(params, context=None):
             if kws and not all(k.lower() in (cand.get('remark') or '').lower() for k in kws):
                 _reason(st, '必含关键词不符')
                 continue
-            cap = _cap_for(subs[sid], rule)
+            cap = _cap_for_source(params, 're0', subs[sid], rule)
             st['cap'] = cap
             _qual = _quality_of(cand, _wash_strategy(params, target))
             _kind, _cand_eps, _gaps = _classify_segments(
@@ -4633,6 +4658,22 @@ def chase_fix(params, context=None):
                     if (sid, target) in body_done and _kind != 'gap':
                         _reason(st, '本体本轮已转存，不重复转')
                         continue
+                    # 分来源上限入池过滤：聚影直链无价格字段按免费，
+                    # 带价格字段才按价判；价格未知不自动转。
+                    if any(k in row for k in (
+                            'unlock_points', 'points_known',
+                            'price_state', 'is_unlocked')) or \
+                            '价格未知' in str(row.get('remark') or ''):
+                        _jcost = _price_of(row)[2]
+                    else:
+                        _jcost = 0
+                    if _jcost is None:
+                        _reason(st, '价格未知')
+                        continue
+                    if _jcost > _cap_for_source(params, 'juying',
+                                                 sub, rule):
+                        _reason(st, '积分超上限')
+                        continue
                     pool.setdefault((sid, target), []).append({
                         'kind': 'juying', 'source_label': '聚影',
                         'key': _pool_key(_season, info, 0, _qual,
@@ -4659,7 +4700,8 @@ def chase_fix(params, context=None):
             target = rule['target_provider']
             if target not in ('115', '123', 'guangya'):
                 continue
-            cap = _cap_for(sub, rule, _global_cap(params))
+            cap = _cap_for_source(params, 'hdhaven', sub, rule,
+                                   _global_cap(params))
             for row in got.get('rows') or []:
                 if not isinstance(row, dict):
                     continue
@@ -4909,7 +4951,7 @@ def chase_fix(params, context=None):
             st = detail.get((sid, target)) or {
                 'count': 0, 'latest': (-1, 0), 'sources': set(),
                 'reasons': {}, 'min_pts': None,
-                'cap': _cap_for(sub, rule),
+                'cap': _cap_for_source(params, 're0', sub, rule),
                 'have': _have_text(have, sid, target, complete, sub=sub)}
             latest = _latest_text(st, sub)
             src = '、'.join(sorted(st['sources'])) or 'Re0'
@@ -5053,7 +5095,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
     额度优化：按订阅 interval_minutes 到期才查（心跳 5 分钟只扫到期），
     一部剧一次查询本地分网盘，结果缓存 30 分钟；读栖影插件额度熔断，
     每日联动子预算（默认 100 次计额度调用）本地计数，满了停联动保频道。
-    积分上限 = min(全局, 订阅, 网盘规则, 网盘偏好)，全局默认 10；
+    积分上限 = min(全局, 订阅, 网盘规则, 网盘偏好, 栖影分来源上限)，
+    全局默认 10，分来源留空不参与；
     发给服务端的 max_points = min(上限, 已确认价格)，免费/已解锁
     只授权 0；价格未知先查详情，仍未知跳过。解锁发请求前预留
     本轮名额（≤10）并落账尝试，成功立即保存链接并按接口实际
@@ -5620,7 +5663,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                              % (sub.get('title'), label))
                 continue
             pref = {**_pref_dict(sub), **_pref_dict(rule)}
-            cap = _cap_for(sub, rule, global_cap)
+            cap = _cap_for_source(params, 'hdhaven', sub, rule,
+                                   global_cap)
             cands = []
             for row in rows:
                 if not isinstance(row, dict):
@@ -6176,6 +6220,9 @@ def _settings_dict(params, context):
         'offline_enabled': _source_enabled(params, 'offline_enabled', False),
         'complete_auto_stop': _complete_auto_stop(params),
         'hdhaven_global_max_points': _global_cap(params),
+        're0_max_points': _source_cap(params, 're0'),
+        'hdhaven_max_points': _source_cap(params, 'hdhaven'),
+        'juying_max_points': _source_cap(params, 'juying'),
         'token_saved': bool(str(params.get('token') or '').strip()),
         'hdhaven_token_saved': bool(
             str(params.get('hdhaven_token') or '').strip()),
@@ -7334,6 +7381,28 @@ def _save_settings(params, payload, context):
     if pts < 0 or pts > 100000:
         raise ValueError('栖影全局积分上限超出范围。')
     new['hdhaven_global_max_points'] = pts
+    # 分来源上限：payload 带字段才改（留空存空串=继承，0=只免费），
+    # 没带保留原值，旧客户端/基础配置保存不冲掉已设分来源上限。
+    for _src, _field, _label in (
+            ('re0', 're0_max_points', 'Re0积分上限'),
+            ('hdhaven', 'hdhaven_max_points', '栖影积分上限'),
+            ('juying', 'juying_max_points', '聚影积分上限')):
+        if _field not in payload:
+            continue
+        _v = payload.get(_field)
+        if _v is None or (isinstance(_v, str) and not _v.strip()):
+            new[_field] = ''
+            continue
+        if isinstance(_v, bool) or (
+                isinstance(_v, float) and not _v.is_integer()):
+            raise ValueError(_label + '必须是整数。')
+        try:
+            _n = int(str(_v).strip())
+        except (TypeError, ValueError):
+            raise ValueError(_label + '必须是整数。')
+        if _n < 0 or _n > 100000:
+            raise ValueError(_label + '超出范围。')
+        new[_field] = _n
     new['action'] = 'fix'  # 动作自动纠正，保存永远是追更检查
     path = _settings_path(context)
     doc = {}
@@ -7355,6 +7424,9 @@ def _save_settings(params, payload, context):
         'offline_enabled': _source_enabled(new, 'offline_enabled', False),
         'complete_auto_stop': _complete_auto_stop(new),
         'hdhaven_global_max_points': pts,
+        're0_max_points': _source_cap(new, 're0'),
+        'hdhaven_max_points': _source_cap(new, 'hdhaven'),
+        'juying_max_points': _source_cap(new, 'juying'),
         'token_saved': bool((new.get('token') or '').strip()),
         'hdhaven_token_saved': bool((new.get('hdhaven_token') or '').strip())}}
 
@@ -7408,7 +7480,16 @@ def _sub_payload(payload, current=None):
         sub_pref['sharer'] = sharer
     if _changed('keywords'):
         sub_pref['must_contain'] = keywords
-    if _changed('quality') and resolutions:
+    # 明确改画质选「跟随洗版策略」(keep)：清掉旧 resolutions 偏好，
+    # 回到按整理洗版；未改画质项（changed 没带 quality）不误清，
+    # 旧客户端没带 changed 也不清（分不清明确选与没改）。
+    _quality_explicit = changed is not None and 'quality' in changed
+    if _quality_explicit:
+        if resolutions:
+            sub_pref['resolutions'] = resolutions
+        else:
+            sub_pref.pop('resolutions', None)
+    elif _changed('quality') and resolutions:
         sub_pref['resolutions'] = resolutions
     names = {'115': '115', 'guangya': '光鸭', '123': '123'}
     rules = []
@@ -7429,7 +7510,12 @@ def _sub_payload(payload, current=None):
             pref['sharer'] = sharer
         if not kept or _changed('keywords'):
             pref['must_contain'] = keywords
-        if resolutions and (not kept or _changed('quality')):
+        if _quality_explicit:
+            if resolutions:
+                pref['resolutions'] = resolutions
+            else:
+                pref.pop('resolutions', None)
+        elif resolutions and (not kept or _changed('quality')):
             pref['resolutions'] = resolutions
         rule['preferences'] = pref
         if not kept:
@@ -7578,7 +7664,7 @@ _WASH_VALUES = {
 
 
 def _wash_summary(strategy):
-    """本体整理洗版策略摘要（确认/编辑页「保留原设置」显示
+    """本体整理洗版策略摘要（确认/编辑页「跟随洗版策略」显示
     实际阶梯）：按 order 只列启用维度，值阶梯照 priorities。"""
     strat = strategy if isinstance(strategy, dict) \
         and strategy.get('rules') else _WASH_FALLBACK

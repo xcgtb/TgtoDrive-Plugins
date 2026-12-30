@@ -922,13 +922,14 @@ function passwordField(id, title, placeholder, hint) {
     (hint ? '<small class="cd-hint">' + esc(hint) + '</small>' : '') +
     '</div>';
 }
-function pointsField(id, title, value, hint) {
+function pointsField(id, title, value, hint, placeholder) {
   return '<div class="cd-field"><label class="cd-field-label" for="' + id +
     '">' + esc(title) + '</label>' +
     '<div class="cd-stepper">' +
     '<button type="button" data-step="-1" data-step-for="' + id +
     '" aria-label="减少">−</button>' +
     '<input type="number" id="' + id + '" min="0" step="1" ' +
+    (placeholder ? 'placeholder="' + esc(placeholder) + '" ' : '') +
     'inputmode="numeric" pattern="[0-9]*" data-nonneg value="' + value + '">' +
     '<button type="button" data-step="1" data-step-for="' + id +
     '" aria-label="增加">＋</button></div>' +
@@ -1017,6 +1018,14 @@ function renderSettings() {
       '优先转存分享链接，缺少分享时尝试磁力或 ED2K') +
     toggleRow('set-complete-stop', s.complete_auto_stop !== false,
       '完结自动停止', '集齐后停止检查，关闭后继续查找更高画质') +
+    '</section><section class="cd-group"><h3>分来源积分上限</h3>' +
+    '<small class="cd-hint">留空继承全局/订阅原上限；填了只压这一路（取更小），填 0 只转免费/已解锁。盘搜零分不用设。</small>' +
+    pointsField('set-re0-points', 'Re0积分上限',
+      s.re0_max_points ?? '', '', '留空继承') +
+    pointsField('set-hd-src-points', '栖影积分上限',
+      s.hdhaven_max_points ?? '', '', '留空继承') +
+    pointsField('set-jy-points', '聚影积分上限',
+      s.juying_max_points ?? '', '', '留空继承') +
     '</section>' +
     timerCard(s) +
     // 令牌配置只在实用工具，侧栏隐藏令牌区；隐藏字段保留保存 payload
@@ -1036,15 +1045,20 @@ function renderSettings() {
   wireFormEnhancements(form);
   // 手动保存防误触：改动才悬浮出保存条，不自动保存
   const saveBar=$('#cd-save-bar');
-  const snap=()=>JSON.stringify(['set-enabled','set-hd-enabled','set-ps-enabled',
-    'set-jy-enabled','set-offline-enabled','set-complete-stop'].map((id)=>$('#'+id).checked));
+  const snapToggles=['set-enabled','set-hd-enabled','set-ps-enabled',
+    'set-jy-enabled','set-offline-enabled','set-complete-stop'];
+  const snapPoints=['set-re0-points','set-hd-src-points','set-jy-points'];
+  const snap=()=>JSON.stringify([snapToggles.map((id)=>$('#'+id).checked),
+    snapPoints.map((id)=>$('#'+id).value.trim())]);
   let savedSnap=snap();
   const refreshSaveBar=()=>{saveBar.hidden=(snap()===savedSnap);};
   form.addEventListener('change',refreshSaveBar);
+  form.addEventListener('input',refreshSaveBar);
   $('#cd-save-revert').addEventListener('click',()=>{
     const vals=JSON.parse(savedSnap);
-    ['set-enabled','set-hd-enabled','set-ps-enabled','set-jy-enabled',
-     'set-offline-enabled','set-complete-stop'].forEach((id,i)=>{$('#'+id).checked=vals[i];});
+    snapToggles.forEach((id,i)=>{$('#'+id).checked=vals[0][i];});
+    snapPoints.forEach((id,i)=>{$('#'+id).value=vals[1][i];
+      validateNonNeg($('#'+id));});
     refreshSaveBar();
   });
   form.addEventListener('submit', async (e) => {
@@ -1053,6 +1067,15 @@ function renderSettings() {
       $('#set-hd-points').focus();
       return;
     }
+    for (const pid of ['set-re0-points', 'set-hd-src-points',
+                       'set-jy-points']) {
+      if (!validateNonNeg($('#' + pid))) {
+        $('#' + pid).focus();
+        return;
+      }
+    }
+    const srcCap=(id)=>{const v=$('#'+id).value.trim();
+      return v === '' ? '' : Number(v);};
     if ($('#set-enabled').checked && !$('#set-token').value.trim() &&
         !((data && data.settings && data.settings.token_saved) ||
           (settingsData && settingsData.token_saved))) {
@@ -1069,6 +1092,9 @@ function renderSettings() {
         offline_enabled: $('#set-offline-enabled').checked,
         complete_auto_stop: $('#set-complete-stop').checked,
         hdhaven_global_max_points: ($('#set-hd-points').value === '' ? 10 : Number($('#set-hd-points').value)),
+        re0_max_points: srcCap('set-re0-points'),
+        hdhaven_max_points: srcCap('set-hd-src-points'),
+        juying_max_points: srcCap('set-jy-points'),
         hdhaven_token: $('#set-hd-token').value,
         clear_hdhaven_token: $('#set-hd-clear').checked });
       if (data) data.settings = r.settings;
@@ -1147,7 +1173,7 @@ function editForm(x, item, meta) {
   if (!opts.includes(interval)) opts.push(interval);
   const quality = x && x.resolutions && x.resolutions[0] === '1080p' ? '1080p'
     : x && x.resolutions && x.resolutions[0] === '2160p' ? '2160p' : 'keep';
-  const qualityOpts = [['keep', '保留原设置'], ['2160p', '4K 优先'],
+  const qualityOpts = [['keep', '跟随洗版策略'], ['2160p', '4K 优先'],
     ['1080p', '1080P 优先']];
   return '<form class="cd-form" id="cd-edit-form" novalidate>' +
     '<div class="cd-edit-title"><b>' + esc((x || item).title) + '</b></div>' +
@@ -1175,7 +1201,7 @@ function editForm(x, item, meta) {
     '<select id="ed-quality" class="cd-visually-hidden" tabindex="-1" ' +
     'aria-hidden="true">' +
     '<option value="keep"' + (quality === 'keep' ? ' selected' : '') +
-    '>保留原设置（按 115 整理洗版）</option>' +
+    '>跟随洗版策略（按 115 整理洗版）</option>' +
     '<option value="2160p"' + (quality === '2160p' ? ' selected' : '') +
     '>4K 优先</option>' +
     '<option value="1080p"' + (quality === '1080p' ? ' selected' : '') +
@@ -1183,7 +1209,7 @@ function editForm(x, item, meta) {
     '<small class="cd-hint" id="ed-wash-hint">' + (meta.wash_summary
       ? '当前 115 整理洗版：' + esc(meta.wash_summary) +
         '。选 4K/1080P 优先时同集先按所选分辨率排。'
-      : '保留原设置 = 按 115 整理洗版。') + '</small></div>' +
+      : '跟随洗版策略 = 按 115 整理洗版。') + '</small></div>' +
     '<div class="cd-field"><label class="cd-field-label" ' +
     'for="ed-interval">检查间隔</label>' +
     '<select class="cd-select" id="ed-interval">' + opts.map((v) =>
@@ -1298,7 +1324,10 @@ function openEdit(id) {
         x.season = payload.season;
         x.must_contain = String(payload.keywords || '')
           .replace(/，/g, ',').split(',').map((v) => v.trim()).filter(Boolean);
-        if (payload.quality !== 'keep') x.resolutions = [payload.quality];
+        if (payload.changed && payload.changed.includes('quality')) {
+          x.resolutions = payload.quality === 'keep'
+            ? [] : [payload.quality];
+        }
         const have = {};
         (x.targets || []).forEach((t) => { have[t.provider] = t; });
         const disks = (r.disks && r.disks.length) ? r.disks : payload.disks;

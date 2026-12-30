@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "ttd-chase-desk",
   "name": "追更订阅",
-  "version": "1.10.85",
+  "version": "1.10.86",
   "entry": "plugin.py",
   "timeout": 300,
   "description": "四路追新有新集自动转存到所选网盘。",
@@ -77,6 +77,27 @@
       "default": 10,
       "min": 0,
       "help": "默认 10，0 只转免费。"
+    },
+    {
+      "name": "re0_max_points",
+      "label": "Re0积分上限（分来源）",
+      "type": "text",
+      "default": "",
+      "help": "留空继承原上限；填0只转免费/已解锁，只压Re0这一路。"
+    },
+    {
+      "name": "hdhaven_max_points",
+      "label": "栖影积分上限（分来源）",
+      "type": "text",
+      "default": "",
+      "help": "留空继承原上限；填0只转免费/已解锁，只压栖影这一路。"
+    },
+    {
+      "name": "juying_max_points",
+      "label": "聚影积分上限（分来源）",
+      "type": "text",
+      "default": "",
+      "help": "留空继承原上限；填0只转免费/已解锁，只压聚影这一路。"
     },
     {
       "name": "hdhaven_token",
@@ -155,6 +176,18 @@
           {
             "type": "field",
             "name": "hdhaven_global_max_points"
+          },
+          {
+            "type": "field",
+            "name": "re0_max_points"
+          },
+          {
+            "type": "field",
+            "name": "hdhaven_max_points"
+          },
+          {
+            "type": "field",
+            "name": "juying_max_points"
           },
           {
             "type": "field",
