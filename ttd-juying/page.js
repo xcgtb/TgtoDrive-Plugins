@@ -85,7 +85,7 @@ const CONFIG = {
       "help": "签到后机器人推送，令牌在实用工具填。"
     },
     {"name": "msg_bot", "label": "机器人及消息接口", "type": "boolean",
-     "help": "/juying 搜片，保存同步本体，菜单自动出现。"},
+     "help": "/juying 先 TMDB 匹配再搜索，匹配不到按片名搜；保存同步本体，菜单自动出现。"},
     {"name": "msg_channel", "label": "频道监控", "type": "boolean",
      "help": "频道链接自动识别转存。"},
     {"name": "msg_max_points", "label": "单条资源上限", "type": "number",

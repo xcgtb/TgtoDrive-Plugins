@@ -2070,8 +2070,131 @@ def _supported_links(message):
     return slugs, medias, links
 
 
+# ---------- 机器人命令先 TMDB 匹配再搜索 ----------
+def _tmdb_host_env(key):
+    """读本体 user.env 已配值（TMDB Key 等）：进程环境优先，其次
+    /app/db/user.env、/vol1/1000/TgtoDrive/db/user.env。Key 只在
+    本机用，不进包、不回显，错误不外带。"""
+    v = (os.environ.get(key) or "").strip()
+    if v:
+        return v
+    for p in ("/app/db/user.env", "/vol1/1000/TgtoDrive/db/user.env"):
+        try:
+            with open(p, encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    if line.startswith(key + "="):
+                        return line.split("=", 1)[1].strip().strip('"').strip("'")
+        except Exception:
+            pass
+    return ""
+
+
+def _tmdb_norm(s):
+    return re.sub(r"[\s·•:：\-_()（）\[\]【】.,，。!！?？'\"“”‘’]+",
+                  "", str(s or "")).lower()
+
+
+def _tmdb_parse_args(args):
+    """片名末尾 4 位年份（如「沙丘2 2024」）解析为年份约束并剥离；
+    无分隔的数字结尾（如片名本身带数字）不剥。"""
+    text = str(args or "").strip()
+    m = re.match(r"^(.*?)[\s(（\[【]+((?:19|20)\d{2})[)）\]】]*\s*$", text)
+    if m and m.group(1).strip():
+        return m.group(1).strip(), m.group(2)
+    return text, ""
+
+
+def _tmdb_match(args):
+    """命令先 TMDB 匹配：/search/multi 只取 movie/tv，按年份吻合、
+    标题/原名精确或包含、popularity 选最佳。无 Key、接口失败/超时
+    （5 秒）、无可信命中（无精确/包含命中，或年份明确冲突）一律
+    返回 None，调用方回退原片名直搜，绝不报错卡住。"""
+    title, year = _tmdb_parse_args(args)
+    if not title:
+        return None
+    key = _tmdb_host_env("ENV_TMDB_API_KEY")
+    if not key:
+        return None
+    base = (_tmdb_host_env("ENV_TMDB_API_BASE_URL")
+            or "https://api.themoviedb.org/3").rstrip("/")
+    url = base + "/search/multi?" + urllib.parse.urlencode(
+        {"api_key": key, "language": "zh-CN", "query": title[:100],
+         "page": 1, "include_adult": "false"})
+    try:
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "Mozilla/5.0",
+                          "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            data = json.load(r)
+    except Exception:
+        return None
+    rows = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return None
+    nq = _tmdb_norm(title)
+    best = None
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        mtype = row.get("media_type")
+        if mtype not in ("movie", "tv") or not row.get("id"):
+            continue
+        name = str(row.get("title") or row.get("name") or "").strip()
+        orig = str(row.get("original_title")
+                   or row.get("original_name") or "").strip()
+        if not name:
+            continue
+        score = 0
+        for cand in (name, orig):
+            nc = _tmdb_norm(cand)
+            if not nc or not nq:
+                continue
+            if nc == nq:
+                score = max(score, 100)
+            elif len(nq) >= 2 and len(nc) >= 2 and (nq in nc or nc in nq):
+                score = max(score, 60)
+        if not score:
+            continue  # 置信不足不硬选
+        date = str(row.get("release_date")
+                   or row.get("first_air_date") or "")
+        cyear = date[:4] if re.match(r"^(?:19|20)\d{2}", date) else ""
+        if year and cyear:
+            if cyear == year:
+                score += 40
+            elif abs(int(cyear) - int(year)) <= 1:
+                score += 10
+            else:
+                continue  # 年份明确冲突，同名翻拍不误选
+        try:
+            pop = float(row.get("popularity") or 0)
+        except (TypeError, ValueError):
+            pop = 0
+        score += min(pop, 1000) / 1000.0
+        if best is None or score > best[0]:
+            aliases = [a for a in (orig, title)
+                       if a and _tmdb_norm(a) != _tmdb_norm(name)]
+            best = (score, {"tmdb_id": row["id"], "media_type": mtype,
+                            "title": name, "original_title": orig,
+                            "year": cyear or year, "aliases": aliases})
+    return best[1] if best else None
+
+
+def _tmdb_query(args, source_id):
+    """命令检索 query：TMDB 命中带 tmdb_id/类型/年份/规范片名/别名，
+    未命中回退原片名直搜（现有行为）。"""
+    m = _tmdb_match(args)
+    if m:
+        return {"source_id": source_id, "title": m["title"],
+                "aliases": m["aliases"], "tmdb_id": m["tmdb_id"],
+                "media_type": m["media_type"], "year": m["year"],
+                "season": None, "episode": None, "provider": ""}
+    return {"source_id": source_id, "title": str(args or "").strip(),
+            "aliases": [], "tmdb_id": None, "media_type": "",
+            "year": "", "season": None, "episode": None, "provider": ""}
+
+
 def handle_command(command, args, context):
-    """机器人 /hdhaven 片名 只读检索（v8.10.39 commands）。
+    """机器人 /hdhaven 片名 只读检索：先 TMDB 匹配再搜索，匹配不到按片名搜。
 
     context 带 read_only=True、max_points=0：只查价返回 resolve
     条目（title/slug/provider/unlock_points/points_known），绝不
@@ -2090,10 +2213,7 @@ def handle_command(command, args, context):
     params = _ctx_params(None, context)
     try:
         result = search_resources(
-            {"source_id": context.get("source_id") or "hdhaven",
-             "title": title, "aliases": [], "tmdb_id": None,
-             "media_type": "", "year": "", "season": None,
-             "episode": None, "provider": ""},
+            _tmdb_query(title, context.get("source_id") or "hdhaven"),
             params, context)
     except HavenError as e:
         if str(e.code or "").upper() in ("UNAUTHORIZED", "HTTP_401",
