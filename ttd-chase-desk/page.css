@@ -584,10 +584,9 @@ details.cd-cands{margin-top:8px}details.cd-cands>summary{cursor:pointer;font-siz
 .cd-btn.hero-ghost{background:rgba(255,255,255,.10);
   border-color:rgba(255,255,255,.38);color:#fff}
 .cd-btn.hero-ghost:hover{background:rgba(255,255,255,.18)}
-#cd-add{background:color-mix(in srgb,var(--cd-primary) 85%,#173a8f);
-  border-color:transparent;color:#fff;
-  box-shadow:0 6px 18px rgba(37,99,235,.45)}
-#cd-add:hover{background:color-mix(in srgb,var(--cd-primary) 92%,#fff);color:#fff}
+#cd-add{background:rgba(255,255,255,.10);
+  border-color:rgba(255,255,255,.38);color:#fff}
+#cd-add:hover{background:rgba(255,255,255,.18);color:#fff}
 #cd-add:active{opacity:.88}
 #cd-add:focus-visible{outline:2px solid #fff;outline-offset:2px}
 .cd-tabs{gap:22px;margin:16px 2px 12px}
