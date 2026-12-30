@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.72"
+__version__ = "1.10.73"
 import contextlib
 import fcntl
 import hashlib
@@ -1856,6 +1856,87 @@ def _next_episode(detail):
                                or raw.get('episode')) or None}
 
 
+
+def _host_env(key):
+    """读本体 user.env 已配值（TMDB Key 等）：只在容器内用、
+    不写进插件包、不回显。"""
+    v = os.environ.get(key) or ''
+    if v:
+        return v.strip()
+    for p in ('/app/db/user.env', '/vol1/1000/TgtoDrive/db/user.env'):
+        try:
+            for line in Path(p).read_text(
+                    encoding='utf-8', errors='ignore').splitlines():
+                if line.startswith(key + '='):
+                    return line.split('=', 1)[1].strip().strip('"').strip("'")
+        except Exception:
+            pass
+    return ''
+
+
+def _tmdb_direct(tmdb):
+    """本体详情接口剥掉 next_episode_to_air/seasons（实测只回
+    status/总季/总集），读本体已配 TMDB Key 直连 TMDB 补齐。
+    next_episode_to_air 常滞后于实际播出（如已播 E30 仍指
+    E29 昨天），过期/缺失时查当季集表，取首个 air_date>=今天
+    的集作下次更新。拿不到返回 None，不编造、不抛错（错误体
+    可能含 Key，绝不外带）。"""
+    import datetime, json, urllib.parse, urllib.request
+    key = _host_env('ENV_TMDB_API_KEY')
+    if not key:
+        return None
+    base = (_host_env('ENV_TMDB_API_BASE_URL')
+            or 'https://api.themoviedb.org/3').rstrip('/')
+
+    def _get(path):
+        url = '%s%s?api_key=%s&language=zh-CN' % (
+            base, path, urllib.parse.quote(key))
+        req = urllib.request.Request(
+            url, headers={'User-Agent': 'Mozilla/5.0'})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            return json.load(r)
+
+    try:
+        d = _get('/tv/%d' % tmdb)
+    except Exception:
+        return None
+    if not isinstance(d, dict) or not d.get('status'):
+        return None
+    today = datetime.date.today().isoformat()
+    nxt = _next_episode(d)
+    if not nxt or nxt['air_date'] < today:
+        season = (nxt or {}).get('season') or _ep_int(
+            (d.get('last_episode_to_air') or {}).get('season_number')) \
+            or _ep_int(d.get('number_of_seasons')) or 1
+        try:
+            eps = (_get('/tv/%d/season/%d' % (tmdb, season))
+                   or {}).get('episodes') or []
+        except Exception:
+            eps = []
+        upcoming = []
+        for e in eps:
+            if not isinstance(e, dict):
+                continue
+            cand = _next_episode({'next_episode_to_air': {
+                'air_date': e.get('air_date'),
+                'season_number': e.get('season_number') or season,
+                'episode_number': e.get('episode_number')}})
+            if cand and cand['air_date'] >= today:
+                upcoming.append(cand)
+        nxt = min(upcoming, key=lambda c: (
+            c['air_date'], c['episode'] or 0)) if upcoming else None
+    seasons = [
+        {'season_number': _ep_int(e.get('season_number'), 999),
+         'episode_count': _ep_int(e.get('episode_count'))}
+        for e in d.get('seasons') or []
+        if isinstance(e, dict) and _ep_int(e.get('season_number'), 999)
+        and _ep_int(e.get('episode_count'))]
+    return {'status': d.get('status'),
+            'number_of_seasons': d.get('number_of_seasons'),
+            'number_of_episodes': d.get('number_of_episodes'),
+            'next_episode': nxt, 'seasons': seasons,
+            'direct': True}
+
 def _tmdb_detail(context, sub, fetch):
     """经本体详情接口读 TMDB 状态/总季/总集，缓存 6 小时到
     data_dir（列表页/心跳不反复打接口）；读不到用旧缓存，
@@ -1880,8 +1961,9 @@ def _tmdb_detail(context, sub, fetch):
         cache = {}
     key = 'tv:%d' % tmdb
     ent = cache.get(key) if isinstance(cache.get(key), dict) else {}
-    if ent.get('detail') and 'seasons' in ent['detail'] \
-            and 'next_episode' in ent['detail'] \
+    if ent.get('detail') and (ent['detail'].get('direct')
+            or (ent['detail'].get('next_episode')
+                and ent['detail'].get('seasons'))) \
             and time.time() - (ent.get('at') or 0) < 21600:
         return ent['detail']
     try:
@@ -1891,6 +1973,15 @@ def _tmdb_detail(context, sub, fetch):
     except Exception:
         detail = {}
     if not isinstance(detail, dict) or not detail.get('status'):
+        direct = _tmdb_direct(tmdb)
+        if direct:
+            cache[key] = {'at': int(time.time()), 'detail': direct}
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                _save_json_locked(path, cache)
+            except Exception:
+                pass
+            return direct
         return ent.get('detail') or {}
     keep = {k: detail.get(k) for k in (
         'status', 'number_of_seasons', 'number_of_episodes')}
@@ -1901,6 +1992,13 @@ def _tmdb_detail(context, sub, fetch):
         for e in detail.get('seasons') or []
         if isinstance(e, dict) and _ep_int(e.get('season_number'), 999)
         and _ep_int(e.get('episode_count'))]
+    if not keep.get('next_episode') or not keep.get('seasons'):
+        direct = _tmdb_direct(tmdb)
+        if direct:
+            keep = {**keep, **{k: v for k, v in direct.items()
+                                if v not in (None, [], '')}}
+            keep['next_episode'] = direct.get('next_episode')
+            keep['direct'] = True
     cache[key] = {'at': int(time.time()), 'detail': keep}
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -5610,9 +5708,9 @@ def _list_subs(params, context):
     except Exception:
         pass
     # 下次官方更新：TMDB next_episode_to_air（6 小时缓存），
-    # 已过期（早于昨天，容时区差）不显示；读不到不挡列表
+    # 已过期（早于今天）不显示；读不到不挡列表
     import datetime as _dt
-    _floor = (_dt.date.today() - _dt.timedelta(days=1)).isoformat()
+    _floor = _dt.date.today().isoformat()
     def _next_of(s):
         try:
             if (s.get('media_type') or s.get('entity_type')) == 'movie':
