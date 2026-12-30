@@ -1,5 +1,6 @@
 """栖影资源检索转存与每日自动签到。"""
 import base64
+import concurrent.futures
 import contextlib
 import fcntl
 import hashlib
@@ -2438,16 +2439,28 @@ def handle_command(command, args, context):
     deduped, seen, first_err = [], set(), None
     per = 20 // len(queries)
     offset = (page - 1) * per
-    for pos, query in enumerate(queries):
-        now = time.time()
-        if now >= deadline:
-            break
-        context["_bot_deadline"] = now + (deadline - now) / (len(queries) - pos)
+    # 同名多组并行查：协议一层按钮须一次回全部组，串行三组
+    # 每组一个外部请求约 1 秒叠加；并行后只剩最慢一组。
+    # 每组独立 context 副本共用整条 deadline，结果按组序合并，
+    # 错误/额度语义与串行一致。缓存与额度计数均有文件锁。
+    def _fetch(query):
+        ctx = dict(context)
+        ctx["_bot_deadline"] = deadline
         try:
-            result = search_resources(query, params, context)
+            return search_resources(query, params, ctx), None
         except (HavenError, RuntimeError) as e:
+            return None, e
+
+    if len(queries) > 1 and time.time() < deadline:
+        with concurrent.futures.ThreadPoolExecutor(
+                max_workers=len(queries)) as pool:
+            fetched = list(pool.map(_fetch, queries))
+    else:
+        fetched = [_fetch(q) for q in queries]
+    for query, (result, err) in zip(queries, fetched):
+        if err is not None:
             if first_err is None:
-                first_err = e
+                first_err = err
             continue
         if isinstance(result, dict) and result.get("error_code"):
             if not deduped:
