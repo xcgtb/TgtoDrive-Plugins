@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.67"
+__version__ = "1.10.68"
 import contextlib
 import fcntl
 import hashlib
@@ -2267,9 +2267,10 @@ def _check_envelope(payload):
                                        or '本体接口返回失败（code=%s）'
                                        % node.get('code')))
             err = node.get('error')
-            if _err_text(err) and node.get('success') is not True and (
-                    node is payload and payload.get('data') is None
-                    or node is not payload):
+            # error 非空就是失败回执，带 data:{} / data:{...} 也一样，
+            # 不能因 data 存在就当成功推进进度；仅 success:true 的
+            # 警告型 error 放行。error 为空/None/0 不算。
+            if _err_text(err) and node.get('success') is not True:
                 raise RuntimeError(_err_text(err))
     return payload
 
@@ -2753,7 +2754,15 @@ def _run_impl(params, context):
             _write_heartbeat(context)
         return {"message": msg, "ui": [{"type": "alert", "text": msg,
                                         "style": {"tone": "warning"}}]}
-    msg = chase_fix(params, context)
+    try:
+        msg = chase_fix(params, context)
+    except Exception as exc:
+        # 定时到期真检查后失败也落 1 条失败记录（未到期不落）；
+        # 手动失败由 run() 带 run_id 写回同一条，不重复记。
+        if not manual and params.get('_chase_ran'):
+            _record_history(context, '检查失败：%s' % exc,
+                            status='failed')
+        raise
     if params.get('_source_timeouts'):
         msg += '\n' + '、'.join('%s查询超时，已跳过该路' % x for x in params['_source_timeouts'])
     if changed and note:
@@ -3222,6 +3231,7 @@ def chase_fix(params, context=None):
     import json, urllib.request
     context = context or {}
     params = params or {}
+    _params_in = params if isinstance(params, dict) else None
     manual, params = _resolve_manual(params, context)
     if not _plugin_enabled(params):
         return '追更总开关已关闭，未查未转（到追更页「设置」打开总开关）'
@@ -3320,6 +3330,12 @@ def chase_fix(params, context=None):
             pass
     subs = _active
     params['_chase_ran'] = bool(_ran)
+    # _resolve_manual 拷贝了 params：到期/超时结果必须写回调用方
+    # 的 dict，否则 _run_impl 看不到——定时到期不落历史、单剧
+    # 超时摘要不标未查全。_source_timeouts 共用同一 list，
+    # 后续 append 调用方同步可见。
+    if _params_in is not None:
+        _params_in['_chase_ran'] = params['_chase_ran']
     params['_not_due_sids'] = [
         _g['id'] for _g in guarded
         if _g['id'] not in _active] if only_sub is None else []
@@ -3332,6 +3348,8 @@ def chase_fix(params, context=None):
     _deadline = search_started + 30
     params['_search_deadline'] = _deadline
     params['_source_timeouts'] = []
+    if _params_in is not None:
+        _params_in['_source_timeouts'] = params['_source_timeouts']
     from concurrent.futures import ThreadPoolExecutor as _Pool
     _bg = _Pool(max_workers=3)
     _pansou_fut = _bg.submit(_pansou_fetch, params, context, subs,
@@ -6515,17 +6533,68 @@ def _spawn_detached(job_params, context, fail_label):
     plugin_py = Path((context or {}).get('plugin_dir') or '/nonexistent') / 'plugin.py'
     if not plugin_py.is_file():
         raise RuntimeError('插件目录无 plugin.py，回退线程')
+    # boot 全程兜底：导入 plugin.py 本身失败（语法/顶层异常）时
+    # mod 不可用，也要把 running 记录改失败并清 job 文件，
+    # 不能卡检查中到 5 分钟过期、job 残留。导入失败走内联写历史。
     boot = (
-        "import importlib.util, json, sys, pathlib\n"
+        "import importlib.util, json, sys, pathlib, time\n"
         "job_path = pathlib.Path(sys.argv[2])\n"
-        "job = json.loads(job_path.read_text(encoding='utf-8'))\n"
-        "spec = importlib.util.spec_from_file_location('chase_plugin', sys.argv[1])\n"
-        "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)\n"
+        "job = {}\n"
+        "mod = None\n"
         "try:\n"
+        "    job = json.loads(job_path.read_text(encoding='utf-8'))\n"
+        "    spec = importlib.util.spec_from_file_location('chase_plugin', sys.argv[1])\n"
+        "    mod = importlib.util.module_from_spec(spec)\n"
+        "    spec.loader.exec_module(mod)\n"
         "    mod.run(job['params'], job['context'])\n"
         "except Exception as exc:\n"
-        "    mod._record_history(job['context'], job['fail_label'] + '：%s' % exc,"
-        " run_id=job['params'].get('_history_run_id'), status='failed')\n"
+        "    label = job.get('fail_label') or '检查失败'\n"
+        "    rid = (job.get('params') or {}).get('_history_run_id')\n"
+        "    done = False\n"
+        "    if mod is not None and hasattr(mod, '_record_history'):\n"
+        "        try:\n"
+        "            mod._record_history(job.get('context') or {},"
+        " label + '：%s' % exc, run_id=rid, status='failed')\n"
+        "            done = True\n"
+        "        except Exception:\n"
+        "            pass\n"
+        "    if not done:\n"
+        "        try:\n"
+        "            import fcntl, os\n"
+        "            ctx = job.get('context') or {}\n"
+        "            data_dir = pathlib.Path(ctx.get('data_dir') or job_path.parent)\n"
+        "            data_dir.mkdir(parents=True, exist_ok=True)\n"
+        "            hist = data_dir / 'chase_history.json'\n"
+        "            fd = os.open(str(hist) + '.lock',"
+        " os.O_CREAT | os.O_RDWR, 0o600)\n"
+        "            try:\n"
+        "                fcntl.flock(fd, fcntl.LOCK_EX)\n"
+        "                try:\n"
+        "                    rows = json.loads(hist.read_text(encoding='utf-8'))\n"
+        "                except Exception:\n"
+        "                    rows = []\n"
+        "                if not isinstance(rows, list):\n"
+        "                    rows = []\n"
+        "                now = int(time.time())\n"
+        "                msg = (label + '：%s' % exc)[:8000]\n"
+        "                hit = False\n"
+        "                for row in rows:\n"
+        "                    if isinstance(row, dict) and rid and row.get('id') == rid:\n"
+        "                        row.update(message=msg, status='failed',"
+        " updated_at=now, finished_at=now)\n"
+        "                        hit = True\n"
+        "                        break\n"
+        "                if not hit:\n"
+        "                    rows.insert(0, {'id': rid or 'job-%d' % now,"
+        " 'at': now, 'updated_at': now, 'finished_at': now,"
+        " 'drill': False, 'status': 'failed', 'message': msg})\n"
+        "                hist.write_text(json.dumps(rows[:50],"
+        " ensure_ascii=False), encoding='utf-8')\n"
+        "            finally:\n"
+        "                fcntl.flock(fd, fcntl.LOCK_UN)\n"
+        "                os.close(fd)\n"
+        "        except Exception:\n"
+        "            pass\n"
         "finally:\n"
         "    job_path.unlink(missing_ok=True)\n")
     subprocess.Popen(

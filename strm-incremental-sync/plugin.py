@@ -13,7 +13,7 @@ PLUGIN_MANIFEST = {
     "schema_version": 1,
     "id": "strm-incremental-sync",
     "name": "STRM 增量同步触发",
-    "version": "1.2.13",
+    "version": "1.2.14",
     "description": "触发已保存的手动增量组同步 STRM。",
     "author": "β",
     "timeout": 600,
@@ -660,17 +660,43 @@ def _page_settings_path(context):
     return Path((context or {}).get("data_dir") or ".").parent / "settings.json"
 
 
-def _page_load_doc(context):
+def _page_load_doc(context, strict=False):
+    """读 settings.json：utf-8-sig 兼容 BOM。仅文件不存在返回空
+    （保存时初始化）；截断/损坏/格式不对 strict 时抛错禁止写回覆盖
+    原字节（无旧参数时整份覆盖会丢残存的令牌），非 strict 返回空
+    供只读状态页展示（原文件不动）。"""
     try:
-        # utf-8-sig：带 BOM 的 settings.json 也能读，防读失败当空配置整份覆盖
         doc = json.loads(_page_settings_path(context).read_text(encoding="utf-8-sig"))
-    except Exception:
-        doc = {}
-    return doc if isinstance(doc, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except Exception as e:
+        if strict:
+            raise ValueError(
+                "设置文件读取失败或已损坏（%s），已保留原文件不覆盖；"
+                "请修复或删除 settings.json 后再保存。" % e)
+        return {}
+    if not isinstance(doc, dict) or (
+            "params" in doc and not isinstance(doc["params"], dict)):
+        if strict:
+            raise ValueError(
+                "设置文件格式损坏，已保留原文件不覆盖；"
+                "请修复或删除 settings.json 后再保存。")
+        return {}
+    return doc
+
+
+def _page_settings_error(context):
+    """只读探测设置文件是否损坏，返回提示或空串（不写回）。"""
+    try:
+        _page_load_doc(context, strict=True)
+        return ""
+    except Exception as e:
+        return str(e)
 
 
 def _page_params(context):
-    params = dict((_page_load_doc(context).get("params") or {}))
+    saved = _page_load_doc(context).get("params")
+    params = dict(saved) if isinstance(saved, dict) else {}
     for k, v in ((context or {}).get("params") or {}).items():
         params.setdefault(k, v)
     return params
@@ -696,14 +722,18 @@ def _page_status_lines(params, context):
 
 def _page_get(context):
     params = _page_params(context)
+    status = _page_status_lines(params, context)
+    if _page_settings_error(context):
+        status = ["设置文件损坏：原文件已保留未覆盖，请修复或删除 "
+                  "settings.json 后再保存。"] + status
     return {"values": _page_public(params),
             "token_saved": _token_saved(params),
-            "status": _page_status_lines(params, context)}
+            "status": status}
 
 
 def _page_save(payload, context):
     payload = payload or {}
-    doc = _page_load_doc(context)
+    doc = _page_load_doc(context, strict=True)  # 损坏时拒绝覆盖原文件
     new = dict(doc.get("params") or {})
     for k, v in ((context or {}).get("params") or {}).items():
         new.setdefault(k, v)

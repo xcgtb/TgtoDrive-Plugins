@@ -1,5 +1,5 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.28"
+__version__ = "0.3.29"
 LOGIC_VERSION = "0.3.23-typehint"  # 判定逻辑版本：变化时旧判定缓存失效重判
 import copy, fcntl, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
@@ -2087,6 +2087,83 @@ def cleanup_old_backups(ctx, days, dry=False):
             continue
     return removed
 
+def _backup_files_outside(ctx, name, parent_name, victims):
+    """旧 strm+附属备份到插件数据目录（分享库外）。同名同内容已有
+    备份时复用不重复堆（等待期每轮调用也只备一份）。返回
+    (备份目录, 本次新备数)。先备成功调用方才可删原文件。"""
+    root_base = ctx.data_dir / "backup-self-share"
+    new_root = (root_base /
+                (datetime.now(TZ).strftime("%Y%m%d%H%M%S") + "-" +
+                 re.sub(r"[^\w\-]+", "_", name or "item")[:60]))
+    copied, existing_root = 0, None
+    for v in victims:
+        v = Path(v)
+        data = v.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        found = None
+        if root_base.is_dir():
+            for cand in root_base.rglob(v.name):
+                try:
+                    if cand.is_file() and not cand.is_symlink() \
+                            and cand.stat().st_size == len(data) \
+                            and hashlib.sha256(
+                                cand.read_bytes()).hexdigest() == digest:
+                        found = cand
+                        break
+                except OSError:
+                    continue
+        if found is not None:
+            existing_root = existing_root or found.parent.parent
+            continue
+        dest = new_root / parent_name / v.name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        n = 1
+        while dest.exists():
+            dest = dest.with_name("%s.%d%s" % (v.stem, n, v.suffix))
+            n += 1
+        shutil.copy2(v, dest)
+        copied += 1
+    return (new_root if copied else (existing_root or new_root)), copied
+
+
+def _backup_combined_waiting(ctx, name, files, target_eps, own_codes,
+                             dry=False):
+    """合并集等待期库外备份：覆盖多集的非自有旧 strm（第三方合并
+    集）连同专属附属先备到插件数据目录，原文件保留等待拆分/核对，
+    不删不换。返回说明或空串；演练只报告不写。"""
+    combined = []
+    for f in files or []:
+        code = f.get("share_code") or ""
+        if not code or code in (own_codes or set()) \
+                or f.get("cat") != "ep":
+            continue
+        hit = (f.get("eps") or set()) & target_eps if target_eps \
+            else (f.get("eps") or set())
+        if len(hit) > 1:
+            combined.append(f)
+    if not combined:
+        return ""
+    if dry:
+        return "合并集第三方旧文件%d个将库外备份，原文件保留等待" % len(combined)
+    details = []
+    for f in combined:
+        p = Path(f.get("path") or "")
+        if not p.is_file() or p.is_symlink() or not _is_share_path(p):
+            continue
+        stem = p.name[:-5] if p.name.lower().endswith(".strm") else p.stem
+        victims = [p] + _aux_of_stem(p.parent, stem)
+        try:
+            root, copied = _backup_files_outside(
+                ctx, name, p.parent.name, victims)
+        except Exception as e:
+            details.append("合并集第三方旧文件库外备份失败（%s），原文件保留等待" % e)
+            continue
+        details.append(
+            "合并集第三方旧文件%s库外备份（备份%s），原文件保留等待"
+            % ("已" if copied else "已有", root))
+    return "；".join(details)
+
+
 def apply_self_share_priority(ctx, name, info, before, state, local, dry,
                               changed=None, own_out=None):
     """自有优先：本体生成自有分享后，自有覆盖集数的旧引用（别人的分享）
@@ -2112,14 +2189,23 @@ def apply_self_share_priority(ctx, name, info, before, state, local, dry,
     is_movie = not target_eps
     cur = [f for f in entry["files"] if f.get("cat") != "extra"
            and f.get("share_code")]
+    def _waiting_backup():
+        # 等待期先把第三方合并集旧文件库外备份，原文件保留
+        return _backup_combined_waiting(
+            ctx, name,
+            [f for f in cur if f["share_code"] in before_codes],
+            target_eps, set(), dry=dry)
     # 自有分享码=放行前不存在、且覆盖目标集数（电影看无集号主文件）的新码
     new_files = [f for f in cur if f["share_code"] not in before_codes
                  and (f.get("cat") == "movie" if is_movie
                       else bool((f.get("eps") or set()) & target_eps))]
     if not new_files:
-        return False, "自有优先待新分享生成（旧引用保留）"
+        detail = "自有优先待新分享生成（旧引用保留）"
+        bk = _waiting_backup()
+        return False, detail + ("；" + bk if bk else "")
     # 自有码按覆盖目标集数选（合集 1 个文件覆盖多集，不按文件数）；
-    # 多个新码覆盖相同则无法确认哪个是本体生成的，保留旧引用不认。
+    # 出现多个新码（双码冲突）无法确认哪个是本体生成的，一律不认、
+    # 不换旧引用、不清本地，待核对（覆盖多寡不作归属依据）。
     coverage = {}
     for f in new_files:
         cov = coverage.setdefault(f["share_code"], set())
@@ -2129,9 +2215,12 @@ def apply_self_share_priority(ctx, name, info, before, state, local, dry,
             cov |= (f.get("eps") or set()) & target_eps
     ranked = sorted(coverage.items(), key=lambda kv: len(kv[1]),
                     reverse=True)
-    if len(ranked) > 1 and len(ranked[0][1]) == len(ranked[1][1]):
-        return False, ("自有优先待确认：放行后出现多个新分享码且覆盖"
-                       "相同，无法确认自有，旧引用保留下轮重试/人工复核")
+    if len(ranked) > 1:
+        detail = ("自有优先双码冲突待核对：放行后出现%d个新分享码，"
+                  "无法确认自有，未认作自有、旧引用与本地普通strm保留"
+                  % len(ranked))
+        bk = _waiting_backup()
+        return False, detail + ("；" + bk if bk else "")
     own_code, own_eps = ranked[0]
     if own_out is not None:
         own_out.append(own_code)  # 调用方记入自有码注册表（演练不记）
@@ -2170,7 +2259,9 @@ def apply_self_share_priority(ctx, name, info, before, state, local, dry,
     try:
         snap_files = _share_snap_files(ctx, own_code, template.get("receive_code", ""))
     except Exception as e:
-        return False, "自有优先分享清单读取失败（%s），旧引用保留下轮重试" % e
+        detail = "自有优先分享清单读取失败（%s），旧引用保留下轮重试" % e
+        bk = _waiting_backup()
+        return False, detail + ("；" + bk if bk else "")
     snap_by_ep, snap_movie = {}, []
     seasons = {s for s, _e in target_eps}
     for it in snap_files:
@@ -2261,14 +2352,9 @@ def apply_self_share_priority(ctx, name, info, before, state, local, dry,
         old_stem = old_path.name[:-5] if old_path.name.lower().endswith(".strm") \
             else old_path.stem
         victims = [old_path] + _aux_of_stem(old_path.parent, old_stem)
-        for v in victims:
-            dest = backup_root / old_path.parent.name / v.name
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            n = 1
-            while dest.exists():
-                dest = dest.with_name("%s.%d%s" % (v.stem, n, v.suffix))
-                n += 1
-            shutil.copy2(v, dest)
+        # 库外备份（等待期已备同名同内容则复用，不重复堆）成功才删
+        backup_root, _copied = _backup_files_outside(
+            ctx, name, old_path.parent.name, victims)
         for v in victims:
             v.unlink()
         for tmp, new_path in tmps:
@@ -2319,8 +2405,10 @@ def apply_self_share_priority(ctx, name, info, before, state, local, dry,
         for ep in sorted(f.get("eps") or {(0, 0)}):
             aux_copied += _copy_aux(Path(f["path"]).parent, stem, ep)
     if missing and not replaced and not rebuilt:
-        return False, ("自有优先未换成（缺%s），旧引用保留下轮重试"
-                       % "、".join(missing[:5]))
+        detail = ("自有优先未换成（缺%s），旧引用保留下轮重试"
+                  % "、".join(missing[:5]))
+        bk = _waiting_backup()
+        return False, detail + ("；" + bk if bk else "")
     parts = []
     if replaced:
         parts.append("自有优先已换%s为自有分享（旧引用strm+字幕附属"
@@ -2335,6 +2423,9 @@ def apply_self_share_priority(ctx, name, info, before, state, local, dry,
     detail = "；".join(parts) or "自有优先：覆盖集数已全指自有分享"
     if missing:
         detail += "；未换%s旧引用保留下轮重试" % "、".join(missing[:5])
+        bk = _waiting_backup()
+        if bk:
+            detail += "；" + bk
         return False, detail
     return True, detail
 
@@ -2392,10 +2483,120 @@ def _record_new_own_codes(led, name, rec, state, local=None):
         elif (f.get("eps") or set()) & target_eps \
                 or f.get("cat") == "ep_unknown":
             codes.add(code)
+    # 双码冲突：多个新码、或已有核实自有码覆盖目标又冒出新码，
+    # 无法确认哪个是本体生成的，一律不记待核对。
+    if len(codes) > 1:
+        return []
+    own_codes = _own_code_set(led)
+    for f in entry.get("files") or []:
+        code = f.get("share_code")
+        # 放行前已存在的自有码不冲突（补集生成新码替换旧自有引用）
+        if not code or code not in own_codes or code in codes \
+                or code in before_codes or f.get("cat") == "extra":
+            continue
+        if (is_movie and f.get("cat") == "movie") or (
+                not is_movie
+                and ((f.get("eps") or set()) & target_eps
+                     or f.get("cat") == "ep_unknown")):
+            return []
     if codes:
         _record_own_codes(led, name, rec.get("info") or {}, codes)
         rec["own_codes"] = sorted(set(rec.get("own_codes") or []) | codes)
     return sorted(codes)
+
+
+def _attribution_review_reason(name, info, rec, state, led, local=None):
+    """归属待核对判定（复核第1节）。返回待核对原因或空串。
+
+    目标集/电影由可解析分享码覆盖、但归属未核实为自有时返回原因，
+    调用方须：不清理普通 STRM、不写 confirmed/cleaned、不记自有、
+    记录待核对并保留防重复。情形：①放行前快照缺失/不完整（旧账本
+    无快照同理）现存码可能是第三方；②双码冲突（多个新码，或已有
+    核实自有只覆盖一部分又冒出新码）；③可信快照下只有放行前旧码
+    覆盖、自有尚未生成。
+    不拦：已核实自有码全覆盖；可信快照+单一新码（确为本体生成，
+    旧引用由自有优先替换）；无可解析码的旧式分享产物（R1 覆盖
+    确认口径不变）；分享侧无该片目/无相关码（未确认另行处理）。"""
+    rec = rec or {}
+    info = info or {}
+    entry = _share_entry_for(name, info, state) if state else None
+    if not entry or not entry.get("files"):
+        return ""
+    target_eps = set()
+    for pair in info.get("eps") or []:
+        try:
+            s, e = int(pair[0]), int(pair[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if s >= 0 and e >= 1:
+            target_eps.add((s, e))
+    if local:
+        target_eps |= local.get("eps") or set()
+    unknown_nums = set((local or {}).get("eps_unknown_season") or set())
+    is_movie = (not target_eps and not unknown_nums
+                and info.get("type") != "剧集")
+    # 相关码 -> 覆盖（集号集合；电影记 (0,0)；无季号记 (None,集号)）
+    coverage = {}
+    for f in entry.get("files") or []:
+        code = f.get("share_code") or ""
+        if not code or f.get("cat") == "extra":
+            continue
+        cov = set()
+        if f.get("cat") == "movie":
+            if is_movie or not target_eps:
+                cov.add((0, 0))
+        elif f.get("cat") == "ep":
+            eps = f.get("eps") or set()
+            cov |= eps & target_eps if target_eps else set(eps)
+            cov |= {(None, e) for s, e in eps if e in unknown_nums}
+        elif f.get("cat") == "ep_unknown":
+            nums = f.get("unknown") or set()
+            cov |= {(None, n) for n in nums
+                    if n in unknown_nums
+                    or n in {e for _s, e in target_eps}
+                    or not target_eps}
+        if cov:
+            coverage.setdefault(code, set()).update(cov)
+    if not coverage:
+        return ""
+    own_codes = _own_code_set(led) | {
+        c for c in (rec.get("own_codes") or []) if c}
+    target_cov = set(target_eps) | {(None, n) for n in unknown_nums}
+    if is_movie:
+        target_cov = {(0, 0)}
+    own_cov = set()
+    for code in own_codes:
+        own_cov |= coverage.get(code, set())
+    if target_cov and target_cov <= own_cov:
+        return ""  # 已核实自有全覆盖，归属已知
+    if not _snapshot_trusted(rec):
+        return ("放行前快照缺失/不完整，现存分享码归属未知待核对"
+                "（未认作自有）")
+    before_codes = {b.get("code") for b in (rec.get("share_before") or [])
+                    if isinstance(b, dict) and b.get("code")}
+    new_codes = {c for c in coverage
+                 if c not in before_codes and c not in own_codes}
+    own_present = bool(own_cov)
+    # 快照后与新码同时冒出的核实自有码才冲突；快照前已有的自有
+    # 引用被新生成替换是补集正常路径，不拦。
+    own_new_present = any(c in coverage and c not in before_codes
+                          for c in own_codes)
+    if len(new_codes) > 1 or (new_codes and own_new_present):
+        return ("双码冲突待核对：多个分享码覆盖目标且无法确认自有"
+                "（未认作自有）")
+    if len(new_codes) == 1:
+        return ""  # 可信快照后单一新码确为本体生成
+    # 无新码但已有核实自有覆盖一部分：生成已发生，等待自有优先
+    # 拆分/补建完成（apply 未完成时调用方保留本地），不拦重试；
+    # 已标记自有优先完成却仍未全覆盖则归属待核对。
+    if own_present:
+        if rec.get("self_share_done"):
+            return "自有分享未集齐，旧引用归属待核对（未认作自有）"
+        return ""
+    # 无新码无自有：覆盖只靠放行前旧码，自有尚未生成
+    if before_codes & set(coverage):
+        return "自有分享尚未生成，旧引用归属待核对（未认作自有）"
+    return "现存分享码归属未知待核对（未认作自有）"
 
 def complete_skip_reason(name, info, state, led, fid, self_priority=True):
     """已集齐不再生成判定（自有优先口径，v0.3.21）：
@@ -2461,6 +2662,25 @@ def complete_skip_reason(name, info, state, led, fid, self_priority=True):
                 and _stripped_name(meta.get("name")) == _stripped_name(name)):
             known_own.add(code)
     own_present = bool(own_eps or own_movie)
+    # 移动意图未决（中断对账待核对）：同片目候选不重复放行生成，
+    # 意图解决（补记/清意图）后才按正常口径判定。
+    for other_fid, rec in (led.get("pending_moves") or {}).items():
+        if other_fid == fid or not isinstance(rec, dict):
+            continue
+        rm = TMDB_ID_RE.search(rec.get("name") or "")
+        rec_tmdb = str((rec.get("info") or {}).get("tmdb_id")
+                       or (rm.group(1) if rm else ""))
+        if tmdb_id and rec_tmdb != tmdb_id:
+            continue
+        if not tmdb_id and rec.get("name") != name \
+                and _stripped_name(rec.get("name")) != _stripped_name(name):
+            continue
+        rec_eps = {(int(s), int(e)) for s, e in
+                   ((rec.get("info") or {}).get("eps") or []) if s}
+        if cand_eps and rec_eps and not cand_eps <= rec_eps:
+            continue
+        return ("账本已有同片目移动意图待核对，保留防重复，"
+                "不再生成新分享")
     for other_fid, rec in (led.get("released") or {}).items():
         if other_fid == fid or not isinstance(rec, dict):
             continue
@@ -2479,11 +2699,36 @@ def complete_skip_reason(name, info, state, led, fid, self_priority=True):
             continue
         stage = rec.get("stage")
         if stage in ("moved", "submitted"):
-            if time.time() - int(rec.get("ts") or 0) > 86400:
-                continue
-            return "账本已有同片目生成中记录（阶段 %s），不再生成新分享" % stage
+            if time.time() - int(rec.get("ts") or 0) <= 86400:
+                return "账本已有同片目生成中记录（阶段 %s），不再生成新分享" % stage
+            # 超24小时：分享已集齐且归属待核对（缺快照/双码/旧账本
+            # 未知）仍保留防重复，不因超时重复生成；只有放行前旧码
+            # 覆盖、自有确未生成时才放行重试补集（下方归属判定区分）。
+            if total_complete and self_priority:
+                reason = _attribution_review_reason(
+                    name, info, rec, state, led)
+                if reason and "尚未生成" not in reason:
+                    return ("账本已有同片目归属待核对记录且分享库已集齐，"
+                            "保留防重复，不再生成新分享（%s）" % reason)
+                if not reason and (_snapshot_trusted(rec)
+                                   or not entry_codes):
+                    # 可信快照+单一新码全覆盖（或旧式无码产物全覆盖）：
+                    # 本体已生成，只是清理/登记未推进，不重复生成。
+                    return ("账本已有同片目生成记录且分享库已集齐，"
+                            "保留防重复，不再生成新分享")
+            continue
         if stage not in ("confirmed", "cleaned", None):
             continue
+        # 未清理完的旧账本（无 cleaned_local）归属待核对且已集齐：
+        # 保留防重复；已清理完的历史记录走下方补集口径（自有码
+        # 消失/只剩一部分时照常补齐，不被未知旧引用挡住）。
+        if total_complete and self_priority \
+                and other_fid not in (led.get("cleaned_local") or {}):
+            reason = _attribution_review_reason(
+                name, info, rec, state, led)
+            if reason and "尚未生成" not in reason:
+                return ("账本已有同片目归属待核对记录且分享库已集齐，"
+                        "保留防重复，不再生成新分享（%s）" % reason)
         rec_codes = {c for c in (rec.get("own_codes") or []) if c}
         if rec_codes:
             # 历史只作归属线索：自有码还在库但当前自有覆盖不全
@@ -2972,7 +3217,35 @@ def _run_check(params, context, ctx):
             local=local_strm_info(roots,info.get("name",""),local_index()) if cleanup else None
             confirmed,confirm_desc=share_confirm_detail(
                 info.get("name",""),info.get("info") or {},state,local)
-            if confirmed:
+            # 复核第1节：覆盖虽全但归属待核对（缺快照/双码/旧账本
+            # 未知）不补记 confirmed、不清普通STRM，保留意图待核对
+            # 并防重复生成；合并集旧文件先库外备份。
+            review_reason=""
+            if confirmed and params.get("self_share_priority") is not False:
+                review_reason=_attribution_review_reason(
+                    info.get("name",""),info.get("info") or {},info,
+                    state,led,local)
+            if confirmed and review_reason:
+                _entry=_share_entry_for(
+                    info.get("name",""),info.get("info") or {},state)
+                _target={(int(s),int(e)) for s,e in
+                         ((info.get("info") or {}).get("eps") or []) if s}
+                if local:
+                    _target|=local.get("eps") or set()
+                _bk=_backup_combined_waiting(
+                    ctx,info.get("name",""),
+                    (_entry or {}).get("files") or [],_target,
+                    _own_code_set(led),dry=dry)
+                _detail=("归属待核对：%s，保留移动意图待核对，"
+                         "普通strm不清理、不写confirmed/cleaned，"
+                         "保留防重复%s"
+                         % (review_reason,"；"+_bk if _bk else ""))
+                lines.append("《%s》%s"%(info.get("name"),_detail))
+                if not dry and time.time()-int(info.get("review_warned_at_ts") or 0) > 86400:
+                    info["review_warned_at_ts"]=int(time.time())
+                    led["records"].append({"time":now_str(),"name":info.get("path") or info.get("name"),
+                                            "action":"归属待核对","detail":_detail})
+            elif confirmed:
                 led.setdefault("released",{})[fid]={
                     "name":info.get("name"),"path":info.get("path"),
                     "time":info.get("time") or now_str(),"stage":"confirmed",
@@ -3043,6 +3316,41 @@ def _run_check(params, context, ctx):
         for fid,info in list(led.get("released",{}).items()):
             if fid in led.get("cleaned_local",{}): continue
             local_hits=find_local_dirs(roots, info.get("name",""), local_index()) if roots else [1]
+            # 复核第1节：归属待核对（缺快照/双码冲突/旧账本未知/
+            # 自有未生成）不清理普通STRM、不写confirmed/cleaned、
+            # 不记自有，记录待核对并保留防重复；合并集第三方旧
+            # 文件先库外备份。已核实自有全覆盖/单一新码不拦。
+            if params.get("self_share_priority") is not False:
+                _state,_state_err=get_share_state()
+                if _state_err is None:
+                    _local=(local_strm_info(roots,info.get("name",""),
+                                            local_index())
+                            if roots and local_hits else None)
+                    _reason=_attribution_review_reason(
+                        info.get("name",""),info.get("info") or {},
+                        info,_state,led,_local)
+                    if _reason:
+                        _entry=_share_entry_for(
+                            info.get("name",""),info.get("info") or {},
+                            _state)
+                        _target={(int(s),int(e)) for s,e in
+                                 ((info.get("info") or {}).get("eps")
+                                  or []) if s}
+                        if _local:
+                            _target|=_local.get("eps") or set()
+                        _bk=_backup_combined_waiting(
+                            ctx,info.get("name",""),
+                            (_entry or {}).get("files") or [],_target,
+                            _own_code_set(led),dry=dry)
+                        _detail=("归属待核对：%s，普通strm保留不清理、"
+                                 "不写confirmed/cleaned，保留防重复%s"
+                                 % (_reason,"；"+_bk if _bk else ""))
+                        lines.append("《%s》%s"%(info.get("name"),_detail))
+                        if not dry and time.time()-int(info.get("review_warned_at_ts") or 0) > 86400:
+                            info["review_warned_at_ts"]=int(time.time())
+                            led["records"].append({"time":now_str(),"name":info.get("path") or info.get("name"),"action":"归属待核对","detail":_detail})
+                        pending_confirm.append(info.get("name"))
+                        continue
             if roots and not local_hits and not (_snapshot_trusted(info) and info.get("share_before") and not info.get("self_share_done")):
                 # 无本地目录可保护：标记本地已清不每轮卡住（旧账本同理）；
                 # 但生成中阶段不降级，仍按分享确认推进，防同轮重复生成被放行
@@ -3110,7 +3418,8 @@ def _run_check(params, context, ctx):
                 continue
             if not dry and state_err is None:
                 # P0：快照缺失/不完整时现存码归属不明，不记自有、
-                # 不据此清理旧引用（本地清理仍按分享覆盖确认走）。
+                # 不据此清理旧引用；可解析码覆盖已在上方归属待核对
+                # 拦下不清理，此处只剩无可解析码的旧式产物。
                 if _snapshot_trusted(info):
                     _record_new_own_codes(
                         led, info.get("name",""), info, state, local)
