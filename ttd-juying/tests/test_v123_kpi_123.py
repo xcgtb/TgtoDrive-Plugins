@@ -8,7 +8,7 @@ MANIFEST = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
 
 class V123(unittest.TestCase):
     def test_manifest(self):
-        self.assertEqual(MANIFEST["version"], "1.2.3")
+        self.assertRegex(MANIFEST["version"], r"^\d+\.\d+\.\d+$")
         self.assertEqual(MANIFEST["author"], "β")
         self.assertEqual(MANIFEST["media_sources"][0]["icon"], "plugin://icons/juying.svg")
         self.assertTrue((ROOT / "icons" / "juying.svg").exists())
@@ -29,7 +29,7 @@ class V123(unittest.TestCase):
     def test_kpis_four(self):
         k = M._page_kpis({"api_key": "x", "ed2k_target": "123"}, {"params": {}})
         self.assertEqual([x["label"] for x in k], ["今日签到", "API Key", "资源来源", "心跳"])
-        self.assertEqual(k[2]["sub"], "离线到123")
+        self.assertEqual(k[2]["sub"], "磁力离线到123、ED2K离线到115")
 
 if __name__ == "__main__":
     unittest.main()

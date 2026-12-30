@@ -510,21 +510,52 @@ def _bool(params, name, default=True):
     return default if v is None else bool(v)
 
 
-def _offline_target(params, override=None, typ=None):
-    """离线目标网盘：指定（频道/检索）优先，否则设置 ed2k_target。
+def _ed2k_target(params):
+    """ED2K 离线目标：独立设置 ed2k_offline_target（115/光鸭）。
 
-    磁力可离线到 115/光鸭/123；ED2K 不支持 123，目标为 123 时
-    自动改落 115，不把 ED2K 交给 123。
+    旧设置没有该字段时继承原共用目标 ed2k_target（115/光鸭照旧，
+    原目标为 123 时 ED2K 本就落 115，保持不变），不写死。
+    """
+    t = _canonical_provider((params or {}).get("ed2k_offline_target"))
+    if t in ("115", "guangya"):
+        return t
+    legacy = _canonical_provider((params or {}).get("ed2k_target"))
+    return legacy if legacy in ("115", "guangya") else "115"
+
+
+def _offline_target(params, override=None, typ=None):
+    """离线目标网盘：指定（频道/检索）优先，否则读设置。
+
+    磁力目标 ed2k_target 可选 115/光鸭/123；ED2K 不支持 123，
+    独立目标 ed2k_offline_target 可选 115/光鸭（指定 123 时改落
+    该独立目标，不写死 115）。
     """
     override = _canonical_provider(override)
+    if typ == "ed2k":
+        if override in ("115", "guangya"):
+            return override
+        return _ed2k_target(params)
     if override in ("115", "guangya", "123"):
-        target = override
-    else:
-        t = _canonical_provider((params or {}).get("ed2k_target"))
-        target = t if t in ("115", "guangya", "123") else "115"
-    if typ == "ed2k" and target == "123":
-        return "115"
-    return target
+        return override
+    t = _canonical_provider((params or {}).get("ed2k_target"))
+    return t if t in ("115", "guangya", "123") else "115"
+
+
+def _offline_target_text(params):
+    """离线目标文案：磁力/ED2K 目标不同时分开写，相同合并一句。"""
+    labels = {"guangya": "光鸭", "123": "123", "115": "115"}
+    mag = _offline_enabled(params, "magnet")
+    ed = _offline_enabled(params, "ed2k")
+    if mag and ed:
+        mt, et = _offline_target(params, typ="magnet"), _ed2k_target(params)
+        if mt == et:
+            return "离线到" + labels[mt]
+        return "磁力离线到%s、ED2K离线到%s" % (labels[mt], labels[et])
+    if mag:
+        return "磁力离线到" + labels[_offline_target(params, typ="magnet")]
+    if ed:
+        return "ED2K离线到" + labels[_ed2k_target(params)]
+    return ""
 
 
 def _offline_enabled(params, kind):
@@ -873,8 +904,8 @@ def _map_resource(r, movie_title, params, require_provider=False,
     """返回 (item, provider)；分享条目写规范 provider，光鸭裸链接+password。
 
     离线条目 provider 返回空（类型字段标 magnet/ed2k），离线目标写
-    target_provider：指定网盘（频道/检索）优先，否则 ed2k_target 设置；
-    ED2K 不落 123。夸克/百度等 _pan_of 认不出直接过滤，不进任何结果。
+    target_provider：指定网盘（频道/检索）优先，否则磁力读
+    ed2k_target、ED2K 读独立目标 ed2k_offline_target（115/光鸭）。夸克/百度等 _pan_of 认不出直接过滤，不进任何结果。
     item 带 slug 供机器人命令待解析形态用，影视探索返回前剥掉。"""
     pan = _pan_of(r)
     if not pan:
@@ -1041,7 +1072,7 @@ def _mode_of(params):
            ("123" if _bool(params, "enable_123", True) else "") + \
            ("mag" if _offline_enabled(params, "magnet") else "") + \
            ("ed2k" if _offline_enabled(params, "ed2k") else "") + \
-           _offline_target(params)
+           _offline_target(params, typ="magnet") + _ed2k_target(params)
 
 
 def search_resources(query, params, context, keep_slug=False):
@@ -1312,7 +1343,7 @@ def resolve_resource(item, action, context):
     点选确认后解 slug 回查直链/离线条目（j1. 回查资源列表、j0./j2.
     本地还原，解不出回退条目自带直链）；聚影无积分解锁，
     points_spent 恒 0。磁力/电驴按离线协议交本体提交（provider 为
-    离线目标，ED2K 不落 123），复制只回链接；分享回 share_url，
+    离线目标，ED2K 落独立目标 115/光鸭），复制只回链接；分享回 share_url，
     光鸭裸链接+password 本体拼 code=。"""
     item = item or {}
     params = _ctx_params(None, context or {})
@@ -1760,6 +1791,7 @@ _PAGE_FIELDS = [
     ('enable_magnet', 'boolean', True, None),
     ('enable_ed2k', 'boolean', True, None),
     ('ed2k_target', 'select', '115', ['115', 'guangya', '123']),
+    ('ed2k_offline_target', 'select', '115', ['115', 'guangya']),
     ('auto_checkin', 'boolean', True, None),
     ('checkin_time', 'text', '00:05', None),
     ('notify_checkin', 'boolean', True, None),
@@ -1818,6 +1850,10 @@ def _page_public(params):
     for name, kind, default, _extra in _PAGE_FIELDS:
         if kind == "secret":
             saved[name] = bool(str(params.get(name) or "").strip())
+        elif name == "ed2k_offline_target":
+            # 旧设置无独立 ED2K 目标：侧栏显示继承值（原共用目标
+            # 115/光鸭照旧、123 显示 115），保存即写明，不悄悄改向
+            values[name] = _ed2k_target(params)
         elif name in ("enable_magnet", "enable_ed2k"):
             # 旧设置只有合一开关 enable_magnet：侧栏 ED2K 跟随它，
             # 不按新开关默认值显示开、保存时把关掉的 ED2K 写回开
@@ -1842,8 +1878,7 @@ def _enabled_sources(params):
         return "未开启任何来源，在下方设置里打开"
     text = "、".join(on)
     if _offline_enabled(params, "magnet") or _offline_enabled(params, "ed2k"):
-        text += "（离线到%s）" % {"guangya": "光鸭", "123": "123"}.get(
-            _offline_target(params), "115")
+        text += "（%s）" % _offline_target_text(params)
     return text
 
 
@@ -1871,7 +1906,7 @@ def _page_kpis(params, context):
           if (_offline_enabled(params, name[len("enable_"):])
               if name in ("enable_magnet", "enable_ed2k")
               else _bool(params, name, True))]
-    target = {"guangya": "光鸭", "123": "123"}.get(_offline_target(params), "115")
+    target = _offline_target_text(params)
     key_saved = bool(str(params.get("api_key") or "").strip())
     return [
         {"label": "今日签到", "value": "已签" if done else "未签",
@@ -1880,7 +1915,7 @@ def _page_kpis(params, context):
         {"label": "API Key", "value": "已保存" if key_saved else "未填",
          "sub": "个人 Key" if key_saved else "设置里填写", "cls": "ok" if key_saved else "warn"},
         {"label": "资源来源", "value": "%d/5" % len(on),
-         "sub": ("离线到" + target) if on else "未开启来源", "cls": "ok" if on else "warn"},
+         "sub": target if (on and target) else "未开启来源", "cls": "ok" if on else "warn"},
         {"label": "心跳", "value": hb_value, "sub": hb_sub, "cls": hb_cls},
     ]
 

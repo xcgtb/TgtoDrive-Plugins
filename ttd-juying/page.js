@@ -26,19 +26,19 @@ const CONFIG = {
       "name": "enable_magnet",
       "label": "磁力资源",
       "type": "boolean",
-      "help": "离线到下方目标网盘。"
+      "help": "离线到下方磁力目标。"
     },
     {
       "name": "enable_ed2k",
       "label": "ED2K 资源",
       "type": "boolean",
-      "help": "离线到目标网盘，123自动落115。"
+      "help": "离线到下方 ED2K 目标（115/光鸭）。"
     },
     {
       "name": "ed2k_target",
-      "label": "离线目标网盘",
+      "label": "磁力离线目标",
       "type": "select",
-      "help": "磁力可选123，ED2K自动落115。",
+      "help": "磁力可选 115/光鸭/123。",
       "options": [
         {
           "label": "115",
@@ -51,6 +51,22 @@ const CONFIG = {
         {
           "label": "123",
           "value": "123"
+        }
+      ]
+    },
+    {
+      "name": "ed2k_offline_target",
+      "label": "ED2K 离线目标",
+      "type": "select",
+      "help": "ED2K 不支持 123，可选 115/光鸭。",
+      "options": [
+        {
+          "label": "115",
+          "value": "115"
+        },
+        {
+          "label": "光鸭",
+          "value": "guangya"
         }
       ]
     },
@@ -143,7 +159,14 @@ function sourceText(v) {
   if (!on.length) return '未开启任何来源，在下方设置里打开';
   let text = '当前来源：' + on.join('、');
   if (v.enable_magnet !== false || v.enable_ed2k !== false) {
-    text += '（离线到' + ({ guangya: '光鸭', '123': '123' }[v.ed2k_target] || '115') + '）';
+    const lab = { guangya: '光鸭', '123': '123', '115': '115' };
+    const mt = lab[v.ed2k_target] || '115';
+    const et = lab[v.ed2k_offline_target] || mt;
+    if (v.enable_magnet !== false && v.enable_ed2k !== false) {
+      text += mt === et ? '（离线到' + mt + '）'
+        : '（磁力离线到' + mt + '、ED2K离线到' + et + '）';
+    } else if (v.enable_magnet !== false) text += '（磁力离线到' + mt + '）';
+    else text += '（ED2K离线到' + et + '）';
   }
   return text;
 }
