@@ -7,10 +7,10 @@ class T(unittest.TestCase):
     def test_hint_in_sidebar_and_utility(self):
         html=(ROOT/"page.html").read_text(encoding="utf-8")
         self.assertIn("sp-bot-hint", html)
-        self.assertIn("消息识别", html); self.assertIn("开启机器人并保存", html)
+        self.assertIn("下方设置里打开保存", html)
         m=json.loads((ROOT/"plugin.json").read_text(encoding="utf-8"))
         texts=[c.get("text","") for c in m["ui"]["components"]]
-        self.assertTrue(any("/juying 默认关" in x and "消息识别开机器人保存同步" in x for x in texts))
+        self.assertTrue(any("侧栏设置打开保存" in x for x in texts))
         ms=m["media_sources"][0]
         self.assertEqual(ms["commands"],[{"command":"juying","label":"聚影搜索"}])
     def test_version_aligned(self):

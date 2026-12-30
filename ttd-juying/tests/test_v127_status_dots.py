@@ -14,8 +14,8 @@ class T(unittest.TestCase):
     def test_rows_green_dot_state(self):
         rows = plugin._page_status_rows({"api_key": "secret-key-value", "ttd_token": "secret-token-value", "notify_checkin": True})
         self.assertEqual([r["label"] for r in rows],
-                         ["聚影 API Key", "OpenAPI 令牌", "签到通知"])
-        self.assertTrue(all(r["ok"] for r in rows))
+                         ["聚影 API Key", "OpenAPI 令牌", "签到通知", "机器人 /juying", "频道监控"])
+        self.assertTrue(all(r["ok"] for r in rows[:3]))
         self.assertNotIn("secret-", json.dumps(rows, ensure_ascii=False))
         rows = plugin._page_status_rows({})
         self.assertFalse(rows[0]["ok"]); self.assertFalse(rows[1]["ok"])

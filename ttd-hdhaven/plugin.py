@@ -2283,6 +2283,13 @@ def _page_status(params, context):
     lines.append("OpenAPI 令牌：" + (
         "已保存（仅签到通知用）" if str(params.get("ttd_token") or "").strip()
         else "未填（签到不发机器人通知，去「我的插件 → 栖影」填）"))
+    ms = _message_settings(params)
+    if ms.get("available"):
+        lines.append("机器人 /hdhaven：" + ("开" if ms["bot"] else "关，在下方设置打开")
+                     + " · 频道监控：" + ("开" if ms["channel"] else "关")
+                     + "（单条 %d / 每日 %d）" % (ms["max_points"], ms["daily_points"]))
+    else:
+        lines.append("机器人 /hdhaven：未知（" + ms.get("error", "") + "）")
     act_ok = params.get("action") in (None, "scheduled")
     lines.append("定时自检 ①运行动作：" + ("定时签到 ✓" if act_ok
                  else "✗ 当前为「%s」，未能自动纠正，请手动改回定时签到保存"
@@ -2466,14 +2473,138 @@ def _page_panel(params, context):
                                 ("enable_magnet", "磁力"))],
         "offline_target": ("光鸭" if _ed2k_target(params) == "guangya" else "115"),
         "token_saved": bool(str(params.get("ttd_token") or "").strip()),
+        "message_settings": _message_settings(params),
         "heartbeat_at": hb_at,
     }
+
+
+# ---------- 机器人/频道开关（本体站点设置，侧栏读写同步） ----------
+_MSG_FIELDS = ("msg_bot", "msg_channel", "msg_max_points", "msg_daily_points")
+_MSG_CACHE = {}  # token 哈希 -> (时间, 结果)，5 秒内复用防侧栏多次读本体
+
+
+def _message_settings(params):
+    """读本体站点消息开关。需 OpenAPI 令牌；读不到回 available=False，
+    前端禁用该组字段，保存其他设置绝不误关机器人。"""
+    token = str((params or {}).get("ttd_token") or "").strip()
+    if not token:
+        return {"available": False,
+                "error": "未填 OpenAPI 令牌，机器人/频道开关去「我的插件」开，或填令牌后在此改。"}
+    cache_key = hashlib.sha256(token.encode()).hexdigest()
+    hit = _MSG_CACHE.get(cache_key)
+    if hit and time.time() - hit[0] < 5:
+        return dict(hit[1])
+    try:
+        req = urllib.request.Request(
+            "http://127.0.0.1:12366/api/media/resources/plugins",
+            headers={"Authorization": "Bearer " + token,
+                     "X-Toolbox-Request": "1"})
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            doc = json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception as e:
+        return {"available": False,
+                "error": "读不到本体站点开关（%s），未改动；可去「我的插件」开。"
+                         % type(e).__name__}
+    data = doc.get("data") if isinstance(doc, dict) else None
+    sources = []
+    if isinstance(data, dict):
+        sources = data.get("sources") or []
+    elif isinstance(data, list):
+        sources = data
+    if not sources and isinstance(doc, dict):
+        sources = doc.get("sources") or []
+    src = None
+    for s in sources if isinstance(sources, list) else []:
+        if not isinstance(s, dict):
+            continue
+        if s.get("key") == "plugin:ttd-hdhaven:hdhaven" or (
+                s.get("plugin_id") == "ttd-hdhaven"
+                and s.get("source_id", s.get("id")) == "hdhaven"):
+            src = s
+            break
+    if src is None:
+        result = {"available": False,
+                  "error": "本体未找到本站点开关，未改动；可去「我的插件」开。"}
+        _MSG_CACHE[cache_key] = (time.time(), result)
+        return dict(result)
+    msg = src.get("messages") if isinstance(src.get("messages"), dict) else src
+
+    def _int(*keys, default=0):
+        for k in keys:
+            try:
+                return int(msg.get(k))
+            except (TypeError, ValueError):
+                continue
+        return default
+
+    result = {"available": True, "bot": bool(msg.get("bot")),
+            "channel": bool(msg.get("channel")),
+            "max_points": _int("max_points", "single", default=10),
+            "daily_points": _int("daily_points", "daily", default=500)}
+    _MSG_CACHE[cache_key] = (time.time(), result)
+    return dict(result)
+
+
+def _message_values(ms):
+    if ms and ms.get("available"):
+        return {"msg_bot": ms["bot"], "msg_channel": ms["channel"],
+                "msg_max_points": ms["max_points"],
+                "msg_daily_points": ms["daily_points"]}
+    return {"msg_bot": False, "msg_channel": False,
+            "msg_max_points": 10, "msg_daily_points": 500}
+
+
+def _sync_message_settings(params, payload):
+    """侧栏保存时把机器人/频道开关 PATCH 回本体。payload 无该组字段
+    （前端读不到时不带）直接跳过；与本体现值相同不发请求。"""
+    if not any(k in (payload or {}) for k in _MSG_FIELDS):
+        return ""
+    cur = _message_settings(params)
+    if not cur.get("available"):
+        return "机器人/频道开关未同步：" + cur.get("error", "")
+    def _num(name, cur_v):
+        v = payload.get(name, cur_v)
+        if isinstance(v, bool):
+            raise ValueError("积分上限填非负整数。")
+        try:
+            v = int(float(v))
+        except (TypeError, ValueError):
+            raise ValueError("积分上限填非负整数。")
+        if v < 0 or v > 100000:
+            raise ValueError("积分上限填 0–100000 的整数。")
+        return v
+    desired = {"bot": bool(payload.get("msg_bot", cur["bot"])),
+               "channel": bool(payload.get("msg_channel", cur["channel"])),
+               "max_points": _num("msg_max_points", cur["max_points"]),
+               "daily_points": _num("msg_daily_points", cur["daily_points"])}
+    if desired == {k: cur[k] for k in desired}:
+        return ""
+    token = str((params or {}).get("ttd_token") or "").strip()
+    body = json.dumps({"messages": desired}).encode()
+    req = urllib.request.Request(
+        "http://127.0.0.1:12366/api/toolbox/plugins/ttd-hdhaven/media-sources/hdhaven",
+        data=body, method="PATCH",
+        headers={"Authorization": "Bearer " + token,
+                 "Content-Type": "application/json",
+                 "X-Toolbox-Request": "1"})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            resp.read()
+    except Exception as e:
+        raise ValueError("机器人/频道开关同步本体失败（%s），设置未保存；"
+                         "可去「我的插件」开。" % type(e).__name__)
+    _MSG_CACHE.clear()
+    return "机器人 /hdhaven %s、频道监控 %s，已同步本体。" % (
+        "开" if desired["bot"] else "关",
+        "开" if desired["channel"] else "关")
 
 
 def _page_get(context):
     # 第五轮复查 E：状态查询只读，不纠正动作、不写回 settings.json
     params = _page_params(context)
     values, saved = _page_public(params)
+    ms = _message_settings(params)
+    values.update(_message_values(ms))
     status = _page_status_lines(params, context)
     err = _page_settings_error(context)
     if err:
@@ -2484,7 +2615,7 @@ def _page_get(context):
     except Exception:
         panel = None
     return {"values": values, "secret_saved": saved, "status": status,
-            "panel": panel}
+            "message_settings": ms, "panel": panel}
 
 
 def _page_save(payload, context):
@@ -2526,6 +2657,7 @@ def _page_save(payload, context):
                     r"^([01]?\d|2[0-3]):[0-5]\d$", v):
                 raise ValueError("签到时间填 HH:MM，如 00:05。")
             new[name] = v
+    sync_msg = _sync_message_settings(new, payload)
     new["action"] = "scheduled"  # 动作自动纠正，保存永远是定时签到
     doc["params"] = new
     doc["saved_at"] = int(time.time())
@@ -2536,7 +2668,14 @@ def _page_save(payload, context):
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)
     values, saved = _page_public(new)
-    return {"message": "设置已保存", "values": values, "secret_saved": saved,
+    ms = _message_settings(new)
+    values.update(_message_values(ms))
+    try:
+        panel = _page_panel(new, context)
+    except Exception:
+        panel = None
+    return {"message": "设置已保存" + (sync_msg or ""), "values": values,
+            "secret_saved": saved, "message_settings": ms, "panel": panel,
             "status": _page_status_lines(new, context)}
 
 

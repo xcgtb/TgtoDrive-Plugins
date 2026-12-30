@@ -141,3 +141,5 @@ box-shadow:0 8px 24px rgba(0,0,0,.25)}
 border:1px solid var(--sp-line);border-radius:14px;font-size:14px;
 white-space:pre-wrap;word-break:break-all}
 @media(prefers-reduced-motion:reduce){.sp-track,.sp-thumb,.sp-seg-btn{transition:none}}
+
+.sp-disabled{opacity:.45}

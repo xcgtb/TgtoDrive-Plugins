@@ -80,6 +80,8 @@ class TestFormElegant(unittest.TestCase):
         for i in MANIFEST["inputs"]:
             self.assertLessEqual(len(i.get("help") or ""), 24, i["name"])
         for f in CONFIG["fields"]:
+            if f["name"].startswith("msg_"):
+                continue  # 机器人/频道是本体站点设置，非插件 inputs
             self.assertEqual(f["label"], inputs[f["name"]]["label"], f["name"])
             self.assertEqual(f.get("help"), inputs[f["name"]].get("help"), f["name"])
             if f["type"] == "select":

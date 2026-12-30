@@ -83,7 +83,15 @@ const CONFIG = {
       "label": "签到通知",
       "type": "boolean",
       "help": "签到后机器人推送，令牌在实用工具填。"
-    }
+    },
+    {"name": "msg_bot", "label": "机器人及消息接口", "type": "boolean",
+     "help": "/juying 搜片，保存同步本体，菜单自动出现。"},
+    {"name": "msg_channel", "label": "频道监控", "type": "boolean",
+     "help": "频道链接自动识别转存。"},
+    {"name": "msg_max_points", "label": "单条资源上限", "type": "number",
+     "min": 0, "max": 100000, "help": "0 = 仅免费资源。"},
+    {"name": "msg_daily_points", "label": "每日积分上限", "type": "number",
+     "min": 0, "max": 100000, "help": "机器人与频道共用，零点重置。"}
   ],
   "buttons": [
     {
@@ -117,7 +125,8 @@ let busyBtn = null;
 let attempted = false;
 let bannerTimer = null;
 let formRendered = false;
-let configOpen = false; // 设置展开状态：刷新不折叠、不闪
+let configOpen = false;
+let messageAvailable = false; // 本体机器人/频道开关读不到时禁用该组，防误关 // 设置展开状态：刷新不折叠、不闪
 const touched = new Set();
 function call(action, payload) {
   const run = async () => {
@@ -205,11 +214,22 @@ function fieldHtml(f, values) {
   return '<div class="sp-field" data-field="' + f.name + '"><label for="f-' + f.name + '">' +
     esc(f.label) + '</label>' + input + help + error + '</div>';
 }
+const MSG_FIELDS = ['msg_bot', 'msg_channel', 'msg_max_points', 'msg_daily_points'];
+function applyMessageState(ms) {
+  messageAvailable = !!(ms && ms.available);
+  MSG_FIELDS.forEach((n) => {
+    const el = $('#f-' + n);
+    if (el) el.disabled = !messageAvailable;
+    const w = root.querySelector('[data-field="' + n + '"]');
+    if (w) w.classList.toggle('sp-disabled', !messageAvailable);
+  });
+}
 function collect() {
   const out = {};
   for (const f of CONFIG.fields) {
     const el = $('#f-' + f.name);
     if (!el || f.type === 'password') continue;
+    if (MSG_FIELDS.indexOf(f.name) >= 0 && !messageAvailable) continue;
     if (f.type === 'boolean') out[f.name] = el.checked;
     else if (f.type === 'number') out[f.name] = el.value === '' ? '' : Number(el.value);
     else out[f.name] = el.value;
@@ -223,6 +243,7 @@ function isDirty() {
 function fieldError(f) {
   const el = $('#f-' + f.name);
   if (!el || f.type === 'boolean') return '';
+  if (MSG_FIELDS.indexOf(f.name) >= 0 && !messageAvailable) return '';
   const raw = el.value == null ? '' : String(el.value);
   if (f.required && !raw.trim()) return f.requiredMsg || (f.label + '必填，请先填写');
   if (f.validate === 'hhmm' && !/^([01]?\d|2[0-3]):[0-5]\d$/.test(raw.trim())) {
@@ -378,6 +399,7 @@ async function load(silent) {
     } else if (!isDirty()) {
       applyValues(r.values || {});
     }
+    applyMessageState(r.message_settings);
     baseline = snapshot(); touched.clear(); attempted = false; loaded = true; loadFailed = false;
     renderStatus(r.status, r.status_rows);
     renderKpis(r.kpis); renderChips(r.values || {}); renderPill();
@@ -403,6 +425,8 @@ async function save() {
   const payload = collect();
   const r = await call('save_settings', payload);
   secretSaved = r.secret_saved || secretSaved;
+  applyMessageState(r.message_settings);
+  if (r.values) applyValues(r.values);
   baseline = snapshot(); attempted = false;
   renderStatus(r.status, r.status_rows); renderKpis(r.kpis); renderChips(collect()); renderPill();
   updateSources();

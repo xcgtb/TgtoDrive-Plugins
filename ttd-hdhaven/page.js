@@ -20,7 +20,15 @@ const CONFIG = {
     {"name": "checkin_time", "label": "签到时间", "type": "text",
      "help": "北京时间，HH:MM。", "validate": "hhmm", "placeholder": "00:05"},
     {"name": "notify_checkin", "label": "签到通知", "type": "boolean",
-     "help": "签到后推送，需填令牌。"}
+     "help": "签到后推送，需填令牌。"},
+    {"name": "msg_bot", "label": "机器人及消息接口", "type": "boolean",
+     "help": "/hdhaven 搜片，保存同步本体，菜单自动出现。"},
+    {"name": "msg_channel", "label": "频道监控", "type": "boolean",
+     "help": "频道链接自动识别转存。"},
+    {"name": "msg_max_points", "label": "单条资源上限", "type": "number",
+     "min": 0, "max": 100000, "help": "0 = 仅免费资源。"},
+    {"name": "msg_daily_points", "label": "每日积分上限", "type": "number",
+     "min": 0, "max": 100000, "help": "机器人与频道共用，零点重置。"}
   ],
   "buttons": [
     {"action": "test", "label": "测试连接", "saveFirst": true},
@@ -41,7 +49,8 @@ let busyBtn = null;
 let attempted = false;
 let bannerTimer = null;
 let formRendered = false;
-let configOpen = false; // 设置展开状态：刷新不折叠、不闪
+let configOpen = false;
+let messageAvailable = false; // 本体机器人/频道开关读不到时禁用该组，防误关 // 设置展开状态：刷新不折叠、不闪
 const touched = new Set();
 function call(action, payload) {
   const run = async () => {
@@ -158,6 +167,14 @@ function renderPanel(p, values, lines) {
     ['OpenAPI 令牌', p.token_saved ? '已保存（仅签到通知用）'
       : '未填（不发机器人通知）', p.token_saved],
     ['签到通知', c.notify ? '开' : '关', c.notify],
+    ['机器人 /hdhaven', (p.message_settings && p.message_settings.available)
+      ? (p.message_settings.bot ? '开' : '关，在下方设置打开')
+      : '未知（需 OpenAPI 令牌）',
+     !!(p.message_settings && p.message_settings.available && p.message_settings.bot)],
+    ['频道监控', (p.message_settings && p.message_settings.available)
+      ? (p.message_settings.channel ? '开' : '关')
+      : '未知（需 OpenAPI 令牌）',
+     !!(p.message_settings && p.message_settings.available && p.message_settings.channel)],
   ];
   let html = rows.map((r) =>
     '<div class="sp-row"><span class="sp-dot' + (r[2] ? ' ok' : '') +
@@ -217,19 +234,34 @@ function fieldHtml(f, values) {
           esc(o.label) + '</button>';
       }).join('') + '</div>';
   } else {
-    input = '<input type="text" id="f-' + f.name + '"' +
+    const attrs = f.type === 'number'
+      ? ' min="' + f.min + '" max="' + f.max + '" step="1" inputmode="numeric"' : '';
+    input = '<input type="' + (f.type === 'number' ? 'number' : 'text') +
+      '" id="f-' + f.name + '"' + attrs +
       (f.placeholder ? ' placeholder="' + esc(f.placeholder) + '"' : '') +
       ' value="' + esc(v == null ? '' : v) + '">';
   }
   return '<div class="sp-field" data-field="' + f.name + '"><label for="f-' + f.name + '">' +
     esc(f.label) + '</label>' + input + help + error + '</div>';
 }
+const MSG_FIELDS = ['msg_bot', 'msg_channel', 'msg_max_points', 'msg_daily_points'];
+function applyMessageState(ms) {
+  messageAvailable = !!(ms && ms.available);
+  MSG_FIELDS.forEach((n) => {
+    const el = $('#f-' + n);
+    if (el) el.disabled = !messageAvailable;
+    const w = root.querySelector('[data-field="' + n + '"]');
+    if (w) w.classList.toggle('sp-disabled', !messageAvailable);
+  });
+}
 function collect() {
   const out = {};
   for (const f of CONFIG.fields) {
     const el = $('#f-' + f.name);
     if (!el) continue;
-    out[f.name] = f.type === 'boolean' ? el.checked : el.value;
+    if (MSG_FIELDS.indexOf(f.name) >= 0 && !messageAvailable) continue;
+    out[f.name] = f.type === 'boolean' ? el.checked
+      : (f.type === 'number' ? (el.value === '' ? '' : Number(el.value)) : el.value);
   }
   return out;
 }
@@ -238,9 +270,16 @@ function isDirty() { return baseline !== null && snapshot() !== baseline; }
 function fieldError(f) {
   const el = $('#f-' + f.name);
   if (!el || f.type === 'boolean') return '';
+  if (MSG_FIELDS.indexOf(f.name) >= 0 && !messageAvailable) return '';
   const raw = el.value == null ? '' : String(el.value);
   if (f.validate === 'hhmm' && !/^([01]?\d|2[0-3]):[0-5]\d$/.test(raw.trim())) {
     return '签到时间填 HH:MM，如 00:05';
+  }
+  if (f.type === 'number' && f.min != null) {
+    const n = Number(raw);
+    if (raw.trim() === '' || !Number.isInteger(n) || n < f.min || n > f.max) {
+      return f.label + '填 ' + f.min + '–' + f.max + ' 的整数';
+    }
   }
   if (f.type === 'select' && f.options &&
       !f.options.some((o) => String(o.value) === raw)) return '请选择' + f.label;
@@ -320,6 +359,7 @@ async function load(silent) {
     } else if (!isDirty()) {
       applyValues(r.values || {});
     }
+    applyMessageState(r.message_settings);
     baseline = snapshot(); touched.clear(); attempted = false;
     loaded = true; loadFailed = false;
     if (r.panel) renderPanel(r.panel, r.values, r.status || []);
@@ -348,6 +388,8 @@ async function save() {
     const e = new Error(err.msg); e.isValidation = true; throw e;
   }
   const r = await call('save_settings', collect());
+  applyMessageState(r.message_settings);
+  if (r.values) applyValues(r.values);
   baseline = snapshot(); attempted = false;
   banner(r.message || '设置已保存', 'ok', true);
   refreshSaveBar();

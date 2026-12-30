@@ -49,7 +49,7 @@ class SidebarSettings(unittest.TestCase):
 
     def test_layout_tokens(self):
         for token in ("sp-config", "sp-form", "sp-save", "sp-actions",
-                      "sp-result", "设置（资源 / 签到开关）"):
+                      "sp-result", "设置（资源 / 签到 / 机器人开关）"):
             self.assertIn(token, self.html)
         for token in (".sp-config", ".sp-toggle", ".sp-seg-btn", ".sp-btns"):
             self.assertIn(token, self.css)
