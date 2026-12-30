@@ -102,6 +102,8 @@ const fmtNextEp = (x) => {
     + m[2] + '-' + m[3] + ' 周' + wk;
   const ep = ne.episode ? ' · ' + (ne.season
     ? 'S' + String(ne.season).padStart(2, '0') + 'E' + ne.episode
+      + (ne.episode_end && ne.episode_end > ne.episode
+        ? '-E' + ne.episode_end : '')
     : '第 ' + ne.episode + ' 集') : '';
   return '<div class="cd-meta cd-next-ep">下次更新 ' + esc(when + ep) + '</div>';
 };

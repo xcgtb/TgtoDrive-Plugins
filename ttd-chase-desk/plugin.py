@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.77"
+__version__ = "1.10.78"
 import contextlib
 import fcntl
 import hashlib
@@ -1856,6 +1856,244 @@ def _next_episode(detail):
                                or raw.get('episode')) or None}
 
 
+def _pick_next_episode(upcoming, have_by_season, today):
+    """下次更新判定（纯函数）：TMDB 季集表 upcoming（air_date>=今天）
+    结合真实已入库集数。已入库集跳过；同日多集未入库合并区间；
+    缺口集（集号低于已入库最大集且播出日不晚于今天）不算下次
+    更新（归缺口账本）。TMDB 排期滞后实际播出时（已入库集在
+    TMDB 里还是未来日期）排期不可信，返回 None 不显示，宁可
+    不显示也不显示已知错误的日期/集数，不编造播出日期。"""
+    have_by_season = have_by_season or {}
+    cands = []
+    for c in upcoming or []:
+        if not isinstance(c, dict):
+            continue
+        air = str(c.get('air_date') or '')[:10]
+        ep = _ep_int(c.get('episode'))
+        season = _ep_int(c.get('season'), 999) or 1
+        if not ep or air < today:
+            continue
+        cands.append({'air_date': air, 'season': season, 'episode': ep})
+    cands.sort(key=lambda c: (c['air_date'], c['season'], c['episode']))
+    for c in cands:
+        if c['air_date'] > today and \
+                c['episode'] in (have_by_season.get(c['season']) or set()):
+            return None  # 排期滞后：未来日期的集已入库，日期不可信
+    for i, c in enumerate(cands):
+        have = have_by_season.get(c['season']) or set()
+        if c['episode'] in have:
+            continue
+        if have and c['episode'] < max(have) and c['air_date'] <= today:
+            continue  # 缺口集，不算下次更新
+        end = c['episode']
+        for nxt in cands[i + 1:]:
+            if nxt['air_date'] == c['air_date'] \
+                    and nxt['season'] == c['season'] \
+                    and nxt['episode'] == end + 1 \
+                    and nxt['episode'] not in have:
+                end = nxt['episode']
+            elif nxt['air_date'] == c['air_date']:
+                continue
+            else:
+                break
+        out = dict(c)
+        if end > c['episode']:
+            out['episode_end'] = end
+        return out
+    return None
+
+
+def _have_by_season(episodes, sid):
+    """某订阅已入库/已转集数按季并集（跨网盘）；季未知桶并入
+    第1季参与下次更新判定（已转未入库也防显示已转集）。"""
+    out = {}
+    for (s_, _t, season), ent in (episodes or {}).items():
+        if s_ != sid or not isinstance(ent, dict):
+            continue
+        eps = {e for e in ent.get('eps') or []
+               if e and e != COMPLETE_UNKNOWN_EP}
+        if eps:
+            out.setdefault(season or 1, set()).update(eps)
+    return out
+
+
+_STRM_BASES = ('/app/strm', '/vol1/1000/TgtoDrive/strm')
+_STRM_SKIP_DIRS = {'分享strm待整理', '分享strm未识别', 'porn'}
+_TMDB_DIR_RE = re.compile(r'\{tmdb-(\d+)\}')
+_STRM_EP_RE = re.compile(r'[Ss](\d{1,2})[Ee](\d{1,4})')
+
+
+def _inventory_eps(subs, bases=None):
+    """真实库存扫描：strm 目录（分享影视库+网盘侧影视媒体库都算）
+    按片目目录名 {tmdb-id} 定位订阅，解析 .strm 文件名季集。
+    返回 {(tmdb_id, target或None): {季: {集}}}。只扫目录名定位
+    片目（深度<=5），只读命中的片目目录；扫不到/超时返回已得
+    部分或空，不抛错、不挡追更（账本兜底）。"""
+    import time as _time
+    want = {}
+    for sub in subs or []:
+        if not isinstance(sub, dict):
+            continue
+        if (sub.get('media_type') or sub.get('entity_type')) == 'movie':
+            continue
+        try:
+            tmdb = int(sub.get('tmdb_id') or sub.get('external_id'))
+        except (TypeError, ValueError):
+            tmdb = None
+        if tmdb:
+            want[tmdb] = sub
+    if not want:
+        return {}
+    deadline = _time.time() + 5
+    found = {}
+
+    def _target_of(path):
+        for seg in Path(path).parts:
+            if '115' in seg:
+                return '115'
+            if '光鸭' in seg:
+                return 'guangya'
+            if seg == '123' or '123网盘' in seg or '123云盘' in seg:
+                return '123'
+        return None
+
+    def _parse_title(title_dir, tmdb):
+        seasons = {}
+        count = 0
+        for dp, _dn, fn in os.walk(title_dir):
+            for f in fn:
+                if not f.lower().endswith('.strm'):
+                    continue
+                count += 1
+                if count > 5000:
+                    break
+                hits = _STRM_EP_RE.findall(f)
+                if hits:
+                    for season, ep in hits:
+                        seasons.setdefault(int(season), set()).add(int(ep))
+                    continue
+                sm = re.search(r'(?:Season\s*|S)(\d{1,2})$',
+                               Path(dp).name, re.I)
+                em = re.search(r'第\s*(\d{1,4})\s*集', f) \
+                    or re.search(r'[Ee](\d{1,4})', f)
+                if sm and em:
+                    seasons.setdefault(int(sm.group(1)), set()).add(
+                        int(em.group(1)))
+        if seasons:
+            key = (tmdb, _target_of(title_dir))
+            slot = found.setdefault(key, {})
+            for season, eps in seasons.items():
+                slot.setdefault(season, set()).update(eps)
+
+    def _walk(path, depth):
+        if depth > 5 or _time.time() > deadline:
+            return
+        try:
+            entries = list(os.scandir(path))
+        except OSError:
+            return
+        for e in entries:
+            if e.name in _STRM_SKIP_DIRS:
+                continue
+            try:
+                if not e.is_dir(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            m = _TMDB_DIR_RE.search(e.name)
+            if m and int(m.group(1)) in want:
+                _parse_title(e.path, int(m.group(1)))
+                continue
+            _walk(e.path, depth + 1)
+
+    for base in bases or _STRM_BASES:
+        if os.path.isdir(base):
+            _walk(base, 0)
+            if found:
+                break  # 容器内 /app/strm 与宿主路径是同一份，不重复扫
+    return found
+
+
+def _merge_inventory(context, subs, have, episodes, progress=None):
+    """库存同步：真实库存集数并入 have/episodes（及 progress 落盘），
+    进度与下次更新以库存为准；集数集合最大值也并入 have，防卡片
+    进度只认进度桶、漏了集数集合里已有的集（如已到E33显30）。"""
+    for key, ent in list((episodes or {}).items()):
+        if isinstance(ent, dict) and ent.get('eps'):
+            top = max(e for e in ent['eps']
+                      if e != COMPLETE_UNKNOWN_EP) \
+                if any(e != COMPLETE_UNKNOWN_EP for e in ent['eps']) else 0
+            if top:
+                have[key] = max(have.get(key, 0), top)
+    subs = list(subs.values()) if isinstance(subs, dict) else list(subs or [])
+    try:
+        inventory = _inventory_eps(subs)
+    except Exception:
+        inventory = {}
+    if not inventory:
+        return inventory
+    by_tmdb = {}
+    for sub in subs:
+        try:
+            tmdb = int(sub.get('tmdb_id') or sub.get('external_id'))
+        except (TypeError, ValueError):
+            tmdb = None
+        if tmdb:
+            by_tmdb[tmdb] = sub
+    dirty = False
+    for (tmdb, target), seasons in inventory.items():
+        sub = by_tmdb.get(tmdb)
+        if not sub:
+            continue
+        targets = [r['target_provider'] for r in _rules_of(sub)]
+        if target and target not in targets:
+            continue
+        for t in ([target] if target else targets):
+            for season, eps in seasons.items():
+                if not eps:
+                    continue
+                key = _have_key(sub.get('id'), t, season)
+                before = have.get(key, 0)
+                have[key] = max(before, max(eps))
+                _record_episodes(context, episodes, key, set(eps),
+                                 stock_floor=before)
+                if progress is not None and \
+                        max(eps) > progress.get(key, 0):
+                    progress[key] = max(eps)
+                    dirty = True
+                # 库存对账（防虚标/未落地包漏集）：已记账转存但
+                # 库存里没有、且低于库存最新集的集，说明转存回执
+                # 成功却没真正入库（如标题写31-36集实际只落地
+                # E33），撤销记账挂回缺口账本，下轮优先补，不许
+                # 进度跳过未入库集静默漏掉。高于库存最新集的记账
+                # 保留（可能还在整理/未播，不误杀）。
+                _top = max(eps)
+                _buckets = [season] + ([None] if season == 1 else [])
+                _reconciled = False
+                for _bucket in _buckets:
+                    _bkey = _have_key(sub.get('id'), t, _bucket)
+                    _ent = episodes.get(_bkey)
+                    if not isinstance(_ent, dict):
+                        continue
+                    _false = {e for e in _ent.get('eps') or []
+                              if e and e != COMPLETE_UNKNOWN_EP
+                              and e < _top and e not in eps}
+                    if _false:
+                        _ent['eps'] = set(_ent.get('eps') or []) - _false
+                        _reconciled = True
+                if _reconciled:
+                    try:
+                        _save_episodes(context, episodes)
+                    except Exception:
+                        pass
+    if dirty:
+        try:
+            _save_progress(context, progress)
+        except Exception:
+            pass
+    return inventory
+
+
 
 def _host_env(key):
     """读本体 user.env 已配值（TMDB Key 等）：只在容器内用、
@@ -1904,27 +2142,38 @@ def _tmdb_direct(tmdb):
         return None
     today = datetime.date.today().isoformat()
     nxt = _next_episode(d)
-    if not nxt or nxt['air_date'] < today:
-        season = (nxt or {}).get('season') or _ep_int(
-            (d.get('last_episode_to_air') or {}).get('season_number')) \
-            or _ep_int(d.get('number_of_seasons')) or 1
+    # 常查当季集表拿 upcoming 全表：下次更新要结合已入库进度
+    # 跳过已入库集、同日多集合并，只靠 next_episode_to_air 单集
+    # 会把已入库的今天集（如E31）当下次更新显示。
+    season = (nxt or {}).get('season') or _ep_int(
+        (d.get('last_episode_to_air') or {}).get('season_number')) \
+        or _ep_int(d.get('number_of_seasons')) or 1
+    upcoming = []
+    for _season in dict.fromkeys(
+            [season, (nxt or {}).get('season')]):
+        if not _season or (upcoming and _season == season):
+            continue
+        if upcoming:
+            break
         try:
-            eps = (_get('/tv/%d/season/%d' % (tmdb, season))
+            eps = (_get('/tv/%d/season/%d' % (tmdb, _season))
                    or {}).get('episodes') or []
         except Exception:
             eps = []
-        upcoming = []
         for e in eps:
             if not isinstance(e, dict):
                 continue
             cand = _next_episode({'next_episode_to_air': {
                 'air_date': e.get('air_date'),
-                'season_number': e.get('season_number') or season,
+                'season_number': e.get('season_number') or _season,
                 'episode_number': e.get('episode_number')}})
             if cand and cand['air_date'] >= today:
                 upcoming.append(cand)
-        nxt = min(upcoming, key=lambda c: (
-            c['air_date'], c['episode'] or 0)) if upcoming else None
+    upcoming.sort(key=lambda c: (c['air_date'], c['season'] or 0,
+                                 c['episode'] or 0))
+    if not upcoming and nxt and nxt['air_date'] >= today:
+        upcoming = [nxt]
+    nxt = upcoming[0] if upcoming else None
     seasons = [
         {'season_number': _ep_int(e.get('season_number'), 999),
          'episode_count': _ep_int(e.get('episode_count'))}
@@ -1934,8 +2183,8 @@ def _tmdb_direct(tmdb):
     return {'status': d.get('status'),
             'number_of_seasons': d.get('number_of_seasons'),
             'number_of_episodes': d.get('number_of_episodes'),
-            'next_episode': nxt, 'seasons': seasons,
-            'direct': True}
+            'next_episode': nxt, 'upcoming': upcoming,
+            'seasons': seasons, 'direct': True}
 
 def _tmdb_detail(context, sub, fetch):
     """经本体详情接口读 TMDB 状态/总季/总集，缓存 6 小时到
@@ -1961,7 +2210,8 @@ def _tmdb_detail(context, sub, fetch):
         cache = {}
     key = 'tv:%d' % tmdb
     ent = cache.get(key) if isinstance(cache.get(key), dict) else {}
-    if ent.get('detail') and (ent['detail'].get('direct')
+    if ent.get('detail') and 'upcoming' in ent['detail'] and (
+            ent['detail'].get('direct')
             or (ent['detail'].get('next_episode')
                 and ent['detail'].get('seasons'))) \
             and time.time() - (ent.get('at') or 0) < 21600:
@@ -1992,13 +2242,16 @@ def _tmdb_detail(context, sub, fetch):
         for e in detail.get('seasons') or []
         if isinstance(e, dict) and _ep_int(e.get('season_number'), 999)
         and _ep_int(e.get('episode_count'))]
-    if not keep.get('next_episode') or not keep.get('seasons'):
-        direct = _tmdb_direct(tmdb)
-        if direct:
-            keep = {**keep, **{k: v for k, v in direct.items()
-                                if v not in (None, [], '')}}
-            keep['next_episode'] = direct.get('next_episode')
-            keep['direct'] = True
+    direct = _tmdb_direct(tmdb)
+    if direct:
+        keep = {**keep, **{k: v for k, v in direct.items()
+                            if v not in (None, [], '')}}
+        keep['next_episode'] = direct.get('next_episode')
+        keep['upcoming'] = direct.get('upcoming') or []
+        keep['direct'] = True
+    else:
+        keep['upcoming'] = ([keep['next_episode']]
+                            if keep.get('next_episode') else [])
     cache[key] = {'at': int(time.time()), 'detail': keep}
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -3754,6 +4007,9 @@ def chase_fix(params, context=None):
                               and _jseason == _season_key(
                                   ent.get('season')) else set()),
                     stock_floor=progress.get(key, 0))
+    # 真实库存同步：分享库+网盘侧 strm 已入库集并入进度/集数，
+    # 外部入库（手动转存等）不再被当新集重复转花积分
+    _merge_inventory(context, subs, have, episodes, progress=progress)
     if auto_stop:
         # 存量已转全集从严派生停止（缺口未补齐不停止）；
         # 本体漏标完结的包再用 TMDB 权威状态交叉验证
@@ -5735,6 +5991,7 @@ def _list_subs(params, context):
                                   and _lseason == _season_key(
                                       ent.get('season')) else set()),
                         stock_floor=_progress0.get(key, 0))
+    _merge_inventory(context, subs, have, episodes)
     if _complete_auto_stop(params):
         # 存量已转全集从严派生（缺口未补齐不停止）；
         # 本体漏标完结的包再用 TMDB 权威状态交叉验证
@@ -5765,19 +6022,25 @@ def _list_subs(params, context):
         _save_json_locked(cache_path, poster_cache)
     except Exception:
         pass
-    # 下次官方更新：TMDB next_episode_to_air（6 小时缓存），
-    # 已过期（早于今天）不显示；读不到不挡列表
+    # 下次官方更新：TMDB 季集表 upcoming（6 小时缓存）结合真实
+    # 已入库进度判定，每次列表现算（进度涨了立刻失效旧显示）；
+    # 已入库集跳过、同日多集合并、TMDB 排期滞后实际播出时
+    # 不显示（不误导）；读不到不挡列表
     import datetime as _dt
     _floor = _dt.date.today().isoformat()
     def _next_of(s):
         try:
             if (s.get('media_type') or s.get('entity_type')) == 'movie':
                 return s['id'], None
-            ne = _tmdb_detail(
+            detail = _tmdb_detail(
                 context, s,
-                lambda p: _page_req(params, p, timeout=3)
-            ).get('next_episode')
-            if ne and str(ne.get('air_date') or '') >= _floor:
+                lambda p: _page_req(params, p, timeout=3))
+            upcoming = detail.get('upcoming') or (
+                [detail['next_episode']]
+                if detail.get('next_episode') else [])
+            ne = _pick_next_episode(
+                upcoming, _have_by_season(episodes, s['id']), _floor)
+            if ne:
                 return s['id'], ne
         except Exception:
             pass
