@@ -198,20 +198,24 @@ def _request(method, path, api_key, body=None, timeout=8, context=None,
              deadline=None):
     """调用聚影开发者 API；只使用 X-API-Key，不携带站点 Cookie。"""
     with _request_slot(context, api_key, deadline=deadline):
+        if deadline:
+            timeout = min(timeout, deadline - time.time())
+            if timeout <= 0:
+                raise JuyingError("busy", "聚影本次查询时间已用完，请重试。")
         return _request_inner(method, path, api_key, body=body,
                               timeout=timeout, context=context)
 
 
 def _request_inner(method, path, api_key, body=None, timeout=8,
                    context=None):
-    headers = {"User-Agent": UA, "Accept": "application/json",
-               "X-API-Key": api_key}
+    headers = {"User-Agent": UA, "Accept": "application/json"}
     data = None
     if body is not None:
         data = json.dumps(body).encode()
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(API_BASE + path, data=data,
                                  headers=headers, method=method)
+    req.add_unredirected_header("X-API-Key", api_key)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8", "replace"))
@@ -303,9 +307,8 @@ def _today():
 
 
 def _ctx_params(params, context):
-    if params:
-        return params
-    return (context or {}).get("params") or {}
+    # 工具动作可能只传 action。显式清空的 Key 必须覆盖上下文。
+    return {**((context or {}).get("params") or {}), **(params or {})}
 
 
 def _api_key(params, context):
@@ -437,7 +440,7 @@ def _host_of(url):
 
 def _pan_of(r):
     """返回 (kind, provider, display)：kind 为 share / offline / None。"""
-    if r.get("link_exposed") is False:
+    if r.get("link_exposed") is False or r.get("is_valid") is False:
         return None  # 站点策略隐藏/打码的链接不可用，不映射假直链
     link = str(_pick(r, "share_link", "link", "url", "share_url") or "").strip()
     if not link:
@@ -631,27 +634,32 @@ def _decode_slug(slug, params, context):
                     continue
                 if str(_pick(r, "id", "resource_id", "pk") or "") != resource_id:
                     continue
+                if r.get("link_exposed") is False or r.get("is_valid") is False:
+                    raise JuyingError("unavailable", "该资源已隐藏或失效，请重新检索。")
                 link = str(_pick(r, "share_link", "link", "url",
                                  "share_url") or "").strip()
                 code = _clean_text(_pick(
                     r, "extract_code", "extraction_code", "access_code",
                     "code", "password", "pwd", "share_code"), 40)
                 return link, code
+    except JuyingError as exc:
+        if exc.code == "unavailable":
+            raise
+        return "", ""
     except Exception:
         return "", ""
     return "", ""
 
 
 def _fetch_resources(movie_id, key, context=None, deadline=None):
-    """分页拉全资源（page_size=50 跟 has_more，最多 4 页）。
+    """按需分页，逐条返回资源。够 100 条或已找到指定资源时停止翻页。
 
     实测默认只回第一页 20 条：87 条的片子 115/123/ED2K 全在
     第二页，只取一页等于漏掉大半可用资源。任一页业务失败抛
     JuyingError，由调用方决定兜底，不把半截结果当全量。"""
-    out = []
     for page in range(1, MAX_RESOURCE_PAGES + 1):
         if deadline and time.time() >= deadline:
-            break
+            raise JuyingError("busy", "聚影本次查询时间已用完，请重试。")
         path = (READ_MOVIE_RESOURCES % urllib.parse.quote(str(movie_id))
                 + "?page=%d&page_size=%d" % (page, RESOURCE_PAGE_SIZE))
         res = _retry_api("GET", path, key, timeout=6,
@@ -660,12 +668,12 @@ def _fetch_resources(movie_id, key, context=None, deadline=None):
         if failure:
             raise JuyingError("business_error",
                               "聚影资源列表返回失败：%s" % failure)
-        out.extend(r for r in rows if isinstance(r, dict))
-        if not (isinstance(res, dict) and res.get("has_more")):
+        yield from (r for r in rows if isinstance(r, dict))
+        meta = res if isinstance(res, dict) else {}
+        if "has_more" not in meta and isinstance(meta.get("data"), dict):
+            meta = meta["data"]
+        if str(meta.get("has_more")).lower() not in ("true", "1"):
             break
-        if len(rows) < RESOURCE_PAGE_SIZE:
-            break
-    return out
 
 
 def _clean_text(v, limit=240):
@@ -1058,7 +1066,7 @@ def _type_conflict(m, want):
     """媒体类型明确冲突：找电影却给剧集、找剧集却给电影。
 
     anime/variety/doc/other/未知不判冲突（口径不明，不误杀）。"""
-    mtype = str((m or {}).get("movie_type")
+    mtype = str((m or {}).get("tmdb_media_type") or (m or {}).get("movie_type")
                 or (m or {}).get("category") or "").strip().lower()
     if want == "movie" and mtype in ("tv", "series", "电视剧", "剧集"):
         return True
@@ -1072,9 +1080,13 @@ def _conflict_filtered(rows, query):
     不占用有限的资源查询名额；年份/类型未知保留。"""
     year = str((query or {}).get("year") or "").strip()
     want = (query or {}).get("media_type")
+    tmdb_id = str((query or {}).get("tmdb_id") or "").strip()
     out = []
     for m in rows:
         if not isinstance(m, dict):
+            continue
+        other = str(m.get("tmdb_id") or "").strip()
+        if tmdb_id and other and other != tmdb_id:
             continue
         myear = str(m.get("release_year") or m.get("year") or "").strip()
         if year.isdigit() and myear.isdigit() \
@@ -1117,8 +1129,6 @@ def search_resources(query, params, context, keep_slug=False):
             or _offline_enabled(params, "ed2k")):
         return {"items": []}
     provider = _canonical_provider(query.get("provider"))
-    if provider in ("magnet", "ed2k"):
-        provider = provider  # 离线分类按真实类型过滤，不混进网盘分类
     if provider in ("115", "guangya", "123") and not _bool(
             params, "enable_" + provider, True):
         return {"items": []}
@@ -1139,7 +1149,7 @@ def search_resources(query, params, context, keep_slug=False):
     qs = {"q": title[:100], "page": 1, "page_size": 50}
     aliases = sorted({_norm(a) for a in (query.get("aliases") or []) if a})
     cache_key = json.dumps(
-        [qs, str(query.get("year") or ""), query.get("media_type") or "",
+        ["tmdb-v2", qs, str(query.get("year") or ""), query.get("media_type") or "",
          aliases, str(query.get("tmdb_id") or ""), _mode_of(params),
          provider], sort_keys=True, ensure_ascii=False)
     cache_path = _scoped_path(context, "search_cache.json", api_key=key)
@@ -1161,31 +1171,35 @@ def search_resources(query, params, context, keep_slug=False):
             return _out(stale, stale=True)  # 冷静期只读缓存不发请求
         raise
 
-    def _fetch_movies(qtext):
+    def _fetch_movies(fields):
         data = _retry_api(
-            "GET", READ_MOVIES + "?" + urllib.parse.urlencode(
-                {"q": qtext[:100], "page": 1, "page_size": 50}),
+            "GET", READ_MOVIES + "?" + urllib.parse.urlencode(fields),
             key, timeout=7, context=context, deadline=deadline)
         rows, failure = _extract_list(data, "results", "items")
         if failure:
             raise JuyingError("business_error",
                               "聚影影片列表返回失败：%s" % failure)
-        return rows
+        return _conflict_filtered(rows, query)
     try:
-        rows = _fetch_movies(title)
+        ident = str(query.get("tmdb_id") or "").strip()
+        kind = query.get("media_type")
+        rows = []
+        if ident.isdecimal() and kind in ("movie", "tv"):
+            rows = _fetch_movies({"tmdb_id": ident, "media_type": kind})
+        if not rows:
+            rows = _fetch_movies(qs)
         # 片名无可信命中时用第一个别名兜底查一次（不常态多打接口）
         if not any(_rank_movie(m, query, i) > 0
                    for i, m in enumerate(rows) if isinstance(m, dict)):
             for alias in (query.get("aliases") or []):
                 alias = str(alias or "").strip()
                 if alias and _norm(alias) != _norm(title):
-                    rows = _fetch_movies(alias)
+                    rows = _fetch_movies({**qs, "q": alias[:100]})
                     break
     except JuyingError:
         if stale is not None:
             return _out(stale, stale=True)
         raise
-    rows = _conflict_filtered(rows, query)
     ranked = sorted(enumerate(rows),
                     key=lambda pair: _rank_movie(pair[1], query, pair[0]),
                     reverse=True)
@@ -1210,6 +1224,30 @@ def search_resources(query, params, context, keep_slug=False):
         try:
             resources = _fetch_resources(mid, key, context=context,
                                          deadline=deadline)
+            for r in resources:
+                if not isinstance(r, dict):
+                    continue
+                mapped = _map_resource(r, mtitle, params, movie_id=mid,
+                                       context=context,
+                                       want_provider=provider, movie=movie)
+                if not mapped:
+                    continue
+                item, item_provider = mapped
+                # 分类口径对齐栖影：网盘分类只回该网盘分享，磁力/ED2K
+                # 分类只回该离线类型，离线不混进 115/光鸭/123 分类
+                if provider in ("115", "guangya", "123"):
+                    if item_provider != provider:
+                        continue
+                elif provider in ("magnet", "ed2k"):
+                    if item.get("resource_type") != provider:
+                        continue
+                sig = (item["url"], item.get("password") or "")
+                if sig in seen:
+                    continue
+                seen.add(sig)
+                items.append(item)
+                if len(items) >= 100:
+                    break
         except JuyingError as e:
             if e.code == "api_key_cooldown" or str(e.code) in ("429", "rate_limited"):
                 # 限流/冷静期立即停止发请求；已有结果照常返回不缓存
@@ -1220,30 +1258,6 @@ def search_resources(query, params, context, keep_slug=False):
                 raise
             failures += 1  # 单部失败不影响剩余候选，但结果不完整
             continue
-        for r in resources:
-            if not isinstance(r, dict):
-                continue
-            mapped = _map_resource(r, mtitle, params, movie_id=mid,
-                                   context=context,
-                                   want_provider=provider, movie=movie)
-            if not mapped:
-                continue
-            item, item_provider = mapped
-            # 分类口径对齐栖影：网盘分类只回该网盘分享，磁力/ED2K
-            # 分类只回该离线类型，离线不混进 115/光鸭/123 分类
-            if provider in ("115", "guangya", "123"):
-                if item_provider != provider:
-                    continue
-            elif provider in ("magnet", "ed2k"):
-                if item.get("resource_type") != provider:
-                    continue
-            sig = (item["url"], item.get("password") or "")
-            if sig in seen:
-                continue
-            seen.add(sig)
-            items.append(item)
-            if len(items) >= 100:
-                break
         if len(items) >= 100:
             break
     items = items[:100]
@@ -1604,11 +1618,10 @@ def resolve_resource(item, action, context):
                 ED2K_RE.match(url) and provider == "123"):
             provider = _offline_target(
                 params, typ="ed2k" if ED2K_RE.match(url) else "magnet")
-        if action == "copy_link":
-            return {"share_url": url, "link_type": "offline",
-                    "points_spent": 0}
+        kind = "ed2k" if ED2K_RE.match(url) else "magnet"
         return {"link_type": "offline", "provider": provider,
-                "link": url, "points_spent": 0}
+                "target_provider": provider, "resource_type": kind, "pan_type": kind,
+                ("share_url" if action == "copy_link" else "link"): url, "points_spent": 0}
     # 分享回传规范 provider；光鸭裸链接+password，本体拼 code=
     provider = _share_provider(item, url)
     code = slug_code or str(item.get("password") or item.get("access_code")
@@ -1642,10 +1655,11 @@ def handle_message(message, context):
         return {"claimed": True,
                 "summary": "已识别聚影影片链接，未转存。" + KEY_HINT}
     deadline = time.time() + SEARCH_BUDGET
-    _maybe_checkin(params, context, deadline=deadline)
+    if not (context or {}).get("read_only"):
+        _maybe_checkin(params, context, deadline=deadline)
     try:
-        resources = _fetch_resources(m.group(1), key, context=context,
-                                     deadline=deadline)
+        resources = list(_fetch_resources(m.group(1), key, context=context,
+                                          deadline=deadline))
     except JuyingError as e:
         return {"claimed": True,
                 "summary": "已识别聚影影片链接，查询资源失败（%s），未转存。" % e}

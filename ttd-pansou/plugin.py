@@ -1,7 +1,7 @@
 import json, os, re, urllib.error, urllib.parse, urllib.request
 from datetime import datetime
 
-VERSION = "0.2.25"
+VERSION = "0.2.26"
 DEFAULT_BASE = "https://pansou.259952.xyz"
 TYPE_LABEL = {"115": "115", "123": "123", "guangya": "光鸭", "magnet": "磁力", "ed2k": "ED2K"}
 SHARE_TYPES = ("115", "123", "guangya")
@@ -154,7 +154,7 @@ def _receipt_error(data):
         layers.append(data["data"])
     for layer in layers:
         failed = any(layer.get(k) is False
-                     for k in ("success", "ok", "state"))
+                     for k in ("success", "ok", "state", "code", "status", "data"))
         err = layer.get("error")
         if err:
             failed = True
@@ -183,15 +183,16 @@ def _receipt_error(data):
             if isinstance(msg, dict):
                 msg = msg.get("message") or json.dumps(msg, ensure_ascii=False)
             return str(msg or "转存失败")[:200]
-    code = data.get("code")
-    status = data.get("status")
-    if (data.get("success") is True or data.get("ok") is True
-            or data.get("state") is True
-            or code is not None
-            or (isinstance(status, str)
-                and status.strip().lower() in ("ok", "success", "succeeded"))
-            or data.get("data") is not None):
-        return None
+    for layer in layers:
+        if any(layer.get(k) is True for k in ("success", "ok", "state")):
+            return None
+        if any(layer.get(k) for k in ("id", "task_id", "job_id")):
+            return None
+        for k in ("code", "status"):
+            value = str(layer.get(k)).strip().lower()
+            if value in ("ok", "success", "succeeded") or (
+                    value.isdecimal() and (int(value) == 0 or 200 <= int(value) < 300)):
+                return None
     return "转存回执无法确认，请到本体核对后再重试，避免重复提交"
 
 def _fetch(params, kw, wanted=None, context=None):
@@ -326,8 +327,11 @@ def run(params, context):
     return "打开侧边栏「盘搜资源」搜索，或在影视探索作品详情里看盘搜资源。"
 
 def search_resources(query, params, context):
-    items = _fetch(params, query.get("title") or "", context=context)
+    query = query or {}
     want = str((query or {}).get("provider") or "").strip().lower()
+    # 服务端和合并逻辑都会截断结果，按来源检索必须在截断前限定范围。
+    items = _fetch(params, query.get("title") or "", wanted=[want] if want else None,
+                   context=context)
     out = []
     for it in items:
         typ = it.pop("type", None); it.pop("_coll", None); it.pop("_gb", None)
@@ -342,6 +346,7 @@ def search_resources(query, params, context):
                 it["password"] = code
         elif typ in ("magnet", "ed2k"):
             it["provider"] = "115"; it["link_type"] = "offline"
+            it["link"] = it["url"]
             it["target_provider"] = "115"
             if "离线到" not in (it.get("remark") or ""):
                 it["remark"] = ((it.get("remark") or "") +

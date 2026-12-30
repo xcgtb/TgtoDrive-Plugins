@@ -18,6 +18,29 @@ class BackupRetention(unittest.TestCase):
         os.utime(self.old, (old_t, old_t))
         self.ctx = Ctx(self.tmp.name)
     def tearDown(self): self.tmp.cleanup()
+    def test_literal_brackets_reuse_only_exact_backup(self):
+        src = self.ctx.data_dir / "Show.S01E01.[4K].strm"
+        src.write_bytes(b"same")
+        other = self.new / "Season 1" / "Show.S01E01.4.strm"
+        other.parent.mkdir()
+        other.write_bytes(b"same")
+        first, count = plugin._backup_files_outside(self.ctx, "Show", "Season 1", [src])
+        self.assertEqual(count, 1)
+        self.assertEqual((first / "Season 1" / src.name).read_bytes(), b"same")
+        self.assertEqual(plugin._backup_files_outside(self.ctx, "Show", "Season 1", [src]),
+                         (first, 0))
+
+    def test_reused_backup_gets_full_retention(self):
+        src = self.ctx.data_dir / "Show.strm"
+        src.write_bytes(b"same")
+        folder, _ = plugin._backup_files_outside(self.ctx, "Show", "Season 1", [src])
+        old = time.time() - 40 * 86400
+        os.utime(folder, (old, old))
+        self.assertEqual(plugin._backup_files_outside(self.ctx, "Show", "Season 1", [src]),
+                         (folder, 0))
+        plugin.cleanup_old_backups(self.ctx, 30)
+        self.assertTrue((folder / "Season 1" / src.name).exists())
+
     def test_expired_removed_fresh_kept(self):
         self.assertEqual(plugin.cleanup_old_backups(self.ctx, 30), 1)
         self.assertFalse(self.old.exists()); self.assertTrue(self.new.exists())

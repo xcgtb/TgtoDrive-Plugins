@@ -48,3 +48,23 @@ def test_success_receipt_still_ok(monkeypatch):
     for receipt in ({"success": True, "data": {"id": 1}},
                     {"code": 0, "data": {}}, {"status": "ok"}):
         assert _transfer(monkeypatch, receipt).get("ok") is True, receipt
+
+
+def test_empty_or_negative_receipts_cannot_confirm_transfer(monkeypatch):
+    for receipt in ({"code": False}, {"status": False}, {"data": False},
+                    {"data": {}}, {"data": {"status": False, "id": 1}},
+                    {"data": [], "code": ""}):
+        out = _transfer(monkeypatch, receipt)
+        assert out.get("error") and not out.get("ok"), receipt
+
+
+def test_explore_filter_applies_before_result_limit(monkeypatch):
+    def fetch(base, params, kw, types, context):
+        rows = [{"type": "115", "url": "https://115.com/s/%s" % i}
+                for i in range(60)] if "115" in types else []
+        rows.append({"type": "magnet", "url": "magnet:?xt=urn:btih:" + "a"*40})
+        return rows[:60]
+    monkeypatch.setattr(m, "_fetch_base", fetch)
+    out = m.search_resources({"title": "电影", "provider": "magnet"}, {}, {})
+    assert len(out["items"]) == 1
+    assert out["items"][0]["link"] == out["items"][0]["url"]

@@ -34,7 +34,7 @@ for pid in PLUGINS:
     d=pathlib.Path(pid); meta=json.loads((d/"plugin.json").read_text())
     zname=out/f"{pid}-v{meta['version']}.zip"
     page=[f for f in ["page.html","page.css","page.js"] if (d/f).exists()]
-    files=["plugin.json","plugin.py","README.md"]+(page or sorted(f.name for f in d.glob("*.js")))+sorted(str(f.relative_to(d)) for f in (d/"icons").glob("*") if f.is_file())
+    files=["plugin.json","plugin.py","README.md"]+(page or sorted(f.name for f in d.glob("*.js")))+sorted(f.relative_to(d).as_posix() for f in (d/"icons").glob("*") if f.is_file())
     with zipfile.ZipFile(zname,"w",zipfile.ZIP_DEFLATED) as z:
         for f in files:
             if (d/f).exists():
@@ -47,12 +47,13 @@ for pid in PLUGINS:
 prune_releases(out)
 validate()  # 打包后再查一遍 zip 内容与占位符，过了才提交
 # 市场索引：bot 提交不会触发其它工作流，这里顺手发 Release 附件+重建
-# plugins.json 一起提交。手动插件最新 zip 不在仓库时只警告不拦打包，
-# 等完整包上传后手动跑 workflow_dispatch 的 Publish plugins 补齐索引。
+# plugins.json 一起提交。发布前先校验本地完整包和索引，附件失败不得报成功。
+if "--package-only" in sys.argv:
+    raise SystemExit(0)
 if os.environ.get("GITHUB_ACTIONS") == "true":
-    r = subprocess.run([sys.executable, "scripts/build_market_index.py", "--publish-releases"])
-    if r.returncode:
-        print("市场索引暂未更新（多半手动完整包未上传），打包照常提交")
+    subprocess.run([sys.executable, "scripts/build_market_index.py"], check=True)
+    subprocess.run([sys.executable, "scripts/validate_plugins.py"], check=True)
+    subprocess.run([sys.executable, "scripts/build_market_index.py", "--publish-releases"], check=True)
 def git(*args,check=True):
     return subprocess.run(["git",*args],check=check)
 git("config","user.name","github-actions[bot]")
@@ -68,12 +69,13 @@ if subprocess.run(["git","diff","--cached","--quiet"]).returncode:
         time.sleep(5)
         git("fetch","origin","main")
         if subprocess.run(["git","rebase","origin/main"]).returncode:
-            # 同名 zip 冲突：保留本次生成的（rebase 中 theirs 是正在重放的本地提交）
-            git("checkout","--theirs","releases","plugins.json",check=False)
-            git("add","-A","releases","plugins.json")
-            env={"GIT_EDITOR":"true"}
-            import os
-            subprocess.run(["git","rebase","--continue"],env={**os.environ,**env},check=True)
+            git("rebase","--abort",check=False)
+            raise SystemExit("主分支发布文件已变化，停止覆盖，请基于最新 main 重新发布")
+        # 新源码即使没有文本冲突，也不能用旧任务的 ZIP/索引覆盖。
+        subprocess.run([sys.executable, "scripts/validate_plugins.py"],check=True)
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            subprocess.run([sys.executable, "scripts/build_market_index.py"], check=True)
+            git("diff","--exit-code","--quiet","--","plugins.json","releases")
     else:
         raise SystemExit("push 重试 5 次仍失败")
 print("ok")

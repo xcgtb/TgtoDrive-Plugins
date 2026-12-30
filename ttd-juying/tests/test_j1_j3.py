@@ -341,7 +341,8 @@ class TestJ3AccountAndRate(Base):
                 return b"{}"
 
         def fake_open(req, timeout=None):
-            key = req.headers.get("X-api-key")
+            key = req.get_header("X-api-key")
+            self.assertNotIn("X-api-key", req.headers)
             entered.append(key)
             if key == "key-A-secret" and len(entered) == 1:
                 release.wait(5)

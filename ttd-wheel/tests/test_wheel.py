@@ -137,12 +137,16 @@ class WheelTest(unittest.TestCase):
             conn.execute("INSERT INTO inventory_works VALUES (?,?,?,?,?,?)",
                          ("乙", "tv", "2021", "2026-12-26",
                           json.dumps({"title": "乙", "tmdb_id": 2}), "col-img-2"))
+            for bad in ("null", "[]", "42"):
+                conn.execute("INSERT INTO inventory_works VALUES (?,?,?,?,?,?)",
+                             ("坏缓存" + bad, "movie", "2023", "2026-01-01", bad, "img"))
             conn.commit()
             conn.close()
             with mock.patch.dict("os.environ", {"TTD_WHEEL_INVENTORY_DB": str(db),
                                                 "TTD_WHEEL_DISCOVERY_DB": str(pathlib.Path(td) / "none.db")}):
                 pool = wheel._pool()
         by_title = {p["title"]: p for p in pool}
+        self.assertIn("坏缓存null", by_title)
         self.assertEqual(by_title["甲"]["server_id"], "srv-b")   # 作品自带服务器优先
         self.assertEqual(by_title["甲"]["image_id"], "col-img")  # data 缺失用列值
         self.assertEqual(by_title["乙"]["server_id"], "first-srv")  # 缺失回退第一条

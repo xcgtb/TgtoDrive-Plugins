@@ -3,15 +3,21 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    # 只自动打包脚本清单内的插件；栖影/追更完整包手动上传，只走 validate-plugins 校验，不触发打包
-    paths: ["ttd-juying/**","ttd-wheel/**","ttd-share-gate/**","strm-incremental-sync/**","scripts/publish_plugins.py","scripts/validate_plugins.py",".github/workflows/publish-plugins.yml","ttd-nightbar/**", "ttd-pansou/**"]
+    # 栖影和追更仍手动打包，上传完整 ZIP 后自动更新 Release 和市场。
+    paths: ["ttd-juying/**","ttd-wheel/**","ttd-share-gate/**","strm-incremental-sync/**","scripts/publish_plugins.py","scripts/validate_plugins.py","scripts/build_market_index.py",".github/workflows/publish-plugins.yml","releases/ttd-hdhaven-v*.zip","releases/ttd-chase-desk-v*.zip","ttd-pansou/**"]
+concurrency:
+  group: publish-market-main
+  cancel-in-progress: false
 permissions:
   contents: write
 jobs:
   publish:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - uses: actions/setup-node@v4
         with:
           node-version: 20

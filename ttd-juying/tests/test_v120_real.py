@@ -28,6 +28,65 @@ def res(rid, rtype, link, **kw):
 
 
 class TestV120(unittest.TestCase):
+    def test_late_timeout_keeps_rows_without_caching_partial_page(self):
+        movies = {"results": [{"id": 8, "title": "同名"}]}
+        page1 = {"resources": [res(1, "115", "https://115.com/s/a")], "has_more": True}
+        page2 = {"resources": [res(2, "115", "https://115.com/s/b")]}
+        calls = [movies, page1, jy.JuyingError("NETWORK", "超时"), movies, page1, page2]
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(
+                jy, "_retry_api", side_effect=calls):
+            context = {"data_dir": td, "read_only": True}
+            for n in [1, 2, 2]:
+                result = jy.search_resources({"title": "同名"}, PARAMS, context)
+                self.assertEqual(len(result["items"]), n)
+
+    def test_100_valid_items_stop_before_page_three(self):
+        pages = [{"results": [{"id": 8, "title": "同名", "tmdb_id": 9}]}]
+        for start in [1, 51]:
+            pages.append({"resources": [res(i, "115", "https://115.com/s/%d" % i)
+                                        for i in range(start, start+50)], "has_more": True})
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(
+                jy, "_retry_api", side_effect=pages) as api:
+            result = jy.search_resources({"title": "同名", "tmdb_id": 9, "media_type": "tv"},
+                                         PARAMS, {"data_dir": td, "read_only": True})
+            self.assertEqual(len(result["items"]), 100)
+            self.assertIn("tmdb_id=9&media_type=tv", api.call_args_list[0].args[1])
+            self.assertEqual(api.call_count, 3)
+
+    def test_unavailable_resource_cannot_fall_back_to_old_url(self):
+        item = {"slug": "j1.2.3", "url": "https://115.com/s/old"}
+        with mock.patch.object(jy, "_fetch_resources", return_value=[
+                {"id": 3, "link_exposed": False}]):
+            with self.assertRaises(jy.JuyingError):
+                jy.resolve_resource(item, "transfer", {"params": PARAMS})
+
+    def test_offline_target_and_kind_survive_resolution(self):
+        item = {"url": "magnet:?xt=urn:btih:" + "a"*40, "provider": "guangya"}
+        for action in ("copy_link", "transfer"):
+            out = jy.resolve_resource(item, action, {"params": PARAMS})
+            self.assertEqual(out["resource_type"], "magnet")
+            self.assertEqual(out["target_provider"], "guangya")
+
+    def test_do_not_offer_other_tmdb_work_as_requested_candidate(self):
+        query = {"title": "同名", "tmdb_id": 52, "media_type": "tv"}
+        rows = [{"title": "同名", "tmdb_id": 47, "movie_type": "tv"},
+                {"title": "同名", "tmdb_id": 52, "tmdb_media_type": "movie"},
+                {"title": "同名", "tmdb_id": 52, "tmdb_media_type": "tv"}]
+        self.assertEqual(jy._conflict_filtered(rows, query), rows[2:])
+
+    def test_has_more_on_short_or_wrapped_page(self):
+        for wrap in (False, True):
+            first = {"resources": [{"id": 1}], "has_more": True}
+            pages = [{"data": first} if wrap else first,
+                     {"resources": [{"id": 2}], "has_more": False}]
+            with mock.patch.object(jy, "_retry_api", side_effect=pages):
+                self.assertEqual([r["id"] for r in jy._fetch_resources(2, "fake")], [1, 2])
+
+    def test_partial_context_params_preserve_personal_key_but_allow_clear(self):
+        c = {"params": dict(PARAMS)}
+        self.assertEqual(jy._api_key({"action": "test"}, c), PARAMS["api_key"])
+        self.assertEqual(jy._api_key({"api_key": ""}, c), "")
+
     def test_manifest_optional_key_and_123(self):
         m = json.loads((ROOT / "plugin.json").read_text())
         self.assertTrue(m["version"] >= "1.2.0")

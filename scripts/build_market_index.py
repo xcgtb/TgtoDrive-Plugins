@@ -93,25 +93,55 @@ def build_entries():
     return entries
 
 
+def _assets(tag):
+    result = subprocess.run(
+        ["gh", "release", "view", tag, "--repo", REPO, "--json", "assets,isDraft"],
+        capture_output=True, text=True)
+    if result.returncode:
+        if "release not found" in result.stderr.lower():
+            return None
+        raise RuntimeError(f"{tag}: 无法查询 Release，停止发布")
+    release = json.loads(result.stdout)
+    if release["isDraft"]:
+        raise RuntimeError(f"{tag}: Release 仍为草稿")
+    return {a["name"]: a for a in release["assets"]}
+
+
+def _matches(entry, assets):
+    name = pathlib.Path(entry["_zpath"]).name
+    asset = (assets or {}).get(name)
+    if not asset or asset["state"] != "uploaded" or asset["size"] != entry["size"]:
+        return False
+    digest = asset.get("digest")
+    if not digest:
+        # 旧附件可能没有 digest，此时下载实际字节核验。
+        data = subprocess.run(
+            ["gh", "release", "download", entry["_tag"], "--repo", REPO,
+             "--pattern", name, "--output", "-"], stdout=subprocess.PIPE, check=True).stdout
+        digest = "sha256:" + hashlib.sha256(data).hexdigest()
+    return digest == "sha256:" + entry["sha256"]
+
+
 def publish_releases(entries):
     for e in entries:
         tag, zpath = e["_tag"], e["_zpath"]
-        view = subprocess.run(
-            ["gh", "release", "view", tag, "--repo", REPO],
-            capture_output=True, text=True)
-        if view.returncode == 0:
-            # 已有同 tag Release：附件同名覆盖，保证与索引 sha256 一致
+        assets = _assets(tag)
+        if _matches(e, assets):
+            print(f"{tag}: 附件一致，跳过上传")
+            continue
+        if assets is not None:
             subprocess.run(
                 ["gh", "release", "upload", tag, zpath, "--repo", REPO, "--clobber"],
                 check=True)
-            print(f"{tag}: Release 已存在，附件已覆盖")
         else:
             subprocess.run(
                 ["gh", "release", "create", tag, zpath, "--repo", REPO,
                  "--title", f"{e['name']} v{e['version']}",
                  "--notes", e["description"] or e["name"]],
                 check=True)
-            print(f"{tag}: Release 已创建")
+        if not _matches(e, _assets(tag)):
+            raise RuntimeError(f"{tag}: 上传后附件状态、大小或 SHA-256 校验失败")
+        print(f"{tag}: 附件上传并核验通过")
 
 
 def prune_old_zips(entries):
@@ -124,7 +154,7 @@ def prune_old_zips(entries):
         keep.add(aptv[-1].name)
     removed = 0
     for z in (ROOT / "releases").glob("*.zip"):
-        if z.name not in keep:
+        if z.name not in keep and z.name.rsplit("-v", 1)[0] in PLUGINS + ["tgto-aptv"]:
             z.unlink()
             removed += 1
     if removed:

@@ -103,6 +103,20 @@ def check_page_help_consistency(root, pid, manifest):
             report("FAIL", pid, "page.js 与 plugin.json 字段说明不一致：%s" % f["name"])
 
 
+def matches_source(pid, name, source, packed):
+    if name.endswith((".py", ".js", ".md", ".html", ".json", ".css", ".svg")):
+        source = source.replace(b"\r\n", b"\n")
+        packed = packed.replace(b"\r\n", b"\n")
+    if source == packed:
+        return True
+    # 完整包允许替换栖影的两个构建字段，除此之外逐字节校验。
+    if pid in MANUAL_PLUGINS and name in ("plugin.py", "plugin.json"):
+        parts = re.split(rb"__HDHAVEN_(?:CLIENT_ID|APP_KEY)__", source)
+        if len(parts) > 1:
+            return bool(re.fullmatch(rb'[^"\r\n&]+'.join(map(re.escape, parts)), packed))
+    return False
+
+
 def check_toolbox(root, pid, root_readme, prepackage=False):
     d = root / pid
     name = pid
@@ -167,13 +181,11 @@ def check_toolbox(root, pid, root_readme, prepackage=False):
                     inner = json.loads(z.read("plugin.json"))
                     if str(inner.get("version")) != version or inner.get("id") != pid:
                         report("FAIL", name, "zip 内 manifest 与源码版本不一致")
-                # 手动完整包 plugin.json 注入应用凭证，与源码占位版不同，只查 page.js
-                for n in (("page.js",) if pid in MANUAL_PLUGINS
-                          else ("page.js", "plugin.json")):
-                    # 文本比较统一换行（CRLF/LF），只报真实内容差异（P2）
-                    if n in names and (d / n).exists() and \
-                            z.read(n).replace(b"\r\n", b"\n") != \
-                            (d / n).read_bytes().replace(b"\r\n", b"\n"):
+                if len(names) != len(set(names)):
+                    report("FAIL", name, "zip 文件名重复")
+                for n in sorted(required | {"page.js", "page.css", "page.html"}):
+                    if n in names and (d / n).is_file() and not matches_source(
+                            pid, n, (d / n).read_bytes(), z.read(n)):
                         # 打包前校验：自动打包插件的旧 zip 将被重新
                         # 生成，同版改源码不能被旧 zip 拦住永不打包；
                         # 打包后全量校验仍 FAIL 严查。
@@ -281,6 +293,8 @@ def check_market_index(root, prepackage=False):
     try:
         index = json.loads(index_path.read_text())
         entries = {e["id"]: e for e in index["plugins"]}
+        if len(entries) != len(index["plugins"]):
+            report("FAIL", name, "市场索引存在重复插件 ID")
     except Exception:
         report("FAIL", name, "plugins.json 不是合法市场索引")
         return

@@ -319,6 +319,16 @@ class TestR10ExplicitFailure(IncrementalTest):
         self.assertEqual(out["结果"][0]["状态"], "失败")
         self.assertEqual(len(fake.posts()), 1)  # 不重发
 
+    def test_negative_receipt_never_counted_or_retried(self):
+        for receipt in ({"code": False}, {"status": False},
+                        {"code": 200, "data": {"success": False, "message": "拒绝"}},
+                        {"ok": True, "data": {"status": "failed"}},
+                        {"success": True, "data": False}):
+            with self.subTest(receipt=receipt):
+                out, fake = self._one_group(receipt)
+                self.assertEqual(out["已触发组数"], 0)
+                self.assertEqual(len(fake.posts()), 1)
+
     def test_code_500_with_failure_message_is_fail(self):
         for code in (500, "500"):
             with self.subTest(code=code):

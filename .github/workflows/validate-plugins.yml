@@ -5,7 +5,7 @@ on:
     branches: [main]
     # 全部插件 + APTV + 手动上传的正式包都只校验不打包；
     # 自动打包见 publish-plugins.yml（仅脚本清单内插件触发）
-    paths: ["ttd-hdhaven/**", "ttd-chase-desk/**", "ttd-juying/**", "ttd-wheel/**", "ttd-share-gate/**","ttd-nightbar/**", "strm-incremental-sync/**", "tgto-aptv/**", "releases/**", "README.md", "scripts/validate_plugins.py", "scripts/publish_plugins.py", "scripts/tests/**", ".github/workflows/validate-plugins.yml", ".github/workflows/publish-plugins.yml", "ttd-pansou/**"]
+    paths: ["ttd-hdhaven/**", "ttd-chase-desk/**", "ttd-juying/**", "ttd-wheel/**", "ttd-share-gate/**", "strm-incremental-sync/**", "tgto-aptv/**", "releases/**", "README.md", "plugins.json", "scripts/**", ".github/workflows/validate-plugins.yml", ".github/workflows/publish-plugins.yml", "ttd-pansou/**"]
 permissions:
   contents: read
 jobs:
@@ -23,13 +23,15 @@ jobs:
       # Linux 原生跑各插件 Python 测试（含符号链接/fcntl 场景）；
       # requests 是增量插件的唯一第三方依赖，其余均为标准库
       - name: Install test dependency
-        run: python3 -m pip install "requests>=2.31"
+        run: python3 -m pip install "requests>=2.31" "pytest>=8"
       - name: Python tests
         run: |
           for d in ttd-hdhaven ttd-chase-desk ttd-juying ttd-wheel ttd-share-gate strm-incremental-sync scripts; do
             echo "== $d/tests =="
             python3 -m unittest discover -s "$d/tests"
           done
+          # 盘搜同时使用函数式测试和 unittest，需用 pytest 统一收集。
+          python3 -m pytest -q ttd-pansou/tests
       # APTV 离线检查：刷新模拟测试 + 包内分组/频道/分页完整性（不访问直播源）
       - name: APTV offline tests
         run: |

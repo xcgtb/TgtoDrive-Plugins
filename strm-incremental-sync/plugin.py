@@ -13,7 +13,7 @@ PLUGIN_MANIFEST = {
     "schema_version": 1,
     "id": "strm-incremental-sync",
     "name": "STRM 增量同步触发",
-    "version": "1.2.14",
+    "version": "1.2.15",
     "description": "触发已保存的手动增量组同步 STRM。",
     "author": "β",
     "timeout": 600,
@@ -143,12 +143,21 @@ _SUCCESS_CODES = {0, 200, 201, 202, "0", "200", "201", "202",
 
 
 def _explicit_failure(data):
+    """本体可能用 data 包装任务结果，任一层明确拒绝均优先于成功码。"""
+    failure = _layer_failure(data)
+    if failure or not isinstance(data, dict):
+        return failure
+    return _layer_failure(data.get("data"))
+
+
+def _layer_failure(data):
     """R10：回执里的明确失败（success/ok/state=false、error 非空、
     code/status>=400 或失败词）返回失败说明，否则 None。
     明确失败优先于同时出现的 message/task_id/success=true。"""
     if not isinstance(data, dict):
         return None
-    failed = any(data.get(k) is False for k in ("success", "ok", "state"))
+    failed = any(data.get(k) is False for k in (
+        "success", "ok", "state", "status", "code", "data"))
     err = data.get("error")
     if err:
         failed = True
@@ -183,7 +192,7 @@ def _confirmed_success(data):
         v = data.get(k)
         if isinstance(v, str):
             v = v.strip().lower()
-        if v in _SUCCESS_CODES:
+        if type(v) in (str, int, float) and v in _SUCCESS_CODES:
             return True
     return False
 

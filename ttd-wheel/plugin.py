@@ -49,6 +49,15 @@ def _server_id(path):
         return ""
 
 
+def _json_object(raw):
+    """缓存中的 null、数组和损坏的 JSON 均按缺少元数据处理。"""
+    try:
+        value = json.loads(raw) if raw else None
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def _tmdb_meta(items):
     """按 (media_type, tmdb_id) 从本体 TMDB 缓存补简介/评分/海报。"""
     path = _first_existing(_candidates("TTD_WHEEL_DISCOVERY_DB", DISCOVERY_CANDIDATES))
@@ -71,16 +80,13 @@ def _tmdb_meta(items):
         return
     meta = {}
     for media_type, tmdb_id, payload in rows:
-        try:
-            meta[(media_type, str(tmdb_id))] = json.loads(payload) if payload else {}
-        except Exception:
-            pass
+        meta[(media_type, str(tmdb_id))] = _json_object(payload)
     for it in items:
         d = meta.get((it["media_type"], str(it.get("tmdb_id") or "")), {})
-        it["overview"] = (d.get("overview") or "")[:600]
+        it["overview"] = str(d.get("overview") or "")[:600]
         score = d.get("score")
         it["score"] = round(float(score), 1) if isinstance(score, (int, float)) and score else None
-        it["poster_url"] = d.get("poster_url") or ""
+        it["poster_url"] = d["poster_url"] if isinstance(d.get("poster_url"), str) else ""
 
 
 def _item_key(item):
@@ -130,10 +136,7 @@ def _pool():
     default_server_id = _server_id(path)
     pool = []
     for title_sort, typ, year, created_at, data, image_id in rows:
-        try:
-            d = json.loads(data) if data else {}
-        except Exception:
-            d = {}
+        d = _json_object(data)
         media_type = "tv" if (d.get("type") or typ) == "tv" else "movie"
         pool.append({
             "title": d.get("title") or title_sort or "未命名",
@@ -141,9 +144,9 @@ def _pool():
             "media_type": media_type,
             "tmdb_id": str(d.get("tmdb_id") or ""),
             "year": str(d.get("year") or year or ""),
-            "genres": (d.get("genres") or [])[:3],
+            "genres": d["genres"][:3] if isinstance(d.get("genres"), list) else [],
             "libraries": d.get("libraries") or [],
-            "created_at": (created_at or "")[:10],
+            "created_at": str(created_at or "")[:10],
             "image_id": d.get("image_id") or image_id or "",
             # 多媒体服务器时优先用作品数据自带的服务器标识，缺失才回退第一条记录
             "server_id": str(d.get("server_id") or d.get("inventory_server_id")
@@ -164,7 +167,7 @@ def _fetch_poster(url):
     """下载 TMDB 小图压成 data URL，失败回退小图 URL（前端加载失败仍留文字卡）。"""
     small = _small_poster_url(url)
     try:
-        req = urllib.request.Request(small, headers={"User-Agent": "ttd-wheel/0.7.10"})
+        req = urllib.request.Request(small, headers={"User-Agent": "ttd-wheel/0.7.11"})
         with urllib.request.urlopen(req, timeout=4) as resp:
             raw = resp.read(400_000)
         try:

@@ -1,7 +1,7 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.30"
+__version__ = "0.3.31"
 LOGIC_VERSION = "0.3.30-ownership"  # 旧账本归属待核对，旧版集齐缓存须重判
-import copy, fcntl, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
+import copy, fcntl, glob, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 
@@ -2069,7 +2069,7 @@ def cleanup_old_backups(ctx, days, dry=False):
     if days <= 0:
         return 0
     root = ctx.data_dir / "backup-self-share"
-    if not root.is_dir():
+    if root.is_symlink() or not root.is_dir():
         return 0
     cutoff = time.time() - days * 86400
     removed = 0
@@ -2092,6 +2092,8 @@ def _backup_files_outside(ctx, name, parent_name, victims):
     备份时复用不重复堆（等待期每轮调用也只备一份）。返回
     (备份目录, 本次新备数)。先备成功调用方才可删原文件。"""
     root_base = ctx.data_dir / "backup-self-share"
+    if root_base.is_symlink():
+        raise OSError("备份目录为符号链接，保留原文件")
     new_root = (root_base /
                 (datetime.now(TZ).strftime("%Y%m%d%H%M%S") + "-" +
                  re.sub(r"[^\w\-]+", "_", name or "item")[:60]))
@@ -2102,8 +2104,14 @@ def _backup_files_outside(ctx, name, parent_name, victims):
         digest = hashlib.sha256(data).hexdigest()
         found = None
         if root_base.is_dir():
-            for cand in root_base.rglob(v.name):
+            # 文件名里的 [4K] 等标记是字面字符，不是 glob 字符集。
+            for cand in root_base.glob("*/*/" + glob.escape(v.name)):
                 try:
+                    folder = cand.parent.parent
+                    if (cand.name != v.name or cand.parent.name != parent_name
+                            or not re.match(r"^\d{14}-", folder.name)
+                            or folder.is_symlink() or cand.parent.is_symlink()):
+                        continue
                     if cand.is_file() and not cand.is_symlink() \
                             and cand.stat().st_size == len(data) \
                             and hashlib.sha256(
@@ -2113,12 +2121,16 @@ def _backup_files_outside(ctx, name, parent_name, victims):
                 except OSError:
                     continue
         if found is not None:
+            # 新一轮替换刚复用的备份必须从本次起保留完整周期。
+            os.utime(found.parent.parent, None)
             existing_root = existing_root or found.parent.parent
             continue
         dest = new_root / parent_name / v.name
+        if new_root.is_symlink() or dest.parent.is_symlink():
+            raise OSError("备份子目录为符号链接，保留原文件")
         dest.parent.mkdir(parents=True, exist_ok=True)
         n = 1
-        while dest.exists():
+        while dest.exists() or dest.is_symlink():
             dest = dest.with_name("%s.%d%s" % (v.stem, n, v.suffix))
             n += 1
         shutil.copy2(v, dest)
