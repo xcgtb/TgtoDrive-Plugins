@@ -321,11 +321,26 @@ function renderPill() {
   el.className = 'sp-pill ' + (ok ? 'ok' : 'warn');
   el.hidden = false;
 }
-function renderStatus(lines) {
-  const el = $('#sp-status');
-  if (!lines || !lines.length) { el.hidden = true; return; }
-  el.innerHTML = lines.map((s) => '<div>' + esc(s) + '</div>').join('');
-  el.hidden = false;
+function renderStatus(lines, rows) {
+  const panel = $('#sp-status-panel'), el = $('#sp-status');
+  if (!el) return;
+  lines = lines || [];
+  let html = (rows || []).map((r) =>
+    '<div class="sp-row"><span class="sp-dot' + (r.ok ? ' ok' : '') +
+    '"></span><span class="sp-row-k">' + esc(r.label) + '</span>' +
+    '<span class="sp-row-v">' + esc(r.value) + '</span></div>').join('');
+  const warn = lines.filter((x) => x.indexOf('设置文件') === 0 || x.indexOf('冷静期') === 0);
+  html += warn.map((x) => '<div class="sp-row warn">' + esc(x) + '</div>').join('');
+  const self = lines.filter((x) => x.indexOf('定时自检') === 0);
+  if (self.length) {
+    const prev = $('#sp-selfcheck');
+    const wasOpen = prev ? prev.open : true;
+    html += '<details id="sp-selfcheck" class="sp-details"' +
+      (wasOpen ? ' open' : '') + '><summary>定时自检</summary>' +
+      self.map((x) => '<div>' + esc(x) + '</div>').join('') + '</details>';
+  }
+  el.innerHTML = html;
+  if (panel) panel.hidden = !html;
 }
 function showResult(r) {
   const el = $('#sp-result');
@@ -364,7 +379,7 @@ async function load(silent) {
       applyValues(r.values || {});
     }
     baseline = snapshot(); touched.clear(); attempted = false; loaded = true; loadFailed = false;
-    renderStatus(r.status);
+    renderStatus(r.status, r.status_rows);
     renderKpis(r.kpis); renderChips(r.values || {}); renderPill();
     updateSources(r.values || {});
     const cfg = $('#sp-config');
@@ -389,7 +404,7 @@ async function save() {
   const r = await call('save_settings', payload);
   secretSaved = r.secret_saved || secretSaved;
   baseline = snapshot(); attempted = false;
-  renderStatus(r.status); renderKpis(r.kpis); renderChips(collect()); renderPill();
+  renderStatus(r.status, r.status_rows); renderKpis(r.kpis); renderChips(collect()); renderPill();
   updateSources();
   banner(r.message || '设置已保存', 'ok', true);
   refreshSaveBar();
@@ -466,7 +481,7 @@ CONFIG.buttons.forEach((b) => {
       }
       const r = await call(b.action, collect());
       showResult(r);
-      if (r && r.status) renderStatus(r.status);
+      if (r && r.status) renderStatus(r.status, r.status_rows);
       if (r && r.kpis) renderKpis(r.kpis);
       banner((r && r.message) || '完成', 'ok');
       if (b.reload) await load(true);

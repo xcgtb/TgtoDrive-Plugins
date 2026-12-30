@@ -139,3 +139,17 @@ border:1px solid var(--sp-line);color:var(--ttd-sub);font-size:13.5px}
 background:color-mix(in srgb,var(--ttd-text,#e2e8f0) 25%,transparent)}
 .sp-chip.on{color:var(--ttd-text);background:var(--sp-surface-2)}
 .sp-chip.on i{background:var(--sp-ok)}
+
+/* 状态绿点行（对齐栖影） */
+.sp-status{font-size:14px}
+.sp-row{display:flex;align-items:center;gap:9px;padding:5px 0}
+.sp-row+.sp-row{border-top:1px solid color-mix(in srgb,var(--ttd-text,#e2e8f0) 6%,transparent)}
+.sp-dot{flex:none;width:8px;height:8px;border-radius:50%;
+background:color-mix(in srgb,var(--ttd-text,#e2e8f0) 25%,transparent)}
+.sp-dot.ok{background:var(--sp-ok)}
+.sp-row-k{flex:none;font-weight:600}
+.sp-row-v{color:var(--ttd-sub);min-width:0}
+.sp-row.warn{color:var(--sp-warn)}
+.sp-details{margin-top:8px;padding-top:8px;border-top:1px solid var(--sp-line)}
+.sp-details summary{cursor:pointer;font-weight:600;padding:2px 0;font-size:14px}
+.sp-details div{padding:2px 0;color:var(--ttd-sub);font-size:13.5px}

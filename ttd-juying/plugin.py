@@ -1533,7 +1533,7 @@ def _send_notify(params, text, quick=False):
         return "机器人通知已关闭。"
     ttd = str((params or {}).get("ttd_token") or "").strip()
     if not ttd:
-        return "未填 TTD OpenAPI 令牌，未发机器人通知（结果已记运行记录）。"
+        return "未填 OpenAPI 令牌，未发机器人通知（结果已记运行记录）。"
     try:
         req = urllib.request.Request(
             "http://127.0.0.1:12366/api/notify-bots",
@@ -1947,6 +1947,22 @@ def _page_kpis(params, context):
     ]
 
 
+def _page_status_rows(params):
+    """侧栏状态绿点行（对齐栖影）：只回布尔/文案，不回显 Key/令牌。"""
+    key_ok = bool(str(params.get("api_key") or "").strip())
+    token_ok = bool(str(params.get("ttd_token") or "").strip())
+    notify = _bool(params, "notify_checkin", True)
+    return [
+        {"label": "聚影 API Key",
+         "value": "已保存" if key_ok else "未填，去实用工具填写",
+         "ok": key_ok},
+        {"label": "OpenAPI 令牌",
+         "value": "已保存（仅签到通知用）" if token_ok else "未填（不发机器人通知）",
+         "ok": token_ok},
+        {"label": "签到通知", "value": "开" if notify else "关", "ok": notify},
+    ]
+
+
 def _page_status(params, context):
     lines = []
     # Key/令牌只在实用工具填，侧栏只显性标注已保存/未填，不回显不造假掩码
@@ -1957,8 +1973,9 @@ def _page_status(params, context):
     if left:
         lines.append("冷静期：还需等待约 %s 分钟，期间不发请求。"
                      % max(1, (left + 59) // 60))
-    lines.append("TTD 令牌：" + ("已保存 ✓" if str(params.get("ttd_token") or "").strip()
-                                  else "未填（可选，仅签到通知，去实用工具填）"))
+    lines.append("OpenAPI 令牌：" + ("已保存（仅签到通知用）" if str(params.get("ttd_token") or "").strip()
+                                  else "未填（不发机器人通知）"))
+    lines.append("签到通知：" + ("开" if _bool(params, "notify_checkin", True) else "关"))
     lines.append("当前来源：" + _enabled_sources(params))
     state = _load_json(_scoped_path(context, "checkin.json", params=params), {})
     today = datetime.now(CST).strftime("%Y-%m-%d")
@@ -1993,6 +2010,7 @@ def _page_get(context):
         status = ["设置文件损坏：原文件已保留未覆盖，请修复或删除 "
                   "settings.json 后再保存。"] + status
     return {"values": values, "secret_saved": saved, "status": status,
+            "status_rows": _page_status_rows(params),
             "kpis": _page_kpis(params, context)}
 
 
@@ -2035,6 +2053,7 @@ def _page_save(payload, context):
     values, saved = _page_public(new)
     return {"message": "设置已保存", "values": values, "secret_saved": saved,
             "status": _page_status(new, context),
+            "status_rows": _page_status_rows(new),
             "kpis": _page_kpis(new, context)}
 
 
@@ -2056,10 +2075,12 @@ def handle_page_action(action, payload, context):
                 % ("已" if _truthy(stats.get("checked_today")) else "未",
                    stats.get("my_total_days"), stats.get("reward_points")),
                 "status": _page_status(params, context),
+                "status_rows": _page_status_rows(params),
                 "kpis": _page_kpis(params, context)}
     if action == "checkin":
         return {"message": _checkin(params, context, scheduled=False),
                 "status": _page_status(params, context),
+                "status_rows": _page_status_rows(params),
                 "kpis": _page_kpis(params, context)}
     if action == "notify_test":
         return {"message": _notify_test(params, context)}

@@ -76,11 +76,11 @@ class AdaptTest(unittest.TestCase):
             lines = plugin._page_status({}, ctx)
             self.assertTrue(any("API Key：未填" in x and "实用工具" in x
                                 for x in lines), lines)
-            self.assertTrue(any("TTD 令牌：未填" in x for x in lines), lines)
+            self.assertTrue(any("OpenAPI 令牌：未填" in x for x in lines), lines)
             lines = plugin._page_status(
                 {"api_key": "k", "ttd_token": "t"}, ctx)
             self.assertTrue(any("API Key：已保存" in x for x in lines), lines)
-            self.assertTrue(any("TTD 令牌：已保存" in x for x in lines), lines)
+            self.assertTrue(any("OpenAPI 令牌：已保存" in x for x in lines), lines)
             self.assertTrue(any(x.startswith("当前来源：") for x in lines), lines)
 
     def test_page_save_ignores_secret_payload(self):
