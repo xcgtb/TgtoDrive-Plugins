@@ -47,6 +47,8 @@ MAX_MOVIES = 2        # 单次检索最多查几部候选影片的资源，控�
 REQUEST_GAP = 1.0     # 同 Key 相邻请求最小间隔（60 次/分、单并发，见 _request）
 CACHE_TTL = 300       # 检索正常缓存 5 分钟
 STALE_TTL = 900       # 接口异常时旧缓存兜底 15 分钟
+KEY_HINT = ("聚影未配置个人 API Key，请在侧栏「聚影资源」的设置或"
+            "实用工具「聚影 Juying」填写并保存。")
 
 
 class JuyingError(RuntimeError):
@@ -217,7 +219,14 @@ def _request_inner(method, path, api_key, body=None, timeout=8,
         if not isinstance(payload, dict):
             payload = {}
         code = payload.get("code") or ("HTTP_%s" % e.code)
-        msg = payload.get("message") or raw[:180] or ("HTTP %s" % e.code)
+        # 上游错误可能带回请求头，先去掉凭据再截取提示。
+        msg = str(payload.get("message") or raw or ("HTTP %s" % e.code))
+        if api_key:
+            msg = msg.replace(api_key, "[已隐藏]")
+            if api_key in str(code) and code not in (
+                    "api_key_cooldown", "api_key_disabled", "invalid_api_key"):
+                code = "HTTP_%s" % e.code
+        msg = msg[:180]
         retry_after = e.headers.get("Retry-After") \
             if hasattr(e, "headers") and e.headers else None
         if retry_after is None:
@@ -231,7 +240,8 @@ def _request_inner(method, path, api_key, body=None, timeout=8,
     except JuyingError:
         raise
     except Exception as e:
-        raise JuyingError("NETWORK", "连不上聚影：%s" % e) from None
+        # 非法请求头等异常文本可能包含完整 Key。
+        raise JuyingError("NETWORK", "连不上聚影：%s" % type(e).__name__) from None
 
 
 def _api(method, path, api_key, body=None, timeout=8, context=None,
@@ -299,9 +309,7 @@ def _api_key(params, context):
 def _require_key(params, context):
     key = _api_key(params, context)
     if not key:
-        raise RuntimeError(
-            "聚影未配置个人 API Key：在聚影个人首页验证邮箱后查看或重置 Key，"
-            "填进本插件「聚影个人 API Key」并保存。")
+        raise RuntimeError(KEY_HINT)
     return key
 
 
@@ -1165,9 +1173,8 @@ def handle_command(command, args, context):
     params = dict(_ctx_params(None, context))
     params["auto_checkin"] = False  # 命令只读检索，不顺带补签
     if not _api_key(params, context):
-        msg = "聚影未配置个人 API Key，请先在插件设置里填 Key 并保存。"
         return {"items": [], "error_code": "unauthorized",
-                "error": msg, "message": msg, "summary": msg}
+                "error": KEY_HINT, "message": KEY_HINT, "summary": KEY_HINT}
     try:
         result = search_resources(
             {"source_id": context.get("source_id") or "juying",
@@ -1240,6 +1247,9 @@ def resolve_resource(item, action, context):
         url = str(item.get("url") or item.get("share_url")
                   or item.get("link") or "").strip()
     if not url:
+        # 仅回查聚影时需要 Key，已有的公开直链仍可本地解析。
+        if str(item.get("slug") or "").strip().startswith("j1."):
+            _require_key(params, context)
         raise RuntimeError("资源链接缺失，重新检索再转存。")
     if MAGNET_RE.match(url) or ED2K_RE.match(url):
         provider = _canonical_provider(
@@ -1283,7 +1293,7 @@ def handle_message(message, context):
     key = _api_key(params, context)
     if not key:
         return {"claimed": True,
-                "summary": "已识别聚影影片链接，但未配置聚影个人 API Key，未转存。"}
+                "summary": "已识别聚影影片链接，未转存。" + KEY_HINT}
     deadline = time.time() + SEARCH_BUDGET
     _maybe_checkin(params, context, deadline=deadline)
     try:
@@ -1427,6 +1437,9 @@ def _checkin(params, context, scheduled=False, quick=False,
     params = params or {}
     if scheduled and not params.get("auto_checkin", True):
         return "自动签到已关闭，跳过。"
+    if scheduled and not _api_key(params, context):
+        return "跳过自动签到。" + KEY_HINT
+    key = _require_key(params, context)
     now = datetime.now(CST)
     today = now.strftime("%Y-%m-%d")
     state_path = _scoped_path(context, "checkin.json", params=params)
@@ -1440,7 +1453,6 @@ def _checkin(params, context, scheduled=False, quick=False,
         hh, mm = _checkin_time(params)
         if (now.hour, now.minute) < (hh, mm):
             return "未到签到时间 %02d:%02d，跳过。" % (hh, mm)
-    key = _require_key(params, context)
     def _tmo(default):
         return max(0.1, min(default, deadline - time.time())) \
             if deadline else default
@@ -1710,9 +1722,9 @@ def _enabled_sources(params):
 
 def _page_status(params, context):
     lines = []
-    # Key/令牌只在实用工具填，侧栏只显性标注已保存/未填，不回显不造假掩码
+    # 只展示保存状态，不回传凭据或掩码。
     lines.append("API Key：" + ("已保存 ✓" if str(params.get("api_key") or "").strip()
-                                 else "未填 ✗ 去实用工具「聚影 Juying」填写保存"))
+                                 else "未填，展开下方设置或前往实用工具填写并保存"))
     lines.append("TTD 令牌：" + ("已保存 ✓" if str(params.get("ttd_token") or "").strip()
                                   else "未填（可选，仅签到通知，去实用工具填）"))
     lines.append("当前来源：" + _enabled_sources(params))
@@ -1756,13 +1768,14 @@ def _page_save(payload, context):
     for k, v in ((context or {}).get("params") or {}).items():
         new.setdefault(k, v)
     for name, kind, default, extra in _PAGE_FIELDS:
-        if kind == "secret":
-            # Key/令牌只在实用工具填：侧栏 payload 带了也忽略，不覆盖不清除
-            continue
         if name not in payload:
             continue
         v = payload[name]
-        if kind == "boolean":
+        if kind == "secret":
+            # 与实用工具共用 api_key。空值保留原 Key，TTD 令牌仍只在实用工具修改。
+            if name == "api_key" and isinstance(v, str) and v.strip():
+                new[name] = v.strip()
+        elif kind == "boolean":
             if isinstance(v, str):
                 v = v.strip().lower() in ("true", "1", "yes", "on")
             new[name] = bool(v)

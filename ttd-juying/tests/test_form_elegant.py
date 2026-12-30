@@ -44,19 +44,19 @@ class TestFormElegant(unittest.TestCase):
         self.assertIn("btn.disabled = busyFlag || !loaded || loadFailed", JS)
         self.assertIn("banner(r.message || '设置已保存', 'ok', true)", JS)  # 短提示
 
-    def test_no_secret_fields_in_sidebar(self):
-        # Key/令牌只在实用工具填，侧栏不重复映射、不造假掩码
-        names = {f["name"] for f in CONFIG["fields"]}
-        self.assertNotIn("api_key", names)
-        self.assertNotIn("ttd_token", names)
+    def test_sidebar_key_is_write_only(self):
+        fields = {f["name"]: f for f in CONFIG["fields"]}
+        self.assertEqual(fields["api_key"]["type"], "password")
+        self.assertFalse(fields["api_key"].get("required"))
+        self.assertIn('<input type="password"', JS)
+        self.assertIn("keyInput.value = ''", JS)
+        self.assertNotIn("ttd_token", fields)
         self.assertNotIn("data-eye", JS)
         self.assertNotIn("clear_", JS)
         self.assertNotIn("•", JS)
 
     def test_inline_validation(self):
         fields = {f["name"]: f for f in CONFIG["fields"]}
-        inputs = {i["name"]: i for i in MANIFEST["inputs"]}
-        self.assertTrue(inputs["api_key"]["required"])  # 必填按原逻辑保留
         self.assertEqual(fields["checkin_time"]["validate"], "hhmm")
         self.assertIn(r"/^([01]?\d|2[0-3]):[0-5]\d$/", JS)
         self.assertIn("focusField(err.name)", JS)

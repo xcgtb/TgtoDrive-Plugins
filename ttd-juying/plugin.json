@@ -2,8 +2,8 @@
   "schema_version": 1,
   "id": "ttd-juying",
   "name": "聚影 Juying",
-  "version": "1.1.14",
-  "description": "作者：G od（原版）、执风（侧边栏改版）。聚影检索转存与每日签到，来源按开关，填自己的 API Key。",
+  "version": "1.1.15",
+  "description": "作者：G od（原版）、执风（侧边栏改版）。聚影检索转存与每日签到。安装可留空，使用前在侧栏或实用工具填写个人 API Key。",
   "author": "G od、执风",
   "entry": "plugin.py",
   "timeout": 120,
@@ -34,7 +34,7 @@
   },
   "settings_section": {
     "title": "聚影签到与资源",
-    "description": "签到与资源开关；Key 只在实用工具填。",
+    "description": "签到与资源开关。API Key 可在侧栏「聚影资源」或实用工具填写。",
     "fields": [
       "auto_checkin",
       "checkin_time",
@@ -87,11 +87,11 @@
   "inputs": [
     {
       "name": "api_key",
-      "label": "聚影 API Key（必填）",
+      "label": "聚影 API Key",
       "type": "password",
-      "required": true,
+      "required": false,
       "default": "",
-      "help": "已保存显示为空属正常，留空不清除。"
+      "help": "安装可留空，搜索和签到前填写，留空保留原值。"
     },
     {
       "name": "action",
@@ -198,7 +198,7 @@
         "style": {
           "tone": "warning"
         },
-        "text": "Key/令牌只在这里填：已保存显示为空属正常。"
+        "text": "也可在侧栏「聚影资源」设置 Key，已保存显示为空属正常。"
       },
       {
         "type": "field",

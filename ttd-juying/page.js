@@ -2,6 +2,12 @@
 const CONFIG = {
   "fields": [
     {
+      "name": "api_key",
+      "label": "聚影 API Key",
+      "type": "password",
+      "help": "安装可留空，搜索和签到前填写，留空保留原值。"
+    },
+    {
       "name": "enable_115",
       "label": "115 资源",
       "type": "boolean"
@@ -147,7 +153,9 @@ function fieldHtml(f, values) {
       (v ? ' checked' : '') + '><span class="sp-track"><span class="sp-thumb"></span></span></label></div>';
   }
   let input;
-  if (f.type === 'select' && f.options.length <= 3) {
+  if (f.type === 'password') {
+    input = '<input type="password" id="f-' + f.name + '" autocomplete="new-password" spellcheck="false">';
+  } else if (f.type === 'select' && f.options.length <= 3) {
     input = '<input type="hidden" id="f-' + f.name + '" value="' + esc(v == null ? '' : v) + '">' +
       '<div class="sp-seg" role="radiogroup" aria-label="' + esc(f.label) + '">' +
       f.options.map((o) => {
@@ -175,7 +183,7 @@ function collect() {
   const out = {};
   for (const f of CONFIG.fields) {
     const el = $('#f-' + f.name);
-    if (!el) continue;
+    if (!el || f.type === 'password') continue;
     if (f.type === 'boolean') out[f.name] = el.checked;
     else if (f.type === 'number') out[f.name] = el.value === '' ? '' : Number(el.value);
     else out[f.name] = el.value;
@@ -183,7 +191,9 @@ function collect() {
   return out;
 }
 function snapshot() { return JSON.stringify(collect()); }
-function isDirty() { return baseline !== null && snapshot() !== baseline; }
+function isDirty() {
+  return baseline !== null && (snapshot() !== baseline || !!$('#f-api_key').value.trim());
+}
 function fieldError(f) {
   const el = $('#f-' + f.name);
   if (!el || f.type === 'boolean') return '';
@@ -225,6 +235,8 @@ function focusField(name) {
   let el = $('#f-' + name);
   if (el && el.type === 'hidden') el = root.querySelector('[data-seg="' + name + '"]');
   if (!el) return;
+  configBox.open = true;
+  form.inert = false;
   try { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { /* 忽略 */ }
   el.focus({ preventScroll: true });
 }
@@ -280,7 +292,7 @@ function applyValues(values) {
   // 刷新原地更新控件值，不重建 DOM：展开状态、滚动、焦点都不丢
   for (const f of CONFIG.fields) {
     const el = $('#f-' + f.name);
-    if (!el || !(f.name in values)) continue;
+    if (!el || f.type === 'password' || !(f.name in values)) continue;
     if (f.type === 'boolean') el.checked = !!values[f.name];
     else if (f.type === 'select') selectSegment(f.name, String(values[f.name]), false);
     else if (root.activeElement !== el) el.value = values[f.name] == null ? '' : values[f.name];
@@ -320,7 +332,12 @@ async function save() {
   if (err) {
     const e = new Error(err.msg); e.isValidation = true; throw e;
   }
-  const r = await call('save_settings', collect());
+  // 只在保存时提交新 Key，不进入快照、刷新或其他动作的参数。
+  const payload = collect();
+  const keyInput = $('#f-api_key');
+  if (keyInput.value.trim()) payload.api_key = keyInput.value.trim();
+  const r = await call('save_settings', payload);
+  keyInput.value = '';
   secretSaved = r.secret_saved || secretSaved;
   baseline = snapshot(); attempted = false;
   renderStatus(r.status);
@@ -331,6 +348,7 @@ async function save() {
 }
 function busy(btn, on) {
   busyFlag = on; busyBtn = on ? btn : null;
+  form.inert = on;
   root.querySelectorAll('.sp-btn').forEach((b) => { b.disabled = on; });
   if (btn && on) { btn.dataset.old = btn.textContent; btn.textContent = '处理中…'; }
   if (btn && !on && btn.dataset.old) {
@@ -378,11 +396,12 @@ const configBox = $('#sp-config');
 if (configBox) configBox.addEventListener('toggle', () => { configOpen = configBox.open; });
 $('#sp-btns').classList.add('sp-savebar');
 $('#sp-save').addEventListener('click', async (ev) => {
-  busy(ev.currentTarget, true);
+  const btn = ev.currentTarget;
+  busy(btn, true);
   try { await save(); }
   catch (e) {
     if (!e.isValidation) banner('保存失败：' + ((e && e.message) || e), 'err');
-  } finally { busy(ev.currentTarget, false); }
+  } finally { busy(btn, false); }
 });
 CONFIG.buttons.forEach((b) => {
   const btn = document.createElement('button');
@@ -393,9 +412,13 @@ CONFIG.buttons.forEach((b) => {
     busy(btn, true); banner(''); showResult(null);
     try {
       if (b.saveFirst && isDirty()) await save();
-      await load(true); // 静默刷新已保存/未填，展开不折叠不闪
+      if (!await load(true)) {
+        banner('无法读取设置，请刷新后重试。', 'err');
+        return;
+      }
       if (!secretSaved.api_key) {
-        banner('未填 API Key：去实用工具「聚影 Juying」填写保存。', 'err');
+        banner('请先在下方设置中填写聚影 API Key 并保存。', 'err');
+        focusField('api_key');
         return;
       }
       const r = await call(b.action, collect());

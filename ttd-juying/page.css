@@ -22,6 +22,7 @@ border-color:color-mix(in srgb,#ef4444 35%,transparent)}
 .sp-card{margin-top:14px;padding:6px 14px;background:var(--sp-surface);
 border:1px solid var(--sp-line);border-radius:18px}
 .sp-field{padding:12px 0;border-bottom:1px solid var(--sp-line)}
+.sp-field[data-field="api_key"]{grid-column:1/-1}
 .sp-field:last-child{border-bottom:0}
 .sp-field label{display:block;font-weight:600;font-size:14.5px;margin-bottom:6px}
 .sp-field .help{color:var(--ttd-sub);font-size:13px;margin-top:5px}
