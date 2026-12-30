@@ -2283,7 +2283,7 @@ def _bot_title(item, query_title, media_type="", year="", *, grouped=False):
     movie = kind in ("movie", "film", "电影")
     tv = kind in ("tv", "series", "电视剧", "剧集")
     y = str(year or item.get("year") or typed_year or "")
-    show_year = (grouped or movie or typed_year) and re.fullmatch(r"(?:19|20)\d{2}", y)
+    show_year = bool(re.fullmatch(r"(?:19|20)\d{2}", y))
     date = "(%s)" % y if show_year else ""
     rtype = str(item.get("resource_type") or item.get("pan_type") or "").lower()
     route = {"magnet": "磁力", "ed2k": "ED2K"}.get(rtype, "")
@@ -2307,13 +2307,19 @@ def _bot_title(item, query_title, media_type="", year="", *, grouped=False):
     if not ep and media:
         ep = media
 
-    def suffix():
-        specs = " ".join(v for v in (quality, route, state) if v)
-        return date + (" " + ep if ep else "") + (" · " + specs if specs else "")
-
-    # 先舍弃可选信息，年份、价态、离线方式不截半；集数范围不可截成错误的单集。
     limit = 28
-    if _bot_width(suffix()) + min(8, _bot_width(name)) > limit:
+    hdr = "DV" if re.search(r"(?<![A-Za-z])(?:DV|DoVi)(?![A-Za-z])|杜比视界", text, re.I) else (
+        "HDR10+" if re.search(r"HDR10\+", text, re.I) else (
+            "HDR" if re.search(r"(?<![A-Za-z])HDR(?![A-Za-z0-9])", text, re.I) else ""))
+    def suffix():
+        specs = " ".join(v for v in (quality, hdr, route, state) if v)
+        sep = " · " if _bot_width(name + date + ep + specs) + 5 <= limit else " "
+        return date + (" " + ep if ep else "") + (sep + specs if specs else "")
+
+    # 片名年份集数优先；先舍电影/剧集词、分隔符、画质，年份价态离线不截半。
+    if ep in ("电影", "剧集") and _bot_width(name + suffix()) > limit:
+        ep = ""
+    if _bot_width(name + suffix()) > limit:
         quality = ""
     if _bot_width(suffix()) + min(5, _bot_width(name)) > limit:
         ep = ""
@@ -2335,7 +2341,7 @@ def _bot_title(item, query_title, media_type="", year="", *, grouped=False):
 
 
 def _bot_numbered(items, keyword, site, cmd, page=1):
-    """学本体盘搜排版：正文编号列表写全，按钮编号+短规格。
+    """按钮标题自带编号+片名年份集数规格（本体不渲染 summary 正文）。
 
     本体插件协议只有一层资源按钮（点选直达转存），没有正文/网盘
     页签/翻页/关闭按钮通道；summary/message 带盘搜式编号全文，
@@ -2369,14 +2375,9 @@ def _bot_numbered(items, keyword, site, cmd, page=1):
             else "%s积分" % pts)
         lines.append("%d. [%s] %s · %s" % (
             i, labels.get(_pan(it), "资源"), full, state))
-        short = re.findall(
-            r"全\d{1,4}集|更新至\d{1,4}集|S\d{1,2}E\d{1,4}(?:-E?\d{1,4})?"
-            r"|4K|8K|1080p|720p|磁力|ED2K|剧集|电影", full, re.I)
-        seen, bits = set(), []
-        for b in short:
-            if b.lower() not in seen:
-                seen.add(b.lower()); bits.append(b)
-        it["title"] = "%d. %s" % (i, " ".join(bits[:3]) or "转存")
+        # 本体只渲染按钮标题+网盘+积分, summary 正文不展示(实测),
+        # 按钮必须自带片名年份集数规格, 不能只剩编号规格。
+        it["title"] = "%d. %s" % (i, full or "转存")
     return items, "\n".join(lines)
 
 

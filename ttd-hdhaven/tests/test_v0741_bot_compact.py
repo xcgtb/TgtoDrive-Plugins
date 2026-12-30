@@ -21,7 +21,7 @@ def test_raw_paging_and_unchanged_quote():
     assert query["title"] == "金色" and not query["tmdb_id"]
     assert context["read_only"] and context["max_points"] == 0
     assert [i["slug"] for i in out["items"]] == ["21", "22", "23"]
-    assert out["items"][0]["title"] == "1. S01E21 4K"
+    assert out["items"][0]["title"] == "1. 金色 S01E21 · 4K"
     assert "金色 S01E21" in out["summary"]
     assert out["items"][0]["unlock_points"] == 4
 
@@ -58,5 +58,5 @@ def test_strict_year_and_numbered_summary():
     items=[{"slug":"a","provider":"115","resource_type":"magnet","title":"金色(2026) 全13集 · 4K 磁力 ✓","unlock_points":0,"points_known":True,"is_unlocked":True}]
     out,text=m._bot_numbered(items,"金色","栖影","hdhaven")
     assert "磁力(1)" in text and "1. [磁力] 金色(2026) 全13集" in text
-    assert out[0]["title"].startswith("1. ") and "金色" not in out[0]["title"]
+    assert out[0]["title"].startswith("1. 金色(2026)")
     assert m._bot_args("原词：金色")==("金色",True,1)
