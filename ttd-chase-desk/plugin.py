@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.79"
+__version__ = "1.10.80"
 import contextlib
 import fcntl
 import hashlib
@@ -98,6 +98,10 @@ def _structured_episode(*objs):
 
 
 COMPLETE_UNKNOWN_EP = 999
+# 等待落地宽限：115 分享转存异步物化实测约45分钟才落地
+# （19:45回执成功、20:25-20:30落地），宽限2小时覆盖延迟
+# 物化+本体5分钟整理扫描，又不让真虚标包拖太久才挂缺口。
+LANDING_GRACE_SECONDS = 2 * 3600
 
 
 def _is_complete_unknown(info):
@@ -1059,9 +1063,20 @@ def _load_episodes(context):
             eps = {v for v in (_ep_int(x) for x in
                                ent.get('eps') or [])
                    if v and v != COMPLETE_UNKNOWN_EP}
+            pending = {}
+            if isinstance(ent.get('pending'), dict):
+                for pk, pv in ent['pending'].items():
+                    pe = _ep_int(pk)
+                    try:
+                        pt = float(pv)
+                    except (TypeError, ValueError):
+                        pt = 0
+                    if pe and pt:
+                        pending[pe] = pt
             out[k] = {'eps': eps,
                       'floor': _ep_int(ent.get('floor')) or 0,
-                      'baseline': bool(ent.get('baseline'))}
+                      'baseline': bool(ent.get('baseline')),
+                      'pending': pending}
     return out
 
 
@@ -1069,9 +1084,12 @@ def _save_episodes(context, episodes):
     doc = {'%s|%s|%s' % (sid, target, '' if season is None else season):
            {'eps': sorted(ent.get('eps') or []),
             'floor': ent.get('floor') or 0,
-            'baseline': bool(ent.get('baseline'))}
+            'baseline': bool(ent.get('baseline')),
+            'pending': {str(k): v for k, v in
+                        (ent.get('pending') or {}).items()}}
            for (sid, target, season), ent in (episodes or {}).items()
-           if ent.get('eps') or ent.get('floor')}
+           if ent.get('eps') or ent.get('floor')
+           or ent.get('pending')}
     path = _episodes_path(context)
     path.parent.mkdir(parents=True, exist_ok=True)
     _save_json_locked(path, doc)
@@ -1185,8 +1203,29 @@ def _gap_eps(episodes, sid, target, season, have_end):
     return {x for x in range(floor + 1, top + 1) if x not in eps}
 
 
+def _waiting_eps(episodes, sid, target, season, now=None):
+    """等待落地集：已记账转存、库存未认到、转存时间在宽限窗
+    内。跨桶口径同 _effective_episodes。"""
+    import time as _time
+    now = _time.time() if now is None else now
+    season = _season_key(season)
+    keys = [_have_key(sid, target, season)]
+    if season in (1, None):
+        keys += [_have_key(sid, target, None),
+                 _have_key(sid, target, 1)]
+    out = set()
+    for k in dict.fromkeys(keys):
+        ent = (episodes or {}).get(k) or {}
+        for ep, ts in (ent.get('pending') or {}).items():
+            if ep in (ent.get('eps') or set()) and \
+                    now - float(ts) <= LANDING_GRACE_SECONDS:
+                out.add(ep)
+    return out
+
+
 def _record_episodes(context, episodes, key, cand_eps,
-                     stock_floor=0):
+                     stock_floor=0, transferred_at=None,
+                     landed=False):
     """转存成功记集数集合。首次记账且非从第1集起的明确区间：
     floor 设为已有终点（stock_floor）或最小集-1，其下不算缺口；
     含第1集的明确区间 baseline=True，区间内缺口可信。"""
@@ -1197,17 +1236,29 @@ def _record_episodes(context, episodes, key, cand_eps,
     ent = episodes.get(key)
     if ent is None:
         baseline = 1 in cand_eps
-        ent = {'eps': set(), 'baseline': baseline,
+        ent = {'eps': set(), 'baseline': baseline, 'pending': {},
                'floor': 0 if baseline else max(
                    stock_floor or 0, min(cand_eps) - 1)}
         episodes[key] = ent
-    before = (set(ent['eps']), ent.get('floor'), ent.get('baseline'))
+    ent.setdefault('pending', {})
+    before = (set(ent['eps']), ent.get('floor'), ent.get('baseline'),
+              dict(ent['pending']))
     ent['eps'] |= cand_eps
+    if landed:
+        # 库存认到即落地，销等待状态
+        for x in cand_eps:
+            ent['pending'].pop(x, None)
+    elif transferred_at:
+        # 转存成功记账带时间戳：库存未认到前是「等待落地」，
+        # 宽限内不撤销、不挂缺口、不重复转同集同画质
+        for x in cand_eps:
+            ent['pending'][x] = max(
+                float(transferred_at), ent['pending'].get(x, 0))
     if 1 in ent['eps']:
         ent['baseline'] = True
         ent['floor'] = 0
     changed = before != (set(ent['eps']), ent.get('floor'),
-                         ent.get('baseline'))
+                         ent.get('baseline'), dict(ent['pending']))
     if changed:
         try:
             _save_episodes(context, episodes)
@@ -1537,7 +1588,8 @@ def _all_segments_blocked(info, text, sub, stopped, auto_stop):
 
 def _record_segments(context, episodes, have, progress, complete,
                      quality, sid, target, info, text,
-                     cand_by_season, qual=None, source=''):
+                     cand_by_season, qual=None, source='',
+                     transferred_at=None):
     """转存成功逐分段记账：进度/集数集合/完结标记/画质基准
     各季分开，跨季合包 S01、S02 都记，不串账。"""
     segs = _segments_of(info, text)
@@ -1561,7 +1613,7 @@ def _record_segments(context, episodes, have, progress, complete,
         _record_episodes(
             context, episodes, key,
             cand_by_season.get(season) or set(),
-            stock_floor=before)
+            stock_floor=before, transferred_at=transferred_at)
         if qual and (qual.get('res') or qual.get('tag')
                      or qual.get('size') or info.get('movie')):
             _record_quality(
@@ -2095,7 +2147,8 @@ def _inventory_eps(subs, bases=None):
     return found
 
 
-def _merge_inventory(context, subs, have, episodes, progress=None):
+def _merge_inventory(context, subs, have, episodes, progress=None,
+                     now=None):
     """库存同步：真实库存集数并入 have/episodes（及 progress 落盘），
     进度与下次更新以库存为准；集数集合最大值也并入 have，防卡片
     进度只认进度桶、漏了集数集合里已有的集（如已到E33显30）。"""
@@ -2137,30 +2190,45 @@ def _merge_inventory(context, subs, have, episodes, progress=None):
                 before = have.get(key, 0)
                 have[key] = max(before, max(eps))
                 _record_episodes(context, episodes, key, set(eps),
-                                 stock_floor=before)
+                                 stock_floor=before, landed=True)
                 if progress is not None and \
                         max(eps) > progress.get(key, 0):
                     progress[key] = max(eps)
                     dirty = True
                 # 库存对账（防虚标/未落地包漏集）：已记账转存但
-                # 库存里没有、且低于库存最新集的集，说明转存回执
-                # 成功却没真正入库（如标题写31-36集实际只落地
-                # E33），撤销记账挂回缺口账本，下轮优先补，不许
-                # 进度跳过未入库集静默漏掉。高于库存最新集的记账
-                # 保留（可能还在整理/未播，不误杀）。
+                # 库存里没有、且低于库存最新集的集，超等待落地
+                # 宽限（2小时）仍未落地才撤销记账挂回缺口优先补
+                # （如标题写31-36集实际只落地E33），不许静默漏
+                # 集；宽限内是115异步物化等待中，不撤销不挂缺口
+                # 不重复转。旧账无时间戳按超宽限处理。高于库存
+                # 最新集的记账保留（可能还在整理/未播，不误杀）。
+                import time as _time
+                _now = _time.time() if now is None else now
                 _top = max(eps)
                 _buckets = [season] + ([None] if season == 1 else [])
+                # 落地销等待：跨桶（季未知桶记的集库存认到也销）
+                for _bk in _buckets:
+                    _be = episodes.get(_have_key(sub.get('id'), t, _bk))
+                    if isinstance(_be, dict):
+                        for _e in eps:
+                            (_be.get('pending') or {}).pop(_e, None)
                 _reconciled = False
                 for _bucket in _buckets:
                     _bkey = _have_key(sub.get('id'), t, _bucket)
                     _ent = episodes.get(_bkey)
                     if not isinstance(_ent, dict):
                         continue
+                    _pend = _ent.setdefault('pending', {})
                     _false = {e for e in _ent.get('eps') or []
                               if e and e != COMPLETE_UNKNOWN_EP
-                              and e < _top and e not in eps}
+                              and e < _top and e not in eps
+                              and not (_pend.get(e) and
+                                       _now - float(_pend[e])
+                                       <= LANDING_GRACE_SECONDS)}
                     if _false:
                         _ent['eps'] = set(_ent.get('eps') or []) - _false
+                        for e in _false:
+                            _pend.pop(e, None)
                         _reconciled = True
                 if _reconciled:
                     try:
@@ -3987,7 +4055,10 @@ def chase_fix(params, context=None):
                 quality, c['subscription_id'], _tgt_c, info,
                 _txt_c, _eps_c, qual=_q,
                 source=_source_label(
-                    (c.get('candidate') or {}).get('source')))
+                    (c.get('candidate') or {}).get('source')),
+                transferred_at=_parse_at(
+                    c.get('transferred_at')
+                    or c.get('updated_at')))
             progress_dirty = progress_dirty or _pd
             complete_dirty = complete_dirty or _cd
     # 栖影账本：本插件经栖影转存过的集数并入已有集数，跨来源去重
@@ -4031,7 +4102,8 @@ def chase_fix(params, context=None):
                               and _lep != COMPLETE_UNKNOWN_EP
                               and _lseason == _season_key(
                                   ent.get('season')) else set()),
-                    stock_floor=progress.get(key, 0))
+                    stock_floor=progress.get(key, 0),
+                    transferred_at=ent.get('at'))
     # 盘搜账本已转集数并入集合（分类前，跨来源补缺口去重）
     pansou_ledger_path = data_dir / 'pansou_ledger.json'
     try:
@@ -4059,7 +4131,8 @@ def chase_fix(params, context=None):
                               and _pep != COMPLETE_UNKNOWN_EP
                               and _pseason == _season_key(
                                   ent.get('season')) else set()),
-                    stock_floor=progress.get(key, 0))
+                    stock_floor=progress.get(key, 0),
+                    transferred_at=ent.get('at'))
     # 聚影账本已转集数并入集合（分类前，跨来源补缺口去重）
     juying_ledger_path = data_dir / 'juying_ledger.json'
     try:
@@ -4087,7 +4160,8 @@ def chase_fix(params, context=None):
                               and _jep != COMPLETE_UNKNOWN_EP
                               and _jseason == _season_key(
                                   ent.get('season')) else set()),
-                    stock_floor=progress.get(key, 0))
+                    stock_floor=progress.get(key, 0),
+                    transferred_at=ent.get('at'))
     # 真实库存同步：分享库+网盘侧 strm 已入库集并入进度/集数，
     # 外部入库（手动转存等）不再被当新集重复转花积分
     _merge_inventory(context, subs, have, episodes, progress=progress)
@@ -4623,7 +4697,8 @@ def chase_fix(params, context=None):
                 context, episodes, have, progress, complete,
                 quality, sid, target, ent['info'], _txt_ent,
                 ent.get('cand_eps') or {}, qual=ent['qual'],
-                source=ent['source_label'])
+                source=ent['source_label'],
+                transferred_at=_time.time())
             if ent['kind'] in ('pansou', 'juying'):
                 _led = (pansou_ledger if ent['kind'] == 'pansou'
                         else juying_ledger)
@@ -4985,7 +5060,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             quality, sid, target,
             info or {'season': season, 'start': None, 'end': e,
                      'is_complete': _comp_unknown},
-            text, _eps_by_season, qual=qual, source='栖影')
+            text, _eps_by_season, qual=qual, source='栖影',
+            transferred_at=time.time())
         stop_txt = ''
         if info is not None and _stop_segments(
                 context, stopped, sid, sub, info, text, episodes,
@@ -6071,7 +6147,8 @@ def _list_subs(params, context):
                                   and _lep != COMPLETE_UNKNOWN_EP
                                   and _lseason == _season_key(
                                       ent.get('season')) else set()),
-                        stock_floor=_progress0.get(key, 0))
+                        stock_floor=_progress0.get(key, 0),
+                        transferred_at=ent.get('at'))
     _merge_inventory(context, subs, have, episodes)
     if _complete_auto_stop(params):
         # 存量已转全集从严派生（缺口未补齐不停止）；
@@ -6159,6 +6236,9 @@ def _list_subs(params, context):
                             'missing_eps': sorted(_gap_eps(
                                 episodes, s['id'], t, have_season,
                                 have_ep))[:20],
+                            'waiting_eps': sorted(_waiting_eps(
+                                episodes, s['id'], t,
+                                have_season))[:20],
                             'have_season': have_season,
                             'have_seasons': {str(k): v for k, v
                                              in seasons.items()},
