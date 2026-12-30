@@ -2,6 +2,9 @@
   "author": "β",
   "description": "栖影资源检索转存与每日自动签到。",
   "entry": "plugin.py",
+  "heartbeat": {
+    "cron": "*/5 * * * *"
+  },
   "id": "ttd-hdhaven",
   "inputs": [
     {
@@ -127,6 +130,12 @@
         "logout": true,
         "status": true
       },
+      "commands": [
+        {
+          "command": "hdhaven",
+          "label": "栖影搜索"
+        }
+      ],
       "default_message_limits": {
         "daily": 500,
         "single": 10
@@ -142,17 +151,84 @@
         "www.hdhaven.com/resources/*",
         "www.hdhaven.com/media/*"
       ],
-      "resolve": true,
-      "commands": [
-        {
-          "command": "hdhaven",
-          "label": "栖影搜索"
-        }
-      ]
+      "resolve": true
     }
   ],
   "name": "栖影 HDHaven",
   "schema_version": 1,
+  "settings_section": {
+    "description": "每日自动签到（北京时间）与资源开关；令牌在「我的插件 → 栖影」填。",
+    "fields": [
+      "auto_checkin",
+      "checkin_mode",
+      "checkin_time",
+      "notify_checkin",
+      "enable_115",
+      "enable_guangya",
+      "enable_ed2k",
+      "enable_magnet",
+      "ed2k_target"
+    ],
+    "title": "栖影签到与资源",
+    "ui": {
+      "columns": 2,
+      "components": [
+        {
+          "name": "auto_checkin",
+          "type": "field"
+        },
+        {
+          "name": "checkin_mode",
+          "type": "field"
+        },
+        {
+          "name": "checkin_time",
+          "type": "field"
+        },
+        {
+          "name": "notify_checkin",
+          "type": "field"
+        },
+        {
+          "name": "enable_115",
+          "type": "field"
+        },
+        {
+          "name": "enable_guangya",
+          "type": "field"
+        },
+        {
+          "name": "enable_ed2k",
+          "type": "field"
+        },
+        {
+          "name": "enable_magnet",
+          "type": "field"
+        },
+        {
+          "name": "ed2k_target",
+          "type": "field"
+        }
+      ],
+      "layout": "grid"
+    }
+  },
+  "sidebar": {
+    "actions": [
+      "get_settings",
+      "save_settings",
+      "test",
+      "checkin",
+      "notify_test"
+    ],
+    "group": "影视发现",
+    "icon": "🔍",
+    "label": "栖影资源",
+    "order": 12,
+    "page_css": "page.css",
+    "page_html": "page.html",
+    "page_js": "page.js"
+  },
   "timeout": 120,
   "ui": {
     "components": [
@@ -160,7 +236,7 @@
         "style": {
           "tone": "warning"
         },
-        "text": "签到设置在影视探索「基础配置」栖影设置卡，也可在这里改。",
+        "text": "签到设置也在基础配置栖影设置卡。",
         "type": "alert"
       },
       {
@@ -251,8 +327,8 @@
         "type": "divider"
       },
       {
-        "type": "text",
-        "text": "令牌配置一次基本不改，在实用工具这里填。"
+        "text": "令牌配置一次基本不改，在实用工具这里填。",
+        "type": "text"
       },
       {
         "name": "ttd_token",
@@ -269,77 +345,5 @@
     ],
     "layout": "stack"
   },
-  "version": "0.7.28",
-  "sidebar": {
-    "actions": [
-      "get_settings"
-    ],
-    "group": "影视发现",
-    "icon": "🔍",
-    "label": "栖影资源",
-    "order": 12,
-    "page_css": "page.css",
-    "page_html": "page.html",
-    "page_js": "page.js"
-  },
-  "settings_section": {
-    "title": "栖影签到与资源",
-    "description": "每日自动签到（北京时间）与资源开关；令牌在「我的插件 → 栖影」填。",
-    "fields": [
-      "auto_checkin",
-      "checkin_mode",
-      "checkin_time",
-      "notify_checkin",
-      "enable_115",
-      "enable_guangya",
-      "enable_ed2k",
-      "enable_magnet",
-      "ed2k_target"
-    ],
-    "ui": {
-      "layout": "grid",
-      "columns": 2,
-      "components": [
-        {
-          "type": "field",
-          "name": "auto_checkin"
-        },
-        {
-          "type": "field",
-          "name": "checkin_mode"
-        },
-        {
-          "type": "field",
-          "name": "checkin_time"
-        },
-        {
-          "type": "field",
-          "name": "notify_checkin"
-        },
-        {
-          "type": "field",
-          "name": "enable_115"
-        },
-        {
-          "type": "field",
-          "name": "enable_guangya"
-        },
-        {
-          "type": "field",
-          "name": "enable_ed2k"
-        },
-        {
-          "type": "field",
-          "name": "enable_magnet"
-        },
-        {
-          "type": "field",
-          "name": "ed2k_target"
-        }
-      ]
-    }
-  },
-  "heartbeat": {
-    "cron": "*/5 * * * *"
-  }
+  "version": "0.7.29"
 }

@@ -1,6 +1,6 @@
 <div class="sp">
   <header class="sp-head">
-    <div class="sp-head-main"><h1>栖影资源</h1><p id="sp-head-sub">签到与资源开关在设置里改。</p></div>
+    <div class="sp-head-main"><h1>栖影资源</h1><p id="sp-head-sub">签到与资源开关在下方设置里改。</p></div>
     <span id="sp-auth-pill" class="sp-pill" hidden></span>
   </header>
   <div id="sp-kpis" class="sp-kpis" hidden></div>
@@ -16,7 +16,15 @@
       <div id="sp-status" class="sp-status" hidden></div>
     </section>
   </div>
-  <div class="sp-actions"><button type="button" id="sp-open-settings" class="sp-btn primary">打开栖影设置</button><button type="button" id="sp-refresh" class="sp-btn">刷新状态</button></div>
-  <p class="sp-hint">心跳每 5 分钟自动跑；机器人搜片发 <code>/hdhaven 片名</code>，只查价、点选才解锁。</p>
   <div id="sp-banner" class="sp-banner" hidden></div>
+  <div class="sp-actions" id="sp-actions"><button type="button" id="sp-refresh" class="sp-btn">刷新状态</button></div>
+  <div id="sp-result" class="sp-result" hidden></div>
+  <details class="sp-config" id="sp-config">
+    <summary>设置（资源 / 签到开关）</summary>
+    <div class="sp-card" id="sp-form"></div>
+    <div class="sp-btns" id="sp-btns">
+      <button type="button" id="sp-save" class="sp-btn primary">保存设置</button>
+    </div>
+  </details>
+  <p class="sp-hint">心跳每 5 分钟自动跑；机器人搜片发 <code>/hdhaven 片名</code>，只查价、点选才解锁。令牌在实用工具填。</p>
 </div>

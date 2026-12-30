@@ -43,7 +43,7 @@ class TokenField(unittest.TestCase):
         html = (ROOT / "page.html").read_text(encoding="utf-8")
         js = (ROOT / "page.js").read_text(encoding="utf-8")
         self.assertNotIn("ttd_token", html + js)  # 侧栏不重复映射令牌配置
-        self.assertNotIn("save_settings", js)
+        self.assertIn("save_settings", js)  # v0.7.29 侧栏设置区
 
     def test_no_fake_mask_anywhere(self):
         for f in ("plugin.json", "page.html", "page.js"):
@@ -102,7 +102,7 @@ class SidebarExpandRefresh(unittest.TestCase):
     def test_details_preserves_open_and_no_flash(self):
         self.assertIn("sp-selfcheck", self.js)
         self.assertIn("wasOpen", self.js)          # 展开状态保留
-        self.assertIn("if (!loaded) banner", self.js)  # 刷新不闪空
+        self.assertIn("if (!refresh)", self.js)  # 刷新不闪空
         self.assertIn("sp-refresh", self.html)
         self.assertNotIn("setInterval", self.js)   # 无自动刷新闪折叠
 

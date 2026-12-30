@@ -116,7 +116,7 @@ class PanelFrontend(unittest.TestCase):
 
     def test_no_token_mapping_no_autorefresh_fullwidth(self):
         self.assertNotIn("ttd_token", self.html + self.js)
-        self.assertNotIn("save_settings", self.js)
+        self.assertIn("save_settings", self.js)  # v0.7.29 侧栏设置区
         self.assertNotIn("setInterval", self.js)
         self.assertIn("max-width:none", self.css)   # 全屏不回框
         self.assertIn("wasOpen", self.js)           # 自检展开保留

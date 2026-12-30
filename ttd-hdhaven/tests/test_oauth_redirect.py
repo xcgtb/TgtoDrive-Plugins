@@ -42,7 +42,7 @@ if __name__ == "__main__":
 
 
 class TestSidebarNoDuplicateSettings(unittest.TestCase):
-    def test_checkin_in_basic_and_sidebar_no_form(self):
+    def test_checkin_in_basic_and_sidebar_form(self):
         manifest = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
         names = {i["name"] for i in manifest["inputs"]}
         self.assertTrue({"auto_checkin", "checkin_mode", "checkin_time",
@@ -54,13 +54,16 @@ class TestSidebarNoDuplicateSettings(unittest.TestCase):
                          {"normal", "gamble"})
         buttons = json.dumps(manifest["ui"], ensure_ascii=False)
         self.assertIn("立即签到", buttons)
-        self.assertEqual(manifest["sidebar"]["actions"], ["get_settings"])
+        self.assertEqual(manifest["sidebar"]["actions"],
+                         ["get_settings", "save_settings", "test",
+                          "checkin", "notify_test"])
         page = (ROOT / "page.js").read_text(encoding="utf-8")
-        self.assertIn('"fields": []', page)
-        self.assertNotIn("save_settings", page)
+        self.assertIn("save_settings", page)
+        self.assertNotIn('"name": "ttd_token"', page)  # 令牌不进侧栏表单
         html = (ROOT / "page.html").read_text(encoding="utf-8")
-        self.assertNotIn("sp-save", html)
-        self.assertNotIn("sp-form", html)
+        self.assertIn("sp-save", html)
+        self.assertIn("sp-form", html)
+        self.assertIn("sp-config", html)
         # v0.7.15：基础配置只有登录，签到设置在我的插件且 ui 置顶
         comps = manifest["ui"]["components"]
         self.assertIn("基础配置", comps[0]["text"])  # v0.7.17 设置卡
@@ -73,8 +76,7 @@ class TestSidebarNoDuplicateSettings(unittest.TestCase):
         self.assertEqual([c.get("name") for c in comps[2]["children"]],
                          ["auto_checkin", "checkin_mode", "checkin_time",
                           "notify_checkin"])
-        self.assertIn("sp-open-settings", html)
-        self.assertIn("openSettings", page)
+        self.assertIn("sp-refresh", html)
 
 
 class OAuthPendingPerStateTest(unittest.TestCase):

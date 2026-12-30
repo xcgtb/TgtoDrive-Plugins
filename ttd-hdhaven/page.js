@@ -1,13 +1,73 @@
 'use strict';
-const CONFIG = {"fields": [], "buttons": []};
+const CONFIG = {
+  "fields": [
+    {"name": "enable_115", "label": "115 资源", "type": "boolean"},
+    {"name": "enable_guangya", "label": "光鸭资源", "type": "boolean"},
+    {"name": "enable_magnet", "label": "磁力资源", "type": "boolean",
+     "help": "解锁后离线。"},
+    {"name": "enable_ed2k", "label": "ED2K 资源", "type": "boolean",
+     "help": "解锁后离线。"},
+    {"name": "ed2k_target", "label": "离线目标网盘", "type": "select",
+     "help": "ED2K/磁力离线目标。",
+     "options": [{"label": "115", "value": "115"},
+                 {"label": "光鸭", "value": "guangya"}]},
+    {"name": "auto_checkin", "label": "每日自动签到", "type": "boolean",
+     "help": "到点自动签，心跳每 5 分钟检查。"},
+    {"name": "checkin_mode", "label": "签到方式", "type": "select",
+     "help": "赌狗随机倍数，可能扣分。",
+     "options": [{"label": "普通", "value": "normal"},
+                 {"label": "赌狗", "value": "gamble"}]},
+    {"name": "checkin_time", "label": "签到时间", "type": "text",
+     "help": "北京时间，HH:MM。", "validate": "hhmm", "placeholder": "00:05"},
+    {"name": "notify_checkin", "label": "签到通知", "type": "boolean",
+     "help": "签到后推送，需填令牌。"}
+  ],
+  "buttons": [
+    {"action": "test", "label": "测试连接", "saveFirst": true},
+    {"action": "checkin", "label": "立即签到", "saveFirst": true},
+    {"action": "notify_test", "label": "通知测试", "saveFirst": true}
+  ]
+};
 const root = TTD.root;
 const $ = (s) => root.querySelector(s);
-const esc = (x) => String(x == null ? '' : x).replace(/[&<>"']/g, (k) =>
-  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[k]));
-function banner(msg, cls) {
+const esc = (x) => String(x == null ? '' : x).replace(/[&<>\"']/g, (k) =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', "'": '&#39;' }[k]));
+let chain = Promise.resolve();
+let baseline = null;
+let loaded = false;
+let loadFailed = false;
+let busyFlag = false;
+let busyBtn = null;
+let attempted = false;
+let bannerTimer = null;
+let formRendered = false;
+let configOpen = false; // 设置展开状态：刷新不折叠、不闪
+const touched = new Set();
+function call(action, payload) {
+  const run = async () => {
+    for (let i = 0; ; i++) {
+      try { return await TTD.call(action, payload); }
+      catch (e) {
+        const msg = String((e && e.message) || e || '');
+        if (/正在处理其他操作|稍后重试|busy/i.test(msg) && i < 20) {
+          await new Promise((r) => setTimeout(r, 1500)); continue;
+        }
+        if (/正在处理其他操作/.test(msg)) throw new Error('上一项还在处理中，请稍等几秒再试');
+        throw e;
+      }
+    }
+  };
+  const p = chain.then(run, run);
+  chain = p.catch(() => {});
+  return p;
+}
+function banner(msg, cls, autoHide) {
   const el = $('#sp-banner');
+  if (!el) return;
+  if (bannerTimer) { clearTimeout(bannerTimer); bannerTimer = null; }
   el.hidden = !msg; el.textContent = msg || '';
   el.className = 'sp-banner' + (cls ? ' ' + cls : '');
+  if (msg && autoHide) bannerTimer = setTimeout(() => { el.hidden = true; }, 2600);
 }
 function checkinSummary(v) {
   if (!v) return '';
@@ -38,12 +98,10 @@ function renderPanel(p, values, lines) {
   pill.className = 'sp-pill ' + (p.authorized ? 'ok' : 'warn');
   const sub = $('#sp-head-sub');
   const who = [p.nickname, p.level].filter(Boolean).join(' · ');
-  sub.textContent = who || '签到与资源开关在设置里改。';
-
+  sub.textContent = who || '签到与资源开关在下方设置里改。';
   const c = p.checkin || {};
   const q = p.quota || {};
   const cards = [];
-  // 签到卡：已签显示连续天数（仅最近签到时，防过期数据冒充），未签显示计划
   let checkinSub;
   if (c.done) {
     checkinSub = (c.streak ? '连续 ' + c.streak + ' 天 · ' : '') +
@@ -58,7 +116,6 @@ function renderPanel(p, values, lines) {
   }
   cards.push(kpi('今日签到', c.done ? '已签' : '未签', checkinSub,
     c.done ? 'ok' : ''));
-  // 额度卡：本地计数/已知上限，进度条按真实比例
   let bar = '', quotaSub = '零点重置 · 检索/详情/解锁计数';
   if (q.limit) {
     const pct = Math.min(100, Math.round((q.used || 0) / q.limit * 100));
@@ -71,13 +128,11 @@ function renderPanel(p, values, lines) {
   cards.push(kpi('今日额度',
     fmtNum(q.used) + (q.limit ? ' / ' + fmtNum(q.limit) : ''),
     quotaSub, q.exceeded ? 'warn' : '', bar));
-  // 积分卡：/me 缓存值，标注同步时间，不冒充实时
   cards.push(kpi('积分余额',
     p.points == null ? '未同步' : fmtNum(p.points),
     p.points == null ? '基础配置刷新账号后显示'
       : (p.account_at ? '账号数据 ' + fmtClock(p.account_at) + ' 同步' : '账号缓存'),
     ''));
-  // 心跳卡：上次定时动作距今
   let hbValue = '未跑', hbSub = '启用后每 5 分钟自动跑', hbCls = '';
   if (p.heartbeat_at) {
     const mins = Math.max(0, Math.floor(Date.now() / 1000 - p.heartbeat_at) / 60 | 0);
@@ -89,19 +144,15 @@ function renderPanel(p, values, lines) {
   const kpis = $('#sp-kpis');
   kpis.innerHTML = cards.join('');
   kpis.hidden = false;
-
-  // 资源 chips：按实际开关亮/灭
   const res = p.resources || [];
   $('#sp-resources').innerHTML = res.map((r) =>
     '<span class="sp-chip' + (r.on ? ' on' : '') + '"><i></i>' +
     esc(r.label) + '</span>').join('');
   const offlineOn = res.some((r) => r.on && (r.label === 'ED2K' || r.label === '磁力'));
   $('#sp-res-note').textContent = !res.some((r) => r.on)
-    ? '全部关闭，去设置开启。'
+    ? '全部关闭，在下方设置开启。'
     : (offlineOn ? 'ED2K/磁力离线到 ' + (p.offline_target || '115') + '。' : '');
   $('#sp-res-panel').hidden = !res.length;
-
-  // 状态行：授权/令牌标注/通知 + 定时自检折叠（展开保留）
   const rows = [
     ['栖影授权', p.authorized ? '已授权' : '未授权，去基础配置登录', p.authorized],
     ['OpenAPI 令牌', p.token_saved ? '已保存（仅签到通知用）'
@@ -117,7 +168,7 @@ function renderPanel(p, values, lines) {
   const self = (lines || []).filter((s) => s.indexOf('定时自检') === 0);
   if (self.length) {
     const prev = $('#sp-selfcheck');
-    const wasOpen = prev ? prev.open : true;  // 展开状态保留，刷新不折叠
+    const wasOpen = prev ? prev.open : true;
     html += '<details id="sp-selfcheck" class="sp-details"' +
       (wasOpen ? ' open' : '') + '><summary>定时自检</summary>' +
       self.map((s) => '<div>' + esc(s) + '</div>').join('') + '</details>';
@@ -125,13 +176,11 @@ function renderPanel(p, values, lines) {
   const el = $('#sp-status');
   el.innerHTML = html;
   el.hidden = false;
-
   const sum = $('#sp-checkin');
   sum.textContent = checkinSummary(values);
   sum.hidden = !sum.textContent;
 }
 function renderStatus(lines) {
-  // 旧后端无 panel 时的兜底：原样列状态行
   const el = $('#sp-status');
   const prev = $('#sp-selfcheck');
   const wasOpen = prev ? prev.open : true;
@@ -146,11 +195,133 @@ function renderStatus(lines) {
   el.innerHTML = html;
   el.hidden = !lines.length;
 }
-let loaded = false;
-async function load() {
-  if (!loaded) banner('正在加载状态…');  // 刷新时保留旧内容，不闪空
+function fieldHtml(f, values) {
+  const v = values[f.name];
+  const help = f.help ? '<div class="help">' + esc(f.help) + '</div>' : '';
+  const error = '<div class="sp-error" id="err-' + f.name + '" hidden></div>';
+  if (f.type === 'boolean') {
+    return '<div class="sp-field sp-switch" data-field="' + f.name + '"><div>' +
+      '<label for="f-' + f.name + '">' + esc(f.label) + '</label>' + help + '</div>' +
+      '<label class="sp-toggle"><input type="checkbox" id="f-' + f.name + '"' +
+      (v ? ' checked' : '') + '><span class="sp-track"><span class="sp-thumb"></span></span></label></div>';
+  }
+  let input;
+  if (f.type === 'select' && f.options.length <= 3) {
+    input = '<input type="hidden" id="f-' + f.name + '" value="' + esc(v == null ? '' : v) + '">' +
+      '<div class="sp-seg" role="radiogroup" aria-label="' + esc(f.label) + '">' +
+      f.options.map((o) => {
+        const on = String(v) === String(o.value);
+        return '<button type="button" class="sp-seg-btn' + (on ? ' active' : '') +
+          '" data-seg="' + f.name + '" data-value="' + esc(o.value) +
+          '" role="radio" aria-checked="' + (on ? 'true' : 'false') + '">' +
+          esc(o.label) + '</button>';
+      }).join('') + '</div>';
+  } else {
+    input = '<input type="text" id="f-' + f.name + '"' +
+      (f.placeholder ? ' placeholder="' + esc(f.placeholder) + '"' : '') +
+      ' value="' + esc(v == null ? '' : v) + '">';
+  }
+  return '<div class="sp-field" data-field="' + f.name + '"><label for="f-' + f.name + '">' +
+    esc(f.label) + '</label>' + input + help + error + '</div>';
+}
+function collect() {
+  const out = {};
+  for (const f of CONFIG.fields) {
+    const el = $('#f-' + f.name);
+    if (!el) continue;
+    out[f.name] = f.type === 'boolean' ? el.checked : el.value;
+  }
+  return out;
+}
+function snapshot() { return JSON.stringify(collect()); }
+function isDirty() { return baseline !== null && snapshot() !== baseline; }
+function fieldError(f) {
+  const el = $('#f-' + f.name);
+  if (!el || f.type === 'boolean') return '';
+  const raw = el.value == null ? '' : String(el.value);
+  if (f.validate === 'hhmm' && !/^([01]?\d|2[0-3]):[0-5]\d$/.test(raw.trim())) {
+    return '签到时间填 HH:MM，如 00:05';
+  }
+  if (f.type === 'select' && f.options &&
+      !f.options.some((o) => String(o.value) === raw)) return '请选择' + f.label;
+  return '';
+}
+function firstError() {
+  for (const f of CONFIG.fields) {
+    const msg = fieldError(f);
+    if (msg) return { name: f.name, msg: msg };
+  }
+  return null;
+}
+function renderErrors() {
+  for (const f of CONFIG.fields) {
+    const msg = fieldError(f);
+    const show = !!msg && (attempted || touched.has(f.name));
+    const err = $('#err-' + f.name);
+    if (err) { err.hidden = !show; err.textContent = show ? msg : ''; }
+    const wrap = root.querySelector('[data-field="' + f.name + '"]');
+    if (wrap) wrap.classList.toggle('invalid', show);
+  }
+}
+function focusField(name) {
+  let el = $('#f-' + name);
+  if (el && el.type === 'hidden') el = root.querySelector('[data-seg="' + name + '"]');
+  if (!el) return;
+  try { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { /* 忽略 */ }
+  el.focus({ preventScroll: true });
+}
+function validate(focus) {
+  if (focus) attempted = true;
+  renderErrors();
+  const err = firstError();
+  if (err && focus) { focusField(err.name); refreshSaveBar(); }
+  return err;
+}
+function refreshSaveBar() {
+  const btn = $('#sp-save');
+  if (!btn) return;
+  let hint = $('#sp-save-hint');
+  if (!hint) {
+    hint = document.createElement('span');
+    hint.id = 'sp-save-hint'; hint.className = 'sp-save-hint';
+    $('#sp-btns').prepend(hint);
+  }
+  renderErrors();
+  const err = loaded ? firstError() : null;
+  let text, hintText = '', hintCls = '';
+  if (loadFailed) text = '加载失败';
+  else if (!loaded) text = '加载中…';
+  else if (err) { text = '保存改动'; hintText = err.msg; hintCls = ' err'; }
+  else if (isDirty()) { text = '保存改动'; hintText = '有未保存改动'; }
+  else text = '已保存';
+  if (btn !== busyBtn) btn.textContent = text;
+  btn.disabled = busyFlag || !loaded || loadFailed || (!err && !isDirty());
+  hint.textContent = hintText;
+  hint.className = 'sp-save-hint' + hintCls;
+}
+function applyValues(values) {
+  for (const f of CONFIG.fields) {
+    const el = $('#f-' + f.name);
+    if (!el || !(f.name in values)) continue;
+    if (f.type === 'boolean') el.checked = !!values[f.name];
+    else if (f.type === 'select') selectSegment(f.name, String(values[f.name]), false);
+    else if (root.activeElement !== el) el.value = values[f.name] == null ? '' : values[f.name];
+  }
+}
+async function load(silent) {
+  const refresh = !!(silent && formRendered);
+  if (!refresh) { loaded = false; loadFailed = false; refreshSaveBar(); banner('正在加载状态…'); }
   try {
-    const r = await TTD.call('get_settings');
+    const r = await call('get_settings');
+    if (!formRendered) {
+      $('#sp-form').innerHTML = CONFIG.fields.map((f) =>
+        fieldHtml(f, r.values || {})).join('');
+      formRendered = true;
+    } else if (!isDirty()) {
+      applyValues(r.values || {});
+    }
+    baseline = snapshot(); touched.clear(); attempted = false;
+    loaded = true; loadFailed = false;
     if (r.panel) renderPanel(r.panel, r.values, r.status || []);
     else {
       renderStatus(r.status || []);
@@ -158,15 +329,108 @@ async function load() {
       sum.textContent = checkinSummary(r.values);
       sum.hidden = !sum.textContent;
     }
-    loaded = true;
-    banner('');
-  } catch (e) { banner('加载失败：' + ((e && e.message) || e), 'err'); }
+    const cfg = $('#sp-config');
+    if (cfg && cfg.open !== configOpen) cfg.open = configOpen;
+    if (!refresh) banner('');
+    refreshSaveBar();
+    return true;
+  } catch (e) {
+    if (!refresh) {
+      loadFailed = true; refreshSaveBar();
+      banner('加载失败：' + ((e && e.message) || e), 'err');
+    }
+    return false;
+  }
 }
-load();
-const refreshBtn = $('#sp-refresh');
-if (refreshBtn) refreshBtn.addEventListener('click', load);
-const openBtn = $('#sp-open-settings');
-if (openBtn) openBtn.addEventListener('click', () => {
-  if (typeof TTD.openSettings === 'function') TTD.openSettings();
-  else banner('请到「实用工具 → 我的插件 → 栖影」改签到设置。', 'err');
+async function save() {
+  const err = validate(true);
+  if (err) {
+    const e = new Error(err.msg); e.isValidation = true; throw e;
+  }
+  const r = await call('save_settings', collect());
+  baseline = snapshot(); attempted = false;
+  banner(r.message || '设置已保存', 'ok', true);
+  refreshSaveBar();
+  await load(true); // KPI/chips/概览按新设置原地刷新，展开不折叠
+  return r;
+}
+function busy(btn, on) {
+  busyFlag = on; busyBtn = on ? btn : null;
+  root.querySelectorAll('.sp-btn').forEach((b) => { b.disabled = on; });
+  if (btn && on) { btn.dataset.old = btn.textContent; btn.textContent = '处理中…'; }
+  if (btn && !on && btn.dataset.old) {
+    btn.textContent = btn.dataset.old; delete btn.dataset.old;
+  }
+  refreshSaveBar();
+}
+function selectSegment(name, value, focusBtn) {
+  const el = $('#f-' + name);
+  if (!el) return;
+  el.value = value; touched.add(name);
+  root.querySelectorAll('[data-seg="' + name + '"]').forEach((b) => {
+    const on = b.dataset.value === value;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-checked', on ? 'true' : 'false');
+    if (on && focusBtn) b.focus();
+  });
+  refreshSaveBar();
+}
+function showResult(r) {
+  const el = $('#sp-result');
+  if (!r || !r.message) { el.hidden = true; return; }
+  el.textContent = r.message;
+  el.hidden = false;
+}
+const form = $('#sp-form');
+function onFieldEvent(ev) {
+  const wrap = ev.target.closest && ev.target.closest('[data-field]');
+  if (wrap) touched.add(wrap.dataset.field);
+  refreshSaveBar();
+}
+form.addEventListener('input', onFieldEvent);
+form.addEventListener('change', onFieldEvent);
+form.addEventListener('focusout', onFieldEvent);
+form.addEventListener('click', (ev) => {
+  const seg = ev.target.closest && ev.target.closest('[data-seg]');
+  if (seg) selectSegment(seg.dataset.seg, seg.dataset.value, true);
 });
+form.addEventListener('keydown', (ev) => {
+  const seg = ev.target.closest && ev.target.closest('[data-seg]');
+  if (!seg || ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].indexOf(ev.key) < 0) return;
+  ev.preventDefault();
+  const btns = Array.from(root.querySelectorAll('[data-seg="' + seg.dataset.seg + '"]'));
+  const step = (ev.key === 'ArrowRight' || ev.key === 'ArrowDown') ? 1 : -1;
+  const next = btns[(btns.indexOf(seg) + step + btns.length) % btns.length];
+  selectSegment(seg.dataset.seg, next.dataset.value, true);
+});
+const configBox = $('#sp-config');
+if (configBox) configBox.addEventListener('toggle', () => { configOpen = configBox.open; });
+$('#sp-save').addEventListener('click', async (ev) => {
+  busy(ev.currentTarget, true);
+  try { await save(); }
+  catch (e) {
+    if (!e.isValidation) banner('保存失败：' + ((e && e.message) || e), 'err');
+  } finally { busy(ev.currentTarget, false); }
+});
+CONFIG.buttons.forEach((b) => {
+  const btn = document.createElement('button');
+  btn.type = 'button'; btn.className = 'sp-btn';
+  btn.textContent = b.label;
+  btn.addEventListener('click', async () => {
+    busy(btn, true); banner(''); showResult(null);
+    try {
+      if (b.saveFirst && isDirty()) await save();
+      const r = await call(b.action, collect());
+      showResult(r);
+      banner((r && r.message) || '完成', 'ok');
+      await load(true);
+    } catch (e) {
+      if (!e.isValidation) banner('失败：' + ((e && e.message) || e), 'err');
+    } finally { busy(btn, false); }
+  });
+  $('#sp-actions').insertBefore(btn, $('#sp-refresh'));
+});
+const refreshBtn = $('#sp-refresh');
+if (refreshBtn) refreshBtn.addEventListener('click', () => load());
+refreshSaveBar();
+load();

@@ -31,14 +31,14 @@ class SidebarSlim(unittest.TestCase):
         self.assertEqual(self.html.count("sp-hint"), 1)  # 一句小字
 
     def test_sidebar_status_summary_and_shortcut(self):
-        for token in ("sp-status", "sp-checkin", "sp-open-settings"):
+        for token in ("sp-status", "sp-checkin", "sp-config", "sp-form", "sp-save"):
             self.assertIn(token, self.html)
         self.assertIn("checkinSummary", self.js)
         for field in ("auto_checkin", "checkin_mode", "checkin_time",
                       "notify_checkin"):
             self.assertIn(field, self.js)  # 概览一行读 values
-        self.assertIn("TTD.call('get_settings')", self.js)
-        self.assertNotIn("save_settings", self.js)
+        self.assertIn("call('get_settings')", self.js)
+        self.assertIn("save_settings", self.js)
         self.assertIn(".sp-checkin", self.css)
         self.assertIn("focus-visible", self.css)
 
