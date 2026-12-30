@@ -26,12 +26,12 @@ jobs:
         run: python3 -m pip install "requests>=2.31" "pytest>=8"
       - name: Python tests
         run: |
-          for d in ttd-hdhaven ttd-chase-desk ttd-juying ttd-wheel ttd-share-gate strm-incremental-sync scripts; do
+          # 单独收集每个目录，避免不同插件的同名模块互相覆盖。
+          # pytest 同时运行函数式用例和 unittest.TestCase。
+          for d in ttd-hdhaven ttd-chase-desk ttd-juying ttd-pansou ttd-wheel ttd-share-gate strm-incremental-sync scripts; do
             echo "== $d/tests =="
-            python3 -m unittest discover -s "$d/tests"
+            python3 -m pytest -q "$d/tests"
           done
-          # 盘搜同时使用函数式测试和 unittest，需用 pytest 统一收集。
-          python3 -m pytest -q ttd-pansou/tests
       # APTV 离线检查：刷新模拟测试 + 包内分组/频道/分页完整性（不访问直播源）
       - name: APTV offline tests
         run: |
