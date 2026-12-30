@@ -2202,7 +2202,7 @@ def _tmdb_query(args, source_id):
 
 
 
-def _bot_title(item, query_title):
+def _bot_title(item, query_title, media_type=""):
     """机器人按钮标题：本体已前缀「网盘 · 积分」，这里不重复。
 
     只在资源类型与本体网盘不同（磁力/ED2K 离线到 115 等）时带
@@ -2215,6 +2215,9 @@ def _bot_title(item, query_title):
     host = labels.get(str(item.get("provider") or "")) or ""
     name = re.sub(r"\s+(?:19|20)\d{2}$", "", str(query_title or "栖影资源").strip())[:24]
     bits = []
+    mtype = str(media_type or item.get("media_type") or "").lower()
+    if mtype in ("tv", "series", "电视剧", "剧集"): bits.append("剧集")
+    elif mtype in ("movie", "film", "电影"): bits.append("电影")
     if label != host: bits.append(label)
     if item.get("is_unlocked"): bits.append("已解锁")
     elif item.get("points_known") is False: bits.append("价格未知")
@@ -2247,9 +2250,8 @@ def handle_command(command, args, context):
     context["max_points"] = 0
     params = _ctx_params(None, context)
     try:
-        result = search_resources(
-            _tmdb_query(title, context.get("source_id") or "hdhaven"),
-            params, context)
+        query = _tmdb_query(title, context.get("source_id") or "hdhaven")
+        result = search_resources(query, params, context)
     except HavenError as e:
         if str(e.code or "").upper() in ("UNAUTHORIZED", "HTTP_401",
                                          "HTTP_403"):
@@ -2269,7 +2271,8 @@ def handle_command(command, args, context):
             continue
         seen.add(slug)
         entry = dict(it)
-        entry["title"] = _bot_title(entry, title)
+        entry["title"] = _bot_title(entry, query.get("title") or title,
+                                    query.get("media_type"))
         deduped.append(entry)
     return {"items": deduped[:30]}
 

@@ -1404,7 +1404,7 @@ def _tmdb_query(args, source_id):
 
 
 
-def _bot_title(item, provider, query_title):
+def _bot_title(item, provider, query_title, media_type=""):
     """机器人按钮标题：本体已前缀「网盘 · 0积分」，这里不重复。
 
     只在资源类型与本体网盘不同（磁力/ED2K 离线到 115 等）时带类型。
@@ -1415,7 +1415,12 @@ def _bot_title(item, provider, query_title):
     pan = labels.get(rtype) or labels.get(provider) or "资源"
     name = str(item.get("movie_title") or query_title or "聚影资源").strip()
     name = re.sub(r"\s+(?:19|20)\d{2}$", "", name)[:24]
-    bits = [pan, name] if pan != (labels.get(provider) or "") else [name]
+    bits = []
+    mtype = str(media_type or item.get("media_type") or "").lower()
+    if mtype in ("tv", "series", "电视剧", "剧集"): bits.append("剧集")
+    elif mtype in ("movie", "film", "电影"): bits.append("电影")
+    if pan != (labels.get(provider) or ""): bits.append(pan)
+    bits.append(name)
     text = " ".join(str(item.get(k) or "") for k in ("title", "remark"))
     ep = re.search(r"(?:S\d{1,2})?E\d{1,3}(?:\s*[-~]\s*E?\d{1,3})?|更新至\s*E\d{1,3}|全\d{1,3}集", text, re.I)
     if ep: bits.append(ep.group(0).replace(" ", ""))
@@ -1449,9 +1454,8 @@ def handle_command(command, args, context):
         return {"items": [], "error_code": "unauthorized",
                 "error": KEY_HINT, "message": KEY_HINT, "summary": KEY_HINT}
     try:
-        result = search_resources(
-            _tmdb_query(title, context.get("source_id") or "juying"),
-            params, context, keep_slug=True)
+        query = _tmdb_query(title, context.get("source_id") or "juying")
+        result = search_resources(query, params, context, keep_slug=True)
     except JuyingError as e:
         code = str(e.code or "")
         if code in ("invalid_api_key", "api_key_disabled",
@@ -1499,7 +1503,9 @@ def handle_command(command, args, context):
         entry = {k: v for k, v in it.items()
                  if k not in ("password", "source_url")}
         entry["url"] = it.get("source_url") or url
-        entry["title"] = _bot_title(entry, provider, title)
+        entry["title"] = _bot_title(entry, provider,
+                                    query.get("title") or title,
+                                    query.get("media_type"))
         items.append({**entry, "link_type": "resolve", "slug": slug,
                       "provider": provider, "target_provider": provider,
                       "unlock_points": 0, "points_known": True,
