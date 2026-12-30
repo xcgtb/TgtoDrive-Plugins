@@ -23,9 +23,11 @@
       <button type="button" data-filter="tv">剧集</button>
       <button type="button" data-filter="movie">电影</button>
       <button type="button" data-filter="paused">已暂停</button>
+      <button type="button" id="cd-search-toggle" class="cd-search-toggle" aria-label="查找已订阅作品" aria-expanded="false" title="查找">⌕</button>
     </div>
-    <label class="cd-search"><span aria-hidden="true">⌕</span>
+    <label class="cd-search" id="cd-search-row" hidden><span aria-hidden="true">⌕</span>
       <input id="cd-search" type="search" placeholder="查找已订阅作品" autocomplete="off">
+      <button type="button" id="cd-search-close" class="cd-search-close" aria-label="关闭查找">×</button>
     </label>
   </div>
   <main id="cd-main"><div class="cd-grid cd-skel" role="status" aria-label="正在加载订阅"></div></main>

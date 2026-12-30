@@ -1421,5 +1421,18 @@ $('#cd-search').addEventListener('input', (e) => {
   subQuery = e.target.value || '';
   if (data && tab === 'subs') renderSubs();
 });
+const searchToggle = $('#cd-search-toggle'), searchRow = $('#cd-search-row'), searchInput = $('#cd-search');
+function setSearchOpen(open) {
+  searchRow.hidden = !open;
+  searchToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+  searchToggle.classList.toggle('on', open || !!subQuery);
+  if (open) searchInput.focus();
+}
+searchToggle.addEventListener('click', () => setSearchOpen(searchRow.hidden));
+$('#cd-search-close').addEventListener('click', () => {
+  if (subQuery) { subQuery = ''; searchInput.value = ''; if (data && tab === 'subs') renderSubs(); }
+  setSearchOpen(false);
+});
+searchInput.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('#cd-search-close').click(); });
 
 load();
