@@ -30,6 +30,18 @@ def _episodes(pending_ts=T0):
     }
 
 class LandingGrace(unittest.TestCase):
+    def test_only_unknown_pending_changes_and_survives_reload(self):
+        with tempfile.TemporaryDirectory() as td:
+            _inventory(td, [33])
+            ctx = {'data_dir': td}
+            episodes = _episodes()
+            episodes[26, '115', 1]['eps'] = {33}
+            episodes[26, '115', None].update(eps={33}, pending={33: T0})
+            M._save_episodes(ctx, episodes)
+            with mock.patch.object(M, '_STRM_BASES', (td,)):
+                M._merge_inventory(ctx, [SUB], {}, M._load_episodes(ctx), now=T0 + 30)
+            self.assertEqual(M._load_episodes(ctx)[26, '115', None]['pending'], {})
+
     def test_disk_scope_and_collision(self):
         with tempfile.TemporaryDirectory() as td:
             _inventory(td, [31, 33])

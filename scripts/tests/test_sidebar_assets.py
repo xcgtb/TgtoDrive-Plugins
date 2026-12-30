@@ -8,7 +8,7 @@ from zipfile import ZipFile
 def test_sidebar_icons_and_order():
     root = Path(__file__).resolve().parents[2]
     index = json.loads((root / 'plugins.json').read_text(encoding='utf-8'))
-    orders = set()
+    orders, ids = set(), set()
     for plugin in index['plugins']:
         base = root / plugin['id']
         manifest = json.loads((base / 'plugin.json').read_text(encoding='utf-8'))
@@ -20,6 +20,13 @@ def test_sidebar_icons_and_order():
             asset = entry['icon'].removeprefix('plugin://')
             assert asset in entry['assets']
             data = (base / asset).read_bytes()
-            assert ElementTree.fromstring(data).get('viewBox') == '0 0 48 48'
+            svg = ElementTree.fromstring(data)
+            assert svg.get('viewBox') == '0 0 48 48'
+            for node in svg.iter():
+                if 'id' in node.attrib:
+                    name = node.attrib['id']
+                    assert name not in ids
+                    ids.add(name)
+                    assert ('url(#%s)' % name).encode() in data
             with ZipFile(root / 'releases' / plugin['download_url'].split('/')[-1]) as z:
                 assert z.read(asset).splitlines() == data.splitlines()

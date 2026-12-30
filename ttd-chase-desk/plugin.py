@@ -1,8 +1,9 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.81"
+__version__ = "1.10.82"
 import contextlib
 import fcntl
+import logging
 import hashlib
 import os
 import re
@@ -1614,7 +1615,7 @@ def _record_segments(context, episodes, have, progress, complete,
             context, episodes, key,
             cand_by_season.get(season) or set(),
             stock_floor=before, transferred_at=transferred_at, persist=persist)
-        if qual and (qual.get('res') or qual.get('tag')
+        if persist and qual and (qual.get('res') or qual.get('tag')
                      or qual.get('size') or info.get('movie')):
             _record_quality(
                 context, quality, key,
@@ -1624,12 +1625,12 @@ def _record_segments(context, episodes, have, progress, complete,
                 qual, source,
                 seg['end'] == COMPLETE_UNKNOWN_EP,
                 eps=cand_by_season.get(season) or set())
-    if progress_dirty:
+    if persist and progress_dirty:
         try:
             _save_progress(context, progress)
         except Exception:
             pass
-    if complete_dirty:
+    if persist and complete_dirty:
         try:
             _save_complete(context, complete)
         except Exception:
@@ -1653,7 +1654,7 @@ def _segment_strict(seg, info, text, sub, single):
 
 def _stop_segments(context, stopped, sid, sub, info, text,
                    episodes, target, have, fetch=None,
-                   auto_stop=True):
+                   auto_stop=True, persist=True):
     """转存成功逐分段记停止：该季真全集才停该季，跨季包
     全集字样不误停新季；季未知全集整停先过 TMDB 把关——
     多季未完结不整停（TMDB 明确多季未完结才拦，读不到保持原行为；
@@ -1686,7 +1687,7 @@ def _stop_segments(context, stopped, sid, sub, info, text,
                 continue
         if _mark_stopped(stopped, sid, season, known or None):
             changed = True
-    if changed:
+    if persist and changed:
         try:
             _save_stopped(context, stopped)
         except Exception:
@@ -1820,7 +1821,7 @@ def _card_complete(comp_ep, sub, stopped, have_season, auto_stop=True):
 
 
 def _derive_stopped(context, subs_by_id, cands, stopped,
-                    episodes=None, have=None, fetch=None):
+                    episodes=None, have=None, fetch=None, persist=True):
     """存量派生：已成功转存且从严判定完结的候选逐分段记停止。
     仅标全集未转/转失败/分段包都不记；已知缺口未补齐不算
     完结停止（补齐后下一轮派生再停）；季未知全集整停过
@@ -1841,7 +1842,7 @@ def _derive_stopped(context, subs_by_id, cands, stopped,
                   or sub.get('target_provider') or '115')
         if _stop_segments(context, stopped, sid, sub, info,
                           _candidate_text(cand), episodes, target,
-                          have or {}, fetch=fetch):
+                          have or {}, fetch=fetch, persist=persist):
             changed = True
     return changed
 
@@ -2056,14 +2057,93 @@ _TMDB_DIR_RE = re.compile(r'\{tmdb-(\d+)\}')
 _STRM_EP_RE = re.compile(r'[Ss](\d{1,2})[Ee](\d{1,4})')
 
 
-def _inventory_eps(subs, bases=None):
+_inventory_log = logging.getLogger(__name__)
+
+
+def _inventory_roots(subs, bases, params):
+    """本体的本地 STRM 映射。远端转存路径不能直接当成本地扫描入口。"""
+    roots, reasons = {}, set()
+    providers = ('115', 'guangya', '123')
+
+    def bind(provider, item):
+        if provider not in providers or not isinstance(item, dict):
+            return
+        local = item.get('strm_dir') or item.get('strm_root') or item.get('strm_path')
+        raw = (local or item.get('target_path') or item.get('save_path')
+               or item.get('folder_path') or item.get('path'))
+        if not isinstance(raw, str) or not raw or '\x00' in raw:
+            return
+        root = Path(raw)
+        if not root.is_absolute() or '..' in root.parts or root == Path(root.anchor):
+            return
+        folder = item.get('folder_name')
+        if item.get('strm_dir') and folder:
+            if (not isinstance(folder, str) or Path(folder).name != folder
+                    or folder in ('.', '..')):
+                return
+            root /= folder
+        if any(part in _STRM_SKIP_DIRS for part in root.parts):
+            return
+        # 本体转存目标也可能是网盘内的 /电影 等路径，仅接受库内的本地路径。
+        if not local and not any(b in root.parents for b in bases):
+            return
+        roots.setdefault(root, set()).add(provider)
+
+    for sub in subs:
+        rules = _rules_of(sub)
+        for rule in rules:
+            bind(rule['target_provider'], rule)
+        if len(rules) == 1:
+            bind(rules[0]['target_provider'], sub)
+
+    def get(path):
+        try:
+            result = _page_req(params, path, timeout=1)
+            data = result.get('data') or result
+            if isinstance(data, dict):
+                return data, None
+            return {}, '返回格式异常'
+        except Exception as exc:
+            return {}, type(exc).__name__
+
+    if params and params.get('token'):
+        # 同时查询，服务离线时避免顺序等待四次超时。
+        from concurrent.futures import ThreadPoolExecutor
+        paths = ['/api/media/providers'] + [
+            '/api/manual-strm-groups?provider=' + t for t in providers]
+        with ThreadPoolExecutor(max_workers=len(paths)) as pool:
+            responses = list(pool.map(get, paths))
+        reasons.update(err for _, err in responses if err)
+        transfer = responses[0][0].get('transfer')
+        targets = transfer.get('targets') if isinstance(transfer, dict) else None
+        for provider, (data, _) in zip(providers, responses[1:]):
+            if isinstance(targets, dict):
+                bind(provider, targets.get(provider))
+            groups = data.get('groups')
+            if isinstance(groups, list):
+                for group in groups:
+                    bind(provider, group)
+    else:
+        reasons.add('未提供本体令牌')
+    mapped = {t for ids in roots.values() for t in ids}
+    needed = {r['target_provider'] for s in subs for r in _rules_of(s)}
+    if needed - mapped:
+        _inventory_log.warning('库存对账：%s 无本地 STRM 映射（%s），回退精确匹配上级目录名',
+                               ','.join(sorted(needed - mapped)),
+                               '、'.join(sorted(reasons)) or '本体未配置本地路径')
+    if any(len(ids) > 1 for ids in roots.values()):
+        _inventory_log.warning('库存对账：同一路径映射多个网盘，跳过归属不明的片目')
+    return roots, mapped, reasons
+
+
+def _inventory_eps(subs, bases=None, *, params=None, incomplete=None):
     """真实库存扫描：strm 目录（分享影视库+网盘侧影视媒体库都算）
     按片目目录名 {tmdb-id} 定位订阅，解析 .strm 文件名季集。
     返回 {(tmdb_id, target或None): {季: {集}}}。只扫目录名定位
-    片目（深度<=5），只读命中的片目目录；扫描失败或超时放弃本轮
-    对账，不用部分库存撤销记账。"""
+    片目（深度<=5），目录失败时保留其他已确认的落地记录，
+    通过 incomplete 通知调用方禁止用部分库存撤账。"""
     import time as _time
-    want = {}
+    want, shows = set(), []
     for sub in subs or []:
         if not isinstance(sub, dict):
             continue
@@ -2074,13 +2154,36 @@ def _inventory_eps(subs, bases=None):
         except (TypeError, ValueError):
             tmdb = None
         if tmdb:
-            want[tmdb] = sub
+            want.add(tmdb)
+            shows.append(sub)
     if not want:
         return {}
-    deadline = _time.time() + 5
+    bases = [Path(b) for b in (bases or _STRM_BASES)]
+    roots, mapped, reasons = _inventory_roots(shows, bases, params)
     found = {}
+    failures = incomplete if incomplete is not None else set()
+
+    if reasons and params and params.get('token'):
+        failures.update(reasons)
+        _inventory_log.warning('库存目录配置查询不完整（%s），本轮仅补记已落地集数',
+                               '、'.join(sorted(reasons)))
+
+    def _failed(path, exc):
+        if type(exc).__name__ not in failures:
+            _inventory_log.warning('库存扫描不完整（%s，%s），继续其他目录，本轮不撤账',
+                                   path, type(exc).__name__)
+        failures.add(type(exc).__name__)
 
     def _target_of(path):
+        # 配置最长前缀优先。冲突不能作为单盘订阅的未标记库存。
+        for parent in Path(path).parents:
+            if parent in roots:
+                ids = roots[parent]
+                return next(iter(ids)) if len(ids) == 1 else False
+        target = _exact_target(path)
+        return False if target in mapped else target
+
+    def _exact_target(path):
         # 片名和 TMDB 编号可能含 115；只看片目上层的网盘目录。
         for seg in reversed(Path(path).parent.parts):
             if re.fullmatch(r'115(?:网盘|云盘|云)?', seg):
@@ -2098,13 +2201,13 @@ def _inventory_eps(subs, bases=None):
         seasons = {}
         count = 0
         for dp, _dn, fn in os.walk(title_dir, onerror=_scan_error):
-            if _time.time() > deadline:
+            if _time.monotonic() > deadline:
                 raise TimeoutError
             for f in fn:
                 if not f.lower().endswith('.strm'):
                     continue
                 count += 1
-                if count > 5000 or _time.time() > deadline:
+                if count > 5000 or _time.monotonic() > deadline:
                     raise TimeoutError
                 hits = _STRM_EP_RE.findall(f)
                 if hits:
@@ -2119,7 +2222,13 @@ def _inventory_eps(subs, bases=None):
                     seasons.setdefault(int(sm.group(1)), set()).add(
                         int(em.group(1)))
         if seasons:
-            key = (tmdb, _target_of(title_dir))
+            target = _target_of(title_dir)
+            if target is False:
+                if '映射冲突' not in failures:
+                    _inventory_log.warning('库存归属与本体配置冲突，跳过未确认的目录，本轮不撤账')
+                failures.add('映射冲突')
+                return
+            key = (tmdb, target)
             slot = found.setdefault(key, {})
             for season, eps in seasons.items():
                 slot.setdefault(season, set()).update(eps)
@@ -2127,37 +2236,58 @@ def _inventory_eps(subs, bases=None):
     def _walk(path, depth):
         if depth > 5:
             return
-        if _time.time() > deadline:
+        if _time.monotonic() > deadline:
             raise TimeoutError
         with os.scandir(path) as scan:
             entries = list(scan)
         for e in entries:
-            if _time.time() > deadline:
+            if _time.monotonic() > deadline:
                 raise TimeoutError
             if e.name in _STRM_SKIP_DIRS:
                 continue
-            if not e.is_dir(follow_symlinks=False):
-                continue
-            m = _TMDB_DIR_RE.search(e.name)
-            if m and int(m.group(1)) in want:
-                _parse_title(e.path, int(m.group(1)))
-                continue
-            _walk(e.path, depth + 1)
-
-    for base in bases or _STRM_BASES:
-        if os.path.isdir(base):
             try:
-                _walk(base, 0)
-            except OSError:
-                # 未扫全的结果不能用于反向撤账，否则会触发重复补集。
-                return {}
-            if found:
-                break  # 容器内 /app/strm 与宿主路径是同一份，不重复扫
+                if not e.is_dir(follow_symlinks=False):
+                    continue
+                if Path(e.path) in roots:
+                    continue  # 每个映射目录单独给扫描预算，也能发现失效的挂载点
+                m = _TMDB_DIR_RE.search(e.name)
+                if m and int(m.group(1)) in want:
+                    _parse_title(e.path, int(m.group(1)))
+                else:
+                    _walk(e.path, depth + 1)
+            except OSError as exc:
+                _failed(e.path, exc)
+
+    # 优先扫描映射，其次补扫普通库与分享库。排除不存在的默认别名后分配预算。
+    candidates = []
+    for base in dict.fromkeys([*roots, *bases]):
+        try:
+            if not stat.S_ISDIR(base.stat().st_mode) or base.is_symlink():
+                raise NotADirectoryError
+            candidates.append(base)
+        except FileNotFoundError as exc:
+            if base in roots:
+                _failed(base, exc)
+        except OSError as exc:
+            _failed(base, exc)
+    scanned = False
+    end = _time.monotonic() + 5
+    for i, base in enumerate(candidates):
+        try:
+            now = _time.monotonic()
+            deadline = now + max(0, end - now) / (len(candidates) - i)
+            _walk(base, 0)
+            scanned = True
+        except OSError as exc:
+            _failed(base, exc)
+    if not scanned or (failures and not found):
+        _inventory_log.warning('库存扫描未取得可用结果，跳过本轮对账（%s）',
+                               '、'.join(sorted(failures)) or '候选目录均不存在')
     return found
 
 
 def _merge_inventory(context, subs, have, episodes, progress=None,
-                     now=None, persist=True):
+                     now=None, persist=True, params=None):
     """库存同步：真实库存集数并入 have/episodes（及 progress 落盘），
     进度与下次更新以库存为准；集数集合最大值也并入 have，防卡片
     进度只认进度桶、漏了集数集合里已有的集（如已到E33显30）。"""
@@ -2170,8 +2300,10 @@ def _merge_inventory(context, subs, have, episodes, progress=None,
                 have[key] = max(have.get(key, 0), top)
     subs = list(subs.values()) if isinstance(subs, dict) else list(subs or [])
     try:
-        inventory = _inventory_eps(subs)
-    except Exception:
+        incomplete = set()
+        inventory = _inventory_eps(subs, params=params, incomplete=incomplete)
+    except Exception as exc:
+        _inventory_log.warning('库存对账异常，跳过本轮（%s）', type(exc).__name__)
         inventory = {}
     if not inventory:
         return inventory
@@ -2221,7 +2353,7 @@ def _merge_inventory(context, subs, have, episodes, progress=None,
                         for _e in eps:
                             if (_be.get('pending') or {}).pop(_e, None) is not None:
                                 _reconciled = True
-                for _bucket in _buckets:
+                for _bucket in ([] if incomplete else _buckets):
                     _bkey = _have_key(sub.get('id'), t, _bucket)
                     _ent = episodes.get(_bkey)
                     if not isinstance(_ent, dict):
@@ -2243,7 +2375,7 @@ def _merge_inventory(context, subs, have, episodes, progress=None,
                         _save_episodes(context, episodes)
                     except Exception:
                         pass
-    if dirty:
+    if persist and dirty:
         try:
             _save_progress(context, progress)
         except Exception:
@@ -2419,7 +2551,7 @@ def _tmdb_detail(context, sub, fetch):
 
 
 def _derive_stopped_tmdb(context, subs_by_id, stopped, episodes,
-                         fetch):
+                         fetch, persist=True):
     """存量派生（TMDB 路）：本体没标完结的全集包靠 TMDB
     权威状态对账——每季集数 seasons[].episode_count 逐季
     核，已转无缺口齐集的过去季停该季，整剧 Ended 各季
@@ -2437,7 +2569,7 @@ def _derive_stopped_tmdb(context, subs_by_id, stopped, episodes,
         for season, ep in _tmdb_stops(sub, episodes, detail):
             if _mark_stopped(stopped, sid, season, ep):
                 changed = True
-    if changed:
+    if persist and changed:
         try:
             _save_stopped(context, stopped)
         except Exception:
@@ -2872,7 +3004,7 @@ def _rows(payload, *keys):
             if isinstance(payload.get(k), list):
                 return payload[k]
     raise RuntimeError('本体接口返回格式异常（未找到订阅列表），'
-                       '请刷新；仍异常请检查设置里的令牌和本体版本')
+                       '请刷新；仍异常请检查实用工具「追更订阅」里的令牌和本体版本')
 
 
 def _today_cst():
@@ -3286,7 +3418,7 @@ def _run_impl(params, context):
     if not str(params.get('token') or '').strip():
         # 心跳自动启用后未填令牌：只写心跳跳过，不每 5 分钟报错；
         # 手动立即追更明确提示填令牌。零检索/解锁/转存请求。
-        msg = '未填 OpenAPI 令牌，心跳跳过（到追更页「设置」填令牌保存）'
+        msg = '未填 OpenAPI 令牌，心跳跳过（到实用工具「追更订阅」填令牌保存）'
         if changed and note:
             msg = msg + '\n' + note
         if manual:
@@ -3837,7 +3969,7 @@ def chase_fix(params, context=None):
         return '追更总开关已关闭，未查未转（到追更页「设置」打开总开关）'
     token = (params.get('token') or '').strip()
     if not token:
-        raise RuntimeError('请先创建 OpenAPI 令牌并填到插件设置。')
+        raise RuntimeError('请先创建 OpenAPI 令牌并填到实用工具「追更订阅」。')
     base = (params.get('base') or 'http://127.0.0.1:12366').rstrip('/')
     def req(path, method='GET', data=None):
         r = urllib.request.Request(base + path, method=method,
@@ -4172,7 +4304,7 @@ def chase_fix(params, context=None):
                     transferred_at=ent.get('at'))
     # 真实库存同步：分享库+网盘侧 strm 已入库集并入进度/集数，
     # 外部入库（手动转存等）不再被当新集重复转花积分
-    _merge_inventory(context, subs, have, episodes, progress=progress)
+    _merge_inventory(context, subs, have, episodes, progress=progress, params=params)
     if auto_stop:
         # 存量已转全集从严派生停止（缺口未补齐不停止）；
         # 本体漏标完结的包再用 TMDB 权威状态交叉验证
@@ -5808,7 +5940,7 @@ def _page_req(params, path, method='GET', data=None, timeout=10):
     import json, urllib.error, urllib.request
     token = (params.get('token') or '').strip()
     if not token:
-        raise RuntimeError('请先在「设置」填 OpenAPI 令牌并保存。')
+        raise RuntimeError('请先在实用工具「追更订阅」填 OpenAPI 令牌并保存。')
     base = (params.get('base') or 'http://127.0.0.1:12366').rstrip('/')
     r = urllib.request.Request(
         base + path, method=method,
@@ -6157,17 +6289,17 @@ def _list_subs(params, context):
                                       ent.get('season')) else set()),
                         stock_floor=_progress0.get(key, 0),
                         transferred_at=ent.get('at'), persist=False)
-    _merge_inventory(context, subs, have, episodes, persist=False)
+    _merge_inventory(context, subs, have, episodes, persist=False, params=params)
     if _complete_auto_stop(params):
         # 存量已转全集从严派生（缺口未补齐不停止）；
         # 本体漏标完结的包再用 TMDB 权威状态交叉验证
         _derive_stopped(
             context, sub_by_id, cands, stopped,
             episodes=episodes, have=have,
-            fetch=lambda p: _page_req(params, p, timeout=3))
+            fetch=lambda p: _page_req(params, p, timeout=3), persist=False)
         _derive_stopped_tmdb(
             context, sub_by_id, stopped, episodes,
-            lambda p: _page_req(params, p, timeout=3))
+            lambda p: _page_req(params, p, timeout=3), persist=False)
     cache_path = data_dir / 'poster_cache.json'
     try:
         poster_cache = json.loads(cache_path.read_text(encoding='utf-8'))
@@ -6342,6 +6474,8 @@ def _run_stats(message):
             notes.append(line)
             continue
         source, title, target, rest = m.groups()
+        if source == '栖影':
+            rest = rest.removesuffix('；已完结，自动停止追更')
         cand_m = _re.search(r'候选(\d+)条', rest)
         # 栖影在集号后直接拼接资源名、分享者、上限和网盘回执。
         latest_m = _re.search(r'最新([^，；（(]+)', rest)
@@ -7174,7 +7308,7 @@ def _save_settings(params, payload, context):
         new['token'] = token
     elif new['enabled'] and not str(new.get('token') or '').strip():
         # 总开关关着时允许先保存关闭状态，不逼填令牌
-        raise ValueError('OpenAPI 令牌必填，请先填写并保存。')
+        raise ValueError('OpenAPI 令牌必填，请先到实用工具「追更订阅」填写并保存。')
     if payload.get('clear_hdhaven_token'):
         new['hdhaven_token'] = ''
     elif str(payload.get('hdhaven_token') or '').strip():

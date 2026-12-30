@@ -189,7 +189,7 @@ function diagnostics(lines) {
 function chips(items) {
   return items.map((r) => '<span class="sp-chip' + (r.on ? ' on' : '') +
     '"><i aria-hidden="true"></i>' + esc(r.label) +
-    (!r.on ? '<small>关</small>' : '') + '</span>').join('');
+    (r.on == null ? '<small>未知</small>' : r.on ? '' : '<small>关</small>') + '</span>').join('');
 }
 function routes(items) {
   $('#sp-res-note').innerHTML = items.map(([label, target]) =>
@@ -242,11 +242,22 @@ function applyMessageState(ms) {
     if (w) w.classList.toggle('sp-disabled', !messageAvailable);
   });
 }
+// 响应缺少资源开关时，避免下次保存把未知值写成关闭。
+function syncSourceFields(values) {
+  for (const f of CONFIG.fields) {
+    if (f.type !== 'boolean' || !f.name.startsWith('enable_')) continue;
+    const el = $('#f-' + f.name);
+    if (!el) continue;
+    const unknown = typeof values[f.name] !== 'boolean';
+    el.disabled = el.indeterminate = unknown;
+    if (unknown) el.checked = false;
+  }
+}
 function collect() {
   const out = {};
   for (const f of CONFIG.fields) {
     const el = $('#f-' + f.name);
-    if (!el || f.type === 'password') continue;
+    if (!el || el.indeterminate || f.type === 'password') continue;
     if (MSG_FIELDS.indexOf(f.name) >= 0 && !messageAvailable) continue;
     if (f.type === 'boolean') out[f.name] = el.checked;
     else if (f.type === 'number') out[f.name] = el.value === '' ? '' : Number(el.value);
@@ -349,12 +360,12 @@ function renderChips(v) {
   if (!panel || !el) return;
   const labels = [['enable_115', '115'], ['enable_guangya', '光鸭'], ['enable_123', '123'],
     ['enable_magnet', '磁力'], ['enable_ed2k', 'ED2K']];
-  el.innerHTML = chips(labels.map(([n, label]) => ({ label, on: v[n] !== false })));
+  el.innerHTML = chips(labels.map(([n, label]) => ({ label, on: typeof v[n] === 'boolean' ? v[n] : null })));
   const targets = [];
-  const disk = (n) => n === 'guangya' ? '光鸭' : n === '123' ? '123' : '115';
-  if (v.enable_magnet !== false) targets.push(['磁力', disk(v.ed2k_target)]);
-  const ed2k = v.ed2k_offline_target || v.ed2k_target;
-  if (v.enable_ed2k !== false) targets.push(['ED2K', disk(ed2k === '123' ? '115' : ed2k)]);
+  const disk = (n) => n === 'guangya' ? '光鸭' : n === '123' ? '123' : n === '115' ? '115' : '未知';
+  if (v.enable_magnet === true) targets.push(['磁力', disk(v.ed2k_target)]);
+  const ed2k = v.ed2k_offline_target;
+  if (v.enable_ed2k === true) targets.push(['ED2K', disk(ed2k === '123' ? null : ed2k)]);
   routes(targets);
   panel.hidden = false;
 }
@@ -420,6 +431,7 @@ async function load(silent) {
     }
     applyMessageState(r.message_settings);
     if (!keepDraft) {
+      syncSourceFields(r.values || {});
       baseline = snapshot(); touched.clear(); attempted = false;
     }
     loaded = true; loadFailed = false;
@@ -450,9 +462,9 @@ async function save() {
   const r = await call('save_settings', payload);
   secretSaved = r.secret_saved || secretSaved;
   applyMessageState(r.message_settings);
-  if (r.values) applyValues(r.values);
+  if (r.values) { applyValues(r.values); syncSourceFields(r.values); }
   baseline = snapshot(); attempted = false;
-  renderStatus(r.status, r.status_rows); renderKpis(r.kpis); renderChips(collect()); renderPill();
+  renderStatus(r.status, r.status_rows); renderKpis(r.kpis); renderChips(r.values || {}); renderPill();
   updateSources();
   banner(r.message || '设置已保存', 'ok', true);
   refreshSaveBar();

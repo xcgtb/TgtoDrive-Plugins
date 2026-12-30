@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
-  <defs><linearGradient id="tile" x2="0.35" y2="1">
+  <defs><linearGradient id="strm-incremental-sync-tile" x2="0.35" y2="1">
     <stop stop-color="#30C6AC"/><stop offset="1" stop-color="#01766F"/>
   </linearGradient></defs>
-  <rect x="1" y="1" width="46" height="46" rx="12" fill="url(#tile)" stroke="#fff" stroke-opacity=".22"/>
+  <rect x="1" y="1" width="46" height="46" rx="12" fill="url(#strm-incremental-sync-tile)" stroke="#fff" stroke-opacity=".22"/>
   <g fill="none" stroke="white" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round">
     <path d="M9 21a15 15 0 0 1 27-6l2 3m0-9v9h-9m10 9a15 15 0 0 1-27 6l-2-3m0 9v-9h9M24 19v10m-5-5h10"/>
   </g>

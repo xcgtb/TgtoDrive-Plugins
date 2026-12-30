@@ -2114,6 +2114,8 @@ def _page_public(params):
             # 旧设置只有合一开关 enable_magnet：侧栏 ED2K 跟随它，
             # 不按新开关默认值显示开、保存时把关掉的 ED2K 写回开
             values[name] = _offline_enabled(params, name[len("enable_"):])
+        elif kind == "boolean" and name.startswith("enable_"):
+            values[name] = _bool(params, name, default)
         else:
             v = params.get(name)
             values[name] = default if v is None else v

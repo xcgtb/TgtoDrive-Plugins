@@ -40,6 +40,9 @@ class TestTimeoutCards(unittest.TestCase):
         self.assertEqual(st["summary"], "《广州风云》转存 S01E33 · 2分")
         self.assertEqual((row["have"], row["latest"], row["sharer"]), ("S01E30","S01E33","小满"))
         self.assertIn("123456789", row["receipt"])
+        ended = plugin._run_stats(msg + "；已完结，自动停止追更")
+        self.assertEqual(ended["rows"][0], row)
+        self.assertEqual(ended["summary"], st["summary"])
 
     def test_combined_history_renders_one_row_and_pages_candidates(self):
         js = (root / "page.js").read_text(encoding="utf-8")

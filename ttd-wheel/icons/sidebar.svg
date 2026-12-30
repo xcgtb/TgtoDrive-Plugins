@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
-  <defs><linearGradient id="tile" x2="0.35" y2="1">
+  <defs><linearGradient id="ttd-wheel-tile" x2="0.35" y2="1">
     <stop stop-color="#FF9776"/><stop offset="1" stop-color="#D63160"/>
   </linearGradient></defs>
-  <rect x="1" y="1" width="46" height="46" rx="12" fill="url(#tile)" stroke="#fff" stroke-opacity=".22"/>
+  <rect x="1" y="1" width="46" height="46" rx="12" fill="url(#ttd-wheel-tile)" stroke="#fff" stroke-opacity=".22"/>
   <g fill="none" stroke="white" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round">
     <path d="M9 22h30v12a5 5 0 0 1-5 5H14a5 5 0 0 1-5-5zM9 22l-2-7q-.6-2.5 2-3l23-5q3-.6 3.5 2l1.5 6zM14 11l6 8m4-10 6 8"/><path d="M17 30.5h14" stroke-width="4"/>
   </g>

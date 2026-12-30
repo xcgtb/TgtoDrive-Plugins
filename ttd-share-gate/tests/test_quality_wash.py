@@ -132,6 +132,41 @@ class QualityWashTest(GateG6G7Test):
         self.run_gate()
         self.assertEqual([m["fid[]"] for m in FakeCtx.moves], ["101"])
 
+    def test_season_same_names_no_digest_compares_each_size(self):
+        names = {i: "Show.S01E%02d.1080p.WEB-DL.SDR.mkv" % i for i in (1, 2)}
+        self.tv_files({i: (n, 8 * GB, "") for i, n in names.items()})
+        self.share_eps({i: (n, 3 * GB, "b" * 40) for i, n in names.items()})
+        self.seed_own()
+        out = self.run_gate()
+        self.assertEqual([m["fid[]"] for m in FakeCtx.moves], ["101"])
+        self.assertIn("S01整季2集升级", out["message"])
+
+    def test_unknown_source_never_upgrades_by_size_alone(self):
+        name = "Movie.2026.1080p.SDR.mkv"
+        self.movie_item(name, 12 * GB)
+        self.share_movie(name, 7 * GB)
+        self.seed_own()
+        out = self.run_gate()
+        self.assertEqual(FakeCtx.moves, [])
+        self.assertIn("来源未确认", out["message"])
+
+    def test_fresh_old_skip_cache_rejudged_without_waiting(self):
+        name = "Movie.2026.1080p.WEB-DL.SDR.mkv"
+        self.movie_item(name, 12 * GB)
+        self.share_movie(name, 12 * GB)
+        self.seed_own()
+        self.run_gate()
+        ledger = self.ledger()
+        entry = ledger["judge_cache"]["101"]
+        self.assertIn(entry["result"], ("stay", "guard"))
+        self.share_movie(name, 7 * GB)
+        self.run_gate()
+        self.assertEqual(FakeCtx.moves, [])  # 相同版本命中缓存
+        entry["logic_version"] = "0.3.32-quality-wash"
+        self.seed_ledger(ledger)
+        self.run_gate()
+        self.assertEqual([m["fid[]"] for m in FakeCtx.moves], ["101"])
+
     def test_switch_off_restores_old_skip(self):
         self.movie_item(
             "Movie.2026.2160p.WEB-DL.DoVi.P5.mkv", 25 * GB, "a" * 40)

@@ -2,6 +2,7 @@
 """表单优雅交互静态断言：toggle/segmented/sticky 保存条/校验/plugin.json。"""
 import json
 import re
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -90,3 +91,28 @@ class TestFormElegant(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_source_chips_keep_missing_values_unknown():
+    code = JS[JS.index("function chips("):JS.index("function fieldHtml(")]
+    code += JS[JS.index("function renderChips("):JS.index("function renderPill(")]
+    code += JS[JS.index("function syncSourceFields("):JS.index("function snapshot(")]
+    code += """
+const assert = require('node:assert/strict');
+const elements = {}, $ = id => (elements[id] ||= {}), esc = String, MSG_FIELDS = [];
+const CONFIG = {fields: [{name:'enable_115',type:'boolean'}]};
+renderChips({enable_magnet:true, enable_123:false, enable_guangya:'false'});
+const html = $('#sp-resources').innerHTML;
+assert.equal(html.split('sp-chip on').length - 1, 1);
+assert.match(html, /115<small>未知/);
+assert.match(html, /123<small>关/);
+assert.match($('#sp-res-note').innerHTML, /磁力.*未知/);
+assert.doesNotMatch($('#sp-res-note').innerHTML, /ED2K/);
+syncSourceFields({});
+assert.deepEqual(collect(), {});
+syncSourceFields({enable_115:false});
+assert.deepEqual(collect(), {enable_115:false});
+renderChips({enable_ed2k:true, ed2k_offline_target:'guangya'});
+assert.match($('#sp-res-note').innerHTML, /ED2K.*光鸭/);
+"""
+    subprocess.run(["node", "-"], input=code.encode("utf-8"), check=True)
