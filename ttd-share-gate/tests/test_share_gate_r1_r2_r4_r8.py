@@ -311,7 +311,8 @@ class TestR2ForeignTarget(RBase):
         out = self.run_gate(dry_run=True)
         self.assert_zero()
         self.assertIn("账本外", out["message"])
-        self.assertNotIn("放行1", out["message"])
+        # v0.3.39：判定照常进排队，但零移动（放行0、排队放行1）
+        self.assertIn("放行0，排队放行1", out["message"])
 
     def test_foreign_blocks_candidate_move(self):
         self.tv_item()

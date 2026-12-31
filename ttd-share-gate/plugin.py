@@ -1,6 +1,6 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.38"
-LOGIC_VERSION = "0.3.38-per-season-release"  # 多季按季拆分放行，旧stay缓存立即失效
+__version__ = "0.3.39"
+LOGIC_VERSION = "0.3.39-transit-nonblocking"  # 中转不卡整轮+单轮预算，旧判定缓存失效重判
 import copy, fcntl, glob, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -18,6 +18,8 @@ SEASON_RE = re.compile(r"^(season\s*\d+|s\d{1,2}|第\s*\d+\s*季|specials?|extra
 MAX_DEPTH = 4            # 片目收集下钻深度上限（监控目录为0层）
 JUDGE_PER_ROUND = 60     # 每轮最多新判定片目数
 RELEASE_PER_ROUND = 20   # 每轮最多放行（移动/演练放行）片目数
+ROUND_BUDGET_SECONDS = 360  # 单轮时间预算（插件超时600秒）：到点停本轮剩余判定/放行，下轮继续，防整轮被杀账本不落盘
+TRANSIT_RETRIGGER_SECONDS = 900  # 中转扫描未清空时重新触发本体的最小间隔
 MAX_VIDEOS = 1000        # 单片目视频数超过此值疑似分类层/合集，护栏跳过
 CACHE_TTL = 24*3600      # 指纹未变且留监控的判定缓存有效期（秒）
 OK_CACHE_TTL = 24*3600   # 已判可放行缓存有效期（秒），过期重新判定；未过期放行前也复核
@@ -1420,7 +1422,7 @@ def unit_fingerprint(unit):
     rows=[unit.get("path",""),unit.get("name",""),unit.get("parent_id","")]+list(unit.get("meta") or [])
     return hashlib.sha256(json.dumps(rows,ensure_ascii=False).encode()).hexdigest()
 
-def collect_units(ctx, staging, staging_name, single_item=False, target_id=""):
+def collect_units(ctx, staging, staging_name, single_item=False, target_id="", deadline=None):
     """从监控目录递归收集片目单元。返回 (units, stats)。
     - 默认禁止把监控根目录当片目整体移动/删除：根目录直属视频按文件逐个识别，
       散装电影各自放行；只有 single_item 明确开启才把根目录作单片目单元。
@@ -1446,6 +1448,12 @@ def collect_units(ctx, staging, staging_name, single_item=False, target_id=""):
         """返回 "tmdb"/"unknown"/"none"：该子树是否含 tmdb 片目 / 是否有读取失败。"""
         if not is_root and target_id and str(cid)==str(target_id):
             raise RelationError("中转目录在监控目录内，拒绝本轮（请把中转改到监控目录外）。")
+        if not is_root and deadline and time.time() > deadline:
+            # 本轮时间预算已到：该子树本轮不扫，标记未知不移动不删除，下轮再扫
+            units.append(make_unit(cid,name,path,parent_id,depth,True,item,[],
+                                   unknown="本轮时间预算已到，下轮再扫"))
+            stats["unknown"]+=1
+            return "unknown"
         if not is_root and TMDB_RE.search(name or ""):
             # G7 扫描规模：带 {tmdb-} 的片目收集阶段不下钻列目录，
             # 入选判定/放行复核时才 walk（每轮判定60/放行20封顶）；
@@ -3564,6 +3572,13 @@ def run(params, context):
             _reset_saved_action(context)
 
 def _run_check(params, context, ctx):
+    round_deadline = time.time() + ROUND_BUDGET_SECONDS
+    budget_hit = []  # 本轮是否因时间预算截断（剩余下轮继续）
+    def over_budget():
+        if time.time() > round_deadline:
+            if not budget_hit: budget_hit.append(True)
+            return True
+        return False
     action = (params or {}).get("action") or "scheduled"
     formal = load_ledger(ctx)
     formal.setdefault("judge_cache",{})
@@ -3681,14 +3696,16 @@ def _run_check(params, context, ctx):
     # 再决定已放行/空壳的本地清理（G3：同名/同tmdb重新入库的不清）
     try:
         units, collect_stats = collect_units(ctx, staging, staging_name,
-                                             single_item=single_item, target_id=target)
+                                             single_item=single_item, target_id=target,
+                                             deadline=round_deadline)
     except RelationError as e:
         return stop_round(str(e))
     except Exception as e:
         return stop_round("监控目录读取失败，本次未知，停本轮不移动不删除：%s" % e)
-    # R2：中转有账本外项目（按云端ID核对归属，不凭同名认领）就告警退出，
-    # 零触发、零移动、零删除；首次启动/超900秒/已知未知混合都一样，
-    # 演练也停（不误报将放行）。已知项目不因未知项目被触发扫描。
+    # R2：中转有账本外项目（按云端ID核对归属，不凭同名认领）就告警，
+    # 本轮零触发、零移动、零删除；但不阻塞整轮判定（判定结果进缓存，
+    # 复核清掉账本外项目后下轮直接放行）。已知项目不因未知项目被触发扫描。
+    transit_hold_moves = False
     target_ids=[str(it.get("fid") or it.get("cid") or "") for it in target_items]
     target_id_set=set(target_ids)
     known_target_ids={str(k) for k in led.get("released",{})}
@@ -3696,17 +3713,15 @@ def _run_check(params, context, ctx):
     unknown_in_target=[it for it,tid in zip(target_items,target_ids)
                        if tid not in known_target_ids]
     if unknown_in_target:
+        transit_hold_moves = True
         desc="、".join("%s（ID尾号%s）" % (it.get("n") or "?", str(it.get("fid") or it.get("cid") or "")[-4:])
                        for it in unknown_in_target[:5])
         detail=("中转目录有账本外项目%d个（%s），请复核来源；"
-                "本轮零触发、零移动、零删除%s"
-                % (len(unknown_in_target),desc,"（演练同样停）" if dry else ""))
+                "本轮零触发、零移动、零删除，判定照常%s"
+                % (len(unknown_in_target),desc,"（演练同样停移动）" if dry else ""))
         lines.append(detail)
         led["records"].append({"time":now_str(),"name":"本体中转目录",
                                 "action":"账本外告警","detail":detail})
-        save()
-        msg="守门检查停本轮："+"；".join(lines)
-        return {"message":msg,"ui":[{"type":"alert","text":msg,"style":{"tone":"warning"}},ui_table(led["records"])]}
     # G7 意图对账：上轮移动/删除后中断留下的意图，按云端实际状态补记或清除。
     # 归属按云端ID核对（R2），同名不同ID不认领；分享补记按 R1 确认口径。
     target_names_now={(it.get("n") or "") for it in target_items}
@@ -3819,10 +3834,11 @@ def _run_check(params, context, ctx):
     for u in units:
         m=TMDB_ID_RE.search(u["name"] or "")
         if m: protected_tags.add(m.group(1))
-    # 中转还有已知项目：说明上轮扫描未完/失败，先等，不叠加移动；
-    # 超900秒未触发才重新触发（账本外项目已在上面零触发退出）。
-    if target_items and not dry:
-        if time.time() - led.get("last_trigger",0) > 900:
+    # 中转还有已知项目：说明上轮扫描未完/失败。不阻塞整轮：判定、清理确认、
+    # 放行照常（新放行的同轮触发扫描，触发失败下轮重试）；超900秒未触发
+    # 才重新触发旧项目扫描（账本外项目时零触发，见上）。
+    if target_items and not dry and not transit_hold_moves:
+        if time.time() - led.get("last_trigger",0) > TRANSIT_RETRIGGER_SECONDS:
             try:
                 r = ctx.api("POST","/api/115-self-share-strm/run",{})
                 trig_ok, trig_msg = share_run_result(r)
@@ -3833,21 +3849,24 @@ def _run_check(params, context, ctx):
                 for fid,info in led.get("released",{}).items():
                     if str(fid) in target_id_set and info.get("stage") in (None,"moved"):
                         info["stage"]="submitted"; info["submitted_at"]=now_str()
-                lines.append("中转目录还有%d项，已重新触发本体扫描：%s" % (len(target_items), trig_msg))
+                lines.append("中转目录还有%d项，已重新触发本体扫描：%s；本轮继续判定放行，不等它"
+                             % (len(target_items), trig_msg))
             else:
-                lines.append("中转目录还有%d项，重新触发本体扫描失败（%s），下一轮重试，本轮不移动"
+                lines.append("中转目录还有%d项，重新触发本体扫描失败（%s），下一轮重试触发；本轮继续判定放行，不等它"
                              % (len(target_items), trig_msg))
         else:
-            lines.append("中转目录还有%d项，扫描中，本轮不移动。" % len(target_items))
+            lines.append("中转目录还有%d项，扫描中；本轮继续判定放行，不等它，下轮再看" % len(target_items))
         led["records"].append({"time":now_str(),"name":"本体中转目录","action":"等待","detail":lines[-1]})
-        save()
-        return {"message":"；".join(lines),"ui":[{"type":"alert","text":"；".join(lines),"style":{"tone":"warning"}},ui_table(led["records"])]}
-    # 中转已空（或演练）：先按 R1 确认分享产物（类型/归属/实际分享STRM/
-    # 本次目标集号覆盖），才联动清已放行片目的本地普通strm。
+    # 先按 R1 确认分享产物（类型/归属/实际分享STRM/本次目标集号覆盖），
+    # 才联动清已放行片目的本地普通strm；中转未清空也照常确认（未生成的
+    # 自然未确认保留）。账本外项目时零删除，跳过清理确认。
     # 空目录/旧季/缺集/读不到一律保留本地普通strm。
-    if cleanup:
+    if cleanup and not transit_hold_moves:
         pending_confirm=[]
         for fid,info in list(led.get("released",{}).items()):
+            if over_budget():
+                pending_confirm.append("（本轮时间预算已到，剩余确认下轮继续）")
+                break
             if fid in led.get("cleaned_local",{}): continue
             local_hits=find_local_dirs(roots, info.get("name",""), local_index()) if roots else [1]
             # 复核第1节：归属待核对（缺快照/双码冲突/旧账本未知/
@@ -4016,7 +4035,7 @@ def _run_check(params, context, ctx):
             if not dry and desc.startswith("已删"):
                 led.setdefault("cleaned_local",{})[fid]={"name":info.get("name"),"time":now_str(),"detail":desc}
     # 空壳清理：只清网盘侧已放行片目只剩mediainfo.json的目录，监控中片目受保护，分享侧不碰
-    if cleanup:
+    if cleanup and not transit_hold_moves and not over_budget():
         try:
             shell_n, shell_desc = sweep_local_shells(roots, led, protected_names, protected_tags, dry, local_index(), changed)
         except Exception as e:
@@ -4104,8 +4123,13 @@ def _run_check(params, context, ctx):
             return ctx.walk(u["fid"])
         return [{"fid":u["fid"],"name":u["name"],"size":None,"path":u["name"],
                  "mtime":"","is_dir":False,"parent_id":u["parent_id"]}]
-    # 判定阶段：每轮最多 JUDGE_PER_ROUND 个（上次判定最旧优先轮转）
-    for _,u in judge_now:
+    # 判定阶段：每轮最多 JUDGE_PER_ROUND 个（上次判定最旧优先轮转），
+    # 且受单轮时间预算封顶：到点剩余排队下轮，账本照常落盘不整轮被杀。
+    for _judge_idx,(_,u) in enumerate(judge_now):
+        if over_budget():
+            judge_queued += len(judge_now) - _judge_idx
+            lines.append("本轮时间预算已到，剩余%d个判定排队下轮" % (len(judge_now) - _judge_idx))
+            break
         name,path,fid=u["name"],u["path"],u["fid"]
         stats["judged"]+=1
         try:
@@ -4145,6 +4169,10 @@ def _run_check(params, context, ctx):
                 led["records"].append({"time":now_str(),"name":path,"action":"留监控目录","detail":detail}); continue
             if u["is_root"]:
                 detail="无视频（%s），但这是监控目录本身，不删"%what
+                set_cache(u,"novideo",detail,video_count=0,entries_fp=entries_fp)
+                led["records"].append({"time":now_str(),"name":path,"action":"留监控目录","detail":detail}); continue
+            if transit_hold_moves:
+                detail="无视频（%s），中转账本外项目待复核，本轮不删除，下轮再试"%what
                 set_cache(u,"novideo",detail,video_count=0,entries_fp=entries_fp)
                 led["records"].append({"time":now_str(),"name":path,"action":"留监控目录","detail":detail}); continue
             if dry:
@@ -4240,8 +4268,14 @@ def _run_check(params, context, ctx):
     # G5 执行前逐个重新核对父目录、完整文件清单与季集，不沿用失效判定。
     release_queue.sort(key=lambda x:(x[0],x[1]["path"]))
     release_queued=[]; moved_fids=[]
-    for judged_at,u,detail in release_queue:
+    for _rel_idx,(judged_at,u,detail) in enumerate(release_queue):
         name,path,fid=u["name"],u["path"],u["fid"]
+        if transit_hold_moves:
+            release_queued.append(u); continue
+        if over_budget():
+            release_queued.extend(x[1] for x in release_queue[_rel_idx:])
+            lines.append("本轮时间预算已到，剩余%d个放行排队下轮" % (len(release_queue) - _rel_idx))
+            break
         if moved>=RELEASE_PER_ROUND:
             release_queued.append(u); continue
         try:
@@ -4485,8 +4519,9 @@ def _run_check(params, context, ctx):
             led["records"].append({"time":now_str(),"name":"本体转存目录","action":"触发失败",
                                     "detail":lines[-1]})
     note_changed()
-    # 批次结束=中转已空（本轮能走到这里）且本轮无新放行 → 一次性通知Emby增量刷新
-    if moved==0:
+    # 批次结束=中转已空且本轮无新放行 → 一次性通知Emby增量刷新；
+    # 中转还有项目在扫描时不提前通知，等清空那轮再刷。
+    if moved==0 and not target_items:
         try:
             emby_msg=emby_flush(led, params, dry, lines)
         except Exception as e:
@@ -4496,6 +4531,8 @@ def _run_check(params, context, ctx):
             led["records"].append({"time":now_str(),"name":"Emby刷新","action":"演练通知" if dry else "增量刷新","detail":emby_msg})
     elif led.get("emby_pending"):
         lines.append("Emby 已累积%d个变化路径，批次结束时刷新" % len(led["emby_pending"]))
+    if budget_hit:
+        lines.append("本轮已达%d秒时间预算，剩余工作下轮继续（账本已落盘）" % ROUND_BUDGET_SECONDS)
     summary=("本轮片目%d（中间层%d未判定），判定%d，缓存跳过%d，排队判定%d，"
              "留监控%d，无视频%d，护栏跳过%d，读取未知%d，已集齐跳过%d，%s%d，排队放行%d" % (
              len(units),collect_stats.get("intermediate",0),stats["judged"],cache_skipped,
