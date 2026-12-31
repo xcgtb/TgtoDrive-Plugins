@@ -202,7 +202,9 @@ function cardHtml(x) {
         : t.have_complete ? '全集' : '暂无转存') + '</span>').join('');
   const meta = (x.progress_pending
       ? '<div class="cd-meta">进度核对中</div>' : '')
-    + (x.enabled && !x.finished_stopped && x.next_check_at
+    + (x.enabled && !x.finished_stopped && x.next_check_due
+      ? '<div class="cd-meta">已到期，等待心跳检查</div>'
+      : x.enabled && !x.finished_stopped && x.next_check_at
       ? '<div class="cd-meta">下次检查 ' + esc(fmtTime(x.next_check_at)) + '</div>' : '');
   return '<article class="cd-card' + (x.enabled ? '' : ' off') +
     '" data-sub-id="' + x.id + '">' +
@@ -1669,7 +1671,7 @@ async function takePendingAdd() {
 }
 const PATCH_FIELDS = ['targets', 'next_episode', 'pending',
   'finished_stopped', 'pending_finish', 'finished_seasons',
-  'next_check_at', 'status'];
+  'next_check_at', 'next_check_due', 'status'];
 const isEmptyVal = (v) => v == null || v === ''
   || (Array.isArray(v) && !v.length)
   || (typeof v === 'object' && !Object.keys(v).length);

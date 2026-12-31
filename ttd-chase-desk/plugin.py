@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.94"
+__version__ = "1.10.95"
 import contextlib
 import fcntl
 import logging
@@ -1935,6 +1935,16 @@ def _tmdb_last_episode(detail):
     """TMDB 末集归一化 {air_date,season,episode}：认
     last_episode_to_air/last_episode/last_air_date，缺失返回 None。"""
     detail = detail if isinstance(detail, dict) else {}
+    # 季集表末集优先：last_episode_to_air 常滞后（如总集36仍停E30），
+    # 季集表里最后一集的 air_date 才是真完结判定依据。
+    final = detail.get('season_final_episode')
+    if isinstance(final, dict) and final.get('air_date'):
+        got = _next_episode({'next_episode_to_air': {
+            'air_date': final.get('air_date'),
+            'season_number': final.get('season'),
+            'episode_number': final.get('episode')}})
+        if got:
+            return got
     for key in ('last_episode_to_air', 'last_episode'):
         raw = detail.get(key)
         if isinstance(raw, dict):
@@ -2079,7 +2089,14 @@ def _tmdb_pending_finish(sub, episodes, detail, today=None):
         return False
     if not _tmdb_all_covered(sub, episodes, detail):
         return False
-    if _tmdb_true_finished(detail, today=today):
+    counts = _tmdb_season_counts(detail)
+    total_seasons = _ep_int(detail.get('number_of_seasons')) or (
+        max(counts) if counts else 0)
+    want = _season_key(((sub or {}).get('metadata') or {}).get('season'))
+    season = want or total_seasons or None
+    count = counts.get(season) or _ep_int(
+        detail.get('number_of_episodes')) or None
+    if _tmdb_true_finished(detail, season, count, today):
         return False
     nxt = _next_episode(detail)
     if nxt and nxt['air_date'] >= (
@@ -2798,6 +2815,7 @@ def _tmdb_direct(tmdb):
         (d.get('last_episode_to_air') or {}).get('season_number')) \
         or _ep_int(d.get('number_of_seasons')) or 1
     upcoming = []
+    season_final = None
     for _season in dict.fromkeys(
             [season, (nxt or {}).get('season')]):
         if not _season or (upcoming and _season == season):
@@ -2818,6 +2836,13 @@ def _tmdb_direct(tmdb):
                 'episode_number': e.get('episode_number')}})
             if cand and cand['air_date'] >= today:
                 upcoming.append(cand)
+            # 季集表末集（集号最大且有播出日）：完结判定用它，
+            # 不信滞后的 last_episode_to_air。
+            if cand and (season_final is None or (
+                    (cand['season'] or 0, cand['episode'] or 0)
+                    > (season_final['season'] or 0,
+                       season_final['episode'] or 0))):
+                season_final = cand
     upcoming.sort(key=lambda c: (c['air_date'], c['season'] or 0,
                                  c['episode'] or 0))
     if not upcoming and nxt and nxt['air_date'] >= today:
@@ -2834,6 +2859,7 @@ def _tmdb_direct(tmdb):
             'number_of_episodes': d.get('number_of_episodes'),
             'next_episode': nxt, 'upcoming': upcoming,
             'last_episode': _tmdb_last_episode(d),
+            'season_final_episode': season_final,
             'last_air_date': d.get('last_air_date'),
             'seasons': seasons, 'direct': True}
 
@@ -2873,6 +2899,7 @@ def _tmdb_detail(context, sub, fetch):
     if ent.get('detail') and ent['detail'].get('status') \
             and 'upcoming' in ent['detail'] \
             and 'last_episode' in ent['detail'] \
+            and 'season_final_episode' in ent['detail'] \
             and time.time() - (ent.get('at') or 0) < 21600:
         _TMDB_MEMO[(str(path), key)] = (time.time(), ent['detail'])
         return ent['detail']
@@ -2910,6 +2937,8 @@ def _tmdb_detail(context, sub, fetch):
         keep = {**keep, **{k: v for k, v in direct.items()
                             if v not in (None, [], '')}}
         keep['next_episode'] = direct.get('next_episode')
+        keep['season_final_episode'] = direct.get(
+            'season_final_episode')
         keep['upcoming'] = direct.get('upcoming') or []
         keep['direct'] = True
     else:
@@ -6992,7 +7021,8 @@ def _rule_version(sub):
 
 _VERIFIED_FIELDS = ('targets', 'next_episode', 'pending',
                     'finished_stopped', 'pending_finish',
-                    'finished_seasons', 'next_check_at', 'status')
+                    'finished_seasons', 'next_check_at',
+                    'next_check_due', 'status')
 
 
 def _display_target(current, previous, season):
@@ -7302,6 +7332,13 @@ def _list_subs(params, context, light=False):
         _next_map = dict(ex.map(_next_of, subs))
     next_eps = {k: v[0] for k, v in _next_map.items()}
     tmdb_details = {k: v[1] for k, v in _next_map.items()}
+    try:
+        _state_doc = json.loads(
+            (data_dir / 'chase_state.json').read_text(encoding='utf-8'))
+    except Exception:
+        _state_doc = {}
+    _last_check = _state_doc.get('last_check') if isinstance(
+        _state_doc.get('last_check'), dict) else {}
     out = []
     for s in subs:
         # 与追更一致：旧订阅无规则才补默认网盘，全停用不显示假目标
@@ -7346,6 +7383,7 @@ def _list_subs(params, context, light=False):
                             'have_complete_unknown': comp_ep is None,
                             'max_points': mp})
         poster = posters.get(s['id'], '')
+        _next_at, _next_due = _next_check_display(s, _last_check)
         out.append({
             'id': s['id'], 'title': s.get('title') or '未命名',
             'enabled': bool(s.get('enabled')), 'status': s.get('status'),
@@ -7353,7 +7391,8 @@ def _list_subs(params, context, light=False):
             'year': (s.get('metadata') or {}).get('year') or s.get('year'),
             'season': (s.get('metadata') or {}).get('season'),
             'interval_minutes': s.get('interval_minutes'),
-            'next_check_at': s.get('next_check_at'),
+            'next_check_at': _next_at,
+            'next_check_due': _next_due,
             'next_episode': next_eps.get(s['id']),
             'poster_url': poster, 'targets': targets,
             'pending': pending.get(s['id'], 0),
@@ -8760,6 +8799,32 @@ def _pending_add(payload, context):
         return {'pending': {k: doc.get(k) for k in
                             ('title', 'year', 'media_type', 'entity_key')}}
     return {'pending': None}
+
+
+def _next_check_display(sub, last_check, now=None):
+    """卡片下次检查按插件自己的 last_check+interval 算，不用本体
+    next_check_at（两套时钟不一致会显示已过期时间）。返回
+    (ISO时间或None, 是否已到期等待心跳)。无 last_check 时退回
+    本体时间；本体时间也过期同样标已到期，不原样显示。"""
+    import time
+    from datetime import datetime, timezone
+    now = time.time() if now is None else now
+    try:
+        iv = max(30, min(int(
+            (sub or {}).get('interval_minutes') or 360), 10080))
+    except (TypeError, ValueError):
+        iv = 360
+    own = int((last_check or {}).get(str((sub or {}).get('id'))) or 0)
+    if own:
+        nxt = own + iv * 60
+    else:
+        nxt = _parse_at((sub or {}).get('next_check_at'))
+        if not nxt:
+            return None, False
+    if nxt <= now:
+        return None, True
+    return datetime.fromtimestamp(
+        nxt, timezone.utc).isoformat(), False
 
 
 def _due_status(params, context):
