@@ -41,4 +41,4 @@ def test_grouped_by_title_rounds_merged():
     assert 'function expandHistByTitle(items)' in js
     assert 'mergedBody' in js and '追更+本体' not in js
     assert 'cd-hist-group' in js
-    assert 'bestDiff = 901' in js  # 同剧15分钟内同轮合并
+    assert 'winStart' in js and 'slots.has(slot)' in js  # 只并入本轮窗口、每轮每剧一份，不串轮
