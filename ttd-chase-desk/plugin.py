@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.100"
+__version__ = "2.0.0"
 import contextlib
 import fcntl
 import logging
@@ -140,6 +140,42 @@ def _ep_text(season, e, complete_unknown=False, movie=False):
                 if season is not None else '全集（集数未知）')
     return ('S%02d第%s集' % (season, e)) if season is not None \
         else '第%s集' % e
+
+
+def _range_text(info, text=''):
+    """候选实际覆盖范围文案（全局适用任意剧/季/集范围）：
+    整包显示起止集（如 S02E03-E10整包），单集显示该集，
+    多季分段逐段列，全集未知不漏哨兵。记录标题与候选明细
+    共用同一口径，不再只拿最新集冒充整包。"""
+    info = info or {}
+    if info.get('movie'):
+        return '正片'
+    parts = []
+    for seg in _segments_of(info, text):
+        if not isinstance(seg, dict):
+            continue
+        season = _season_key(seg.get('season'))
+        start = _ep_int(seg.get('start'))
+        end = _ep_int(seg.get('end')) or 0
+        prefix = 'S%02d' % season if season is not None else ''
+        if end == COMPLETE_UNKNOWN_EP:
+            parts.append(prefix + '全集（集数未知）' if prefix
+                         else '全集（集数未知）')
+        elif end and start and start < end:
+            parts.append('%sE%02d-E%02d%s' % (
+                prefix, start, end,
+                '整包' if seg.get('is_complete') else ''))
+        elif end:
+            parts.append('%sE%02d' % (prefix, end) if prefix
+                         else '第%d集' % end)
+    if parts:
+        return '、'.join(dict.fromkeys(parts))
+    if _is_complete_unknown(info):
+        return _ep_text(_season_key(info.get('season')),
+                        COMPLETE_UNKNOWN_EP, True)
+    if info.get('end'):
+        return _ep_text(_season_key(info.get('season')), info['end'])
+    return '集数未知'
 
 
 def _cand_episode(c):
@@ -4282,11 +4318,18 @@ def _sub_due(sub, now=None):
 
 
 def _parse_at(raw):
-    """本体 ISO 时间转 epoch；解析不了返回 None。"""
+    """时间转 epoch 秒：ISO 字符串或 epoch 秒/毫秒数字都认，
+    解析不了返回 None。记录倒序/归轮统一用它，不因格式不同乱序。"""
     from datetime import datetime, timezone
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        v = float(raw)
+        return v / 1000 if v >= 10 ** 12 else (v or None)
     raw = str(raw or '').strip()
     if not raw:
         return None
+    if raw.replace('.', '', 1).isdigit():
+        v = float(raw)
+        return v / 1000 if v >= 10 ** 12 else (v or None)
     try:
         at = datetime.fromisoformat(raw.replace('Z', '+00:00'))
         if at.tzinfo is None:
@@ -5908,8 +5951,10 @@ def chase_fix(params, context=None):
                 continue  # 本轮已补缺口/追新，不再叠加洗版花分
             ent = {**ent, 'gap': _kind == 'gap',
                    'wash': _kind == 'wash', 'cand_eps': _eps}
-            ep_txt = '正片' if ent['info'].get('movie') else _ep_text(
-                ent['season'], ent['e'], ent['comp_unknown'])
+            ep_txt = _range_text(
+                ent['info'],
+                _candidate_text(ent.get('cand') or ent.get('row')
+                                or {}))
             if ent['gap'] and _eps:
                 _miss = sorted(_flatten_eps(_eps) & _gaps)
                 if _miss:
@@ -6452,8 +6497,11 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                        or bool(_ent.get('complete_unknown')))
         if _ep_unknown:
             _ep = COMPLETE_UNKNOWN_EP
-        _ep_txt = _ep_text(_season, _ep, _ep_unknown,
-                           movie=_is_movie_sub(_sub))
+        _ep_txt = _range_text(
+            {'season': _season, 'start': None, 'end': _ep,
+             'is_complete': _ep_unknown,
+             'segments': _ent.get('segments') or [],
+             'movie': _is_movie_sub(_sub)})
         _desc = ('栖影·《%s》→%s：待转存%s（已解锁链接）'
                  % ((_sub or {}).get('title') or '订阅',
                     disk_label.get(_target, _target), _ep_txt))
@@ -6910,8 +6958,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             detail_checks = 0
             for cand in new:
                 season, e, _qr, _sc, row, info, price, owned, cost = cand
-                ep_txt = '正片' if info.get('movie') else _ep_text(
-                    season, e, _is_complete_unknown(info))
+                ep_txt = _range_text(info, _candidate_text(row))
                 slug = str(row.get('slug') or '')
                 ent_key, ent, foreign, foreign_scope = \
                     _find_ledger(ledger, scope, slug) if slug \
@@ -6992,8 +7039,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 continue
             (season, e, _qr, _sc, row, info, price, owned, cost), \
                 slug, ent_key, ent, unknown_retry = chosen
-            ep_txt = '正片' if info.get('movie') else _ep_text(
-                season, e, _is_complete_unknown(info))
+            ep_txt = _range_text(info, _candidate_text(row))
             desc = ('栖影·《%s》→%s：来源栖影，候选%d条，最新%s（%s）'
                     '%s %s分 分享者%s 已有%s 上限%s分'
                     % (sub.get('title'), label, len(cands), ep_txt,
@@ -8224,6 +8270,8 @@ def _history_items(rows, ledger_rows, body, titles):
         items.append({
             'kind': 'chase', 'category': '演练' if r.get('drill')
             else '追更检查', 'at': r.get('at'), 'id': r.get('id'),
+            'finished_at': r.get('finished_at'),
+            'updated_at': r.get('updated_at'),
             'status': r.get('status') or 'done',
             'title': '追更检查', 'message': r.get('message') or '',
             'stats': st,
@@ -8276,7 +8324,13 @@ def _history_items(rows, ledger_rows, body, titles):
                       'points_spent': e.get('points') or 0,
                       'sources': ['栖影']},
             'changed': True})
-    items.sort(key=lambda x: x.get('at') or 0, reverse=True)
+    def _at_num(x):
+        v = _parse_at(x.get('at'))
+        return v if v is not None else 0
+    # 全局倒序：最新在上；同秒以完成时间再排，避免串轮乱序
+    items.sort(key=lambda x: (_at_num(x),
+                              _parse_at(x.get('finished_at')) or 0),
+               reverse=True)
     return items[:60]
 
 
@@ -8467,7 +8521,7 @@ def _ledger_episode(ent, movie):
                 ranges.append([num, num])
         if ranges:
             parts.append(('S%02d' % sn if sn is not None else '') +
-                         '、'.join('E%02d' % a + ('–%02d' % b if b != a else '')
+                         '、'.join('E%02d' % a + ('-E%02d' % b if b != a else '')
                                   for a, b in ranges))
     return ' / '.join(parts)[:96] or (_ep_text(season, ep) if ep else '集数未知')
 
@@ -8662,6 +8716,38 @@ def _resource_ledger(data_dir, haven, candidates, history, titles, movie_ids):
                    for r in sorted(group, key=newest, reverse=True)[:40]], key=newest, reverse=True)
 
 
+def _body_details(batch, run, movie_ids, sid):
+    """本体一轮候选明细：只认本轮转存。候选行状态会被后轮
+    更新（发现轮与转存轮不是同一轮时 run_id 不变），转存时间
+    明显在本轮窗口外的标「已转存（其他轮次）」，不叠进本轮
+    计数/标题；完全相同的明细行去重，不重复叠三条。"""
+    start = _parse_at((run or {}).get('started_at'))
+    end = (_parse_at((run or {}).get('finished_at'))
+           or _parse_at((run or {}).get('updated_at'))
+           or _parse_at((run or {}).get('completed_at')))
+    if start and (not end or end < start):
+        end = start + 600
+    out, seen = [], set()
+    for c in sorted(batch or [],
+                    key=lambda c: (c.get('status') != 'transferred',
+                                   c.get('status') != 'failed')):
+        d = _cand_detail(c, movie=bool(
+            movie_ids.get(_nonneg_int(c.get('subscription_id')))
+            or movie_ids.get(sid)))
+        if d['status_raw'] == 'transferred' and start and d.get('at') \
+                and not (start - 120 <= d['at'] <= end + 120):
+            d = {**d, 'status': '已转存（其他轮次）',
+                 'status_raw': 'transferred_other'}
+        key = (d['source'], d['episode'], d['status'], d['target'],
+               d['title'], d['sharer'], d['listed_points'],
+               d['actual_points'])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(d)
+    return out
+
+
 def _history(params, context):
     import json
     data_dir = Path((context or {}).get('data_dir') or '.')
@@ -8675,6 +8761,9 @@ def _history(params, context):
     # 锁内过期+重读，不拿旧快照覆盖并发刚写的记录
     _expire_stale_history(context)
     rows = _read_history_rows(data_dir / 'chase_history.json')
+    rows = sorted([r for r in rows if isinstance(r, dict)],
+                  key=lambda r: _parse_at(r.get('at')) or 0,
+                  reverse=True)
     movie_ids, titles = {}, {}
     try:
         for _s in _rows(_page_req(params, '/api/media/subscriptions')):
@@ -8702,6 +8791,8 @@ def _history(params, context):
                     'sharer': _resource_sharer(ent), 'quality': ent.get('quality'),
                     'state': _ledger_status(ent), 'charge': _ledger_points(ent),
                     'season': _season_key(ent.get('season')),
+                    'episode_text': _ledger_episode(
+                        ent, bool(ent.get('movie'))),
                     'episode': (None if _ep_int(ent.get('episode'))
                                 == COMPLETE_UNKNOWN_EP or ent.get(
                                     'complete_unknown')
@@ -8756,11 +8847,7 @@ def _history(params, context):
             if _history_placeholder(name):
                 name = next((n for n in (h.get('subscription_title'), h.get('title'))
                              if not _history_placeholder(n)), '')
-            details = [_cand_detail(c, movie=bool(
-                movie_ids.get(_nonneg_int(c.get('subscription_id')))
-                or movie_ids.get(sid))) for c in sorted(batch,
-                key=lambda c: (c.get('status') != 'transferred',
-                               c.get('status') != 'failed'))]
+            details = _body_details(batch, h, movie_ids, sid)
             body.append({
                 'id': h.get('id'),
                 'started_at': h.get('started_at'), 'status': h.get('status'),
@@ -8772,6 +8859,8 @@ def _history(params, context):
                 'details': details})
     except Exception:
         pass
+    body.sort(key=lambda b: _parse_at(b.get('started_at')) or 0,
+              reverse=True)
     return {'runs': rows[:30], 'ledger': ledger_rows[:30],
             'resource_ledger': _resource_ledger(
                 data_dir, ledger if isinstance(ledger, dict) else {},
@@ -8799,22 +8888,9 @@ def _cand_detail(c, movie=False):
     """候选逐条明细（追更记录显示）：来源/集数/积分/状态，
     拼不到的如实未知，不编跳过原因。"""
     cand = c.get('candidate') or {}
-    info = _cand_episode(c)
-    season, start, end = info['season'], info['start'], info['end']
-    if movie:
-        ep = '正片'
-    elif end and end != 999:
-        ep = ('S%02d' % season if season else '') + (
-            'E%02d-E%02d' % (start, end) if start and start != end
-            else '第%d集' % end)
-        if info['is_complete']:
-            ep += '整包'
-    elif info['is_complete']:
-        ep = _ep_text(season, end, True)
-    elif season:
-        ep = 'S%02d集数未知' % season
-    else:
-        ep = '集数未知'
+    info = _movie_info(_cand_episode(c), {'media_type': 'movie'}
+                       ) if movie else _cand_episode(c)
+    ep = _range_text(info, _candidate_text(cand))
     listed, owned, cost = _price_of(cand)
     raw = cand.get('raw') if isinstance(cand.get('raw'), dict) else {}
     if (_falsy_flag(cand.get('points_known')) or cand.get('price_state') == 'unknown'
@@ -8853,6 +8929,9 @@ def _cand_detail(c, movie=False):
                  or '').replace('\n', ' ')[:160]
     return {
         'status': status, 'status_raw': str(c.get('status') or ''),
+        'at': (_parse_at(c.get('transferred_at'))
+               or _parse_at(c.get('updated_at'))
+               or _parse_at(c.get('created_at'))),
         'source': _source_label(cand.get('source') or c.get('source')),
         'episode': ep, 'points': points, 'points_num': actual if actual is not None else cost,
         'listed_points': listed, 'actual_points': actual, 'meta': meta,

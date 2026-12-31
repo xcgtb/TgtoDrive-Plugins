@@ -370,8 +370,8 @@ function openSubHistory(id) {
   const btn = root.querySelector('[data-tab="history"]');
   if (btn) btn.click();
 }
-// 按剧分组 + 同轮合并：同剧 15 分钟内的候选明细、栖影账本
-// 并入该轮追更一条，展开只出一张统一表，不分段。
+// 按剧分组 + 同轮合并：候选明细、栖影账本只并入真正属于
+// 该轮的追更一条，展开只出一张统一表，不分段、不串轮。
 function histAt(it) {
   const v = it && it.at;
   const n = typeof v === 'number' ? (v < 1e12 ? v : v / 1000)
@@ -395,36 +395,61 @@ function histTitlesOf(it) {
   return [];
 }
 function mergeHistRounds(items) {
-  const chases = items.filter((it) => it.kind === 'chase')
-    .map((it) => ({ ...it, mergedBody: [], mergedLedger: [] }));
-  const rest = [];
-  for (const it of items) {
-    if (it.kind === 'chase') continue;
-    const title = histTitlesOf(it)[0];
-    let best = null, bestDiff = 901;
-    const sameName = (data?.subs || []).filter((x) => x.title === title);
-    if (title && sameName.length <= 1) for (const c of chases) {
-      if (!histTitlesOf(c).includes(title)) continue;
-      if (!histAt(c) || !histAt(it)) continue;
-      const diff = Math.abs(histAt(c) - histAt(it));
-      if (diff < bestDiff) { best = c; bestDiff = diff; }
-      else if (diff === bestDiff && c.id !== best?.id) best = null;
-    }
-    if (best) {
-      (it.kind === 'body' ? best.mergedBody : best.mergedLedger).push({ ...it, title });
-      best.changed = !!(best.changed || it.changed);
-    } else rest.push(it);
-  }
-  // 不同轮次不合卡：1分钟连查3次是3轮，候选不能累加成3倍；
-  // 只去掉同 id 的重复写入，本体/账本明细仍并入最近一轮。
-  const merged = [];
+  // 候选明细不串轮（全局规则，不看剧名/集数特判）：本体/账本
+  // 明细只并入时间窗口真正覆盖它的那一轮追更——手动轮窗口是
+  // 开始到完成，心跳轮记录时刻是完成时刻、窗口向前放宽 5 分钟；
+  // 多轮都够得着时按距离贪心最近者得，且每轮每剧本体明细只收
+  // 一份、栖影账本每网盘只收一份，多出来的独立成卡按时间排，
+  // 绝不把旧轮转存叠进新轮。不同轮次不合卡。
   const seenIds = new Set();
-  for (const c of chases.sort((a, b) => histAt(b) - histAt(a))) {
-    if (c.id && seenIds.has(c.id)) continue;
-    if (c.id) seenIds.add(c.id);
-    merged.push(c);
+  const chases = items.filter((it) => it.kind === 'chase')
+    .sort((a, b) => histAt(b) - histAt(a))
+    .filter((c) => {
+      if (c.id && seenIds.has(c.id)) return false;
+      if (c.id) seenIds.add(c.id);
+      return true;
+    })
+    .map((it) => ({ ...it, mergedBody: [], mergedLedger: [] }));
+  const restAll = items.filter((it) => it.kind !== 'chase');
+  const pairs = [];
+  for (const it of restAll) {
+    const title = histTitlesOf(it)[0];
+    const t = histAt(it);
+    if (!title || !t) continue;
+    const sameName = (data?.subs || []).filter((x) => x.title === title);
+    if (sameName.length > 1) continue;
+    for (const c of chases) {
+      if (!histTitlesOf(c).includes(title)) continue;
+      const start = histAt(c);
+      if (!start) continue;
+      let end = histAt({ at: c.finished_at || c.updated_at }) || start;
+      if (end < start) end = start;
+      const winStart = end > start ? start - 60 : start - 300;
+      const winEnd = end + 120;
+      if (t < winStart || t > winEnd) continue;
+      const dist = t < start ? start - t : t > end ? t - end : 0;
+      pairs.push({ it, c, title, dist, t, start });
+    }
   }
-  return merged.concat(rest).sort((a, b) => histAt(b) - histAt(a));
+  pairs.sort((a, b) => a.dist - b.dist ||
+    Math.abs(a.t - a.start) - Math.abs(b.t - b.start) || a.t - b.t);
+  const assigned = new Set();
+  const slots = new Set();
+  for (const { it, c, title } of pairs) {
+    if (assigned.has(it)) continue;
+    const slot = [c.id || c.at, title, it.kind,
+      it.kind === 'ledger' ? (it.ledger?.target || '') : ''].join('|');
+    if (slots.has(slot)) continue;
+    slots.add(slot);
+    assigned.add(it);
+    (it.kind === 'body' ? c.mergedBody : c.mergedLedger)
+      .push({ ...it, title });
+    c.changed = !!(c.changed || it.changed);
+  }
+  const rest = restAll.filter((it) => !assigned.has(it));
+  return chases.concat(rest).sort((a, b) =>
+    histAt(b) - histAt(a) ||
+    histAt({ at: b.finished_at }) - histAt({ at: a.finished_at }));
 }
 function expandHistByTitle(items) {
   const out = [];
@@ -528,11 +553,13 @@ function histDetail(it, titles, types, histKey) {
   const byTransfer = new Map();
   const sources = new Set();
   const transferKey = (disk, episode) => String(disk).replace(/\s+/g, '') + '|' +
-    String(episode).replace(/E0+(?=\d)/g, 'E');
+    String(episode).replace(/整包/g, '').replace(/[–—]/g, '-')
+      .replace(/E0+(?=\d)/g, 'E');
   const addLedger = (entry) => {
     const e = entry.ledger || entry;
     const isMovie = e.movie || types[e.subscription_id] === 'movie';
-    const ep = isMovie ? '正片' : e.complete_unknown ? '全集（集数未知）'
+    const ep = isMovie ? '正片' : e.episode_text ? e.episode_text
+      : e.complete_unknown ? '全集（集数未知）'
       : e.episode > 0 ? (e.season
         ? 'S' + String(e.season).padStart(2, '0') + 'E' + e.episode
         : 'E' + e.episode) : '集数未知';
@@ -554,9 +581,18 @@ function histDetail(it, titles, types, histKey) {
   const candBlocks = [];
   const addBody = (b) => {
     const bst = b.stats || {};
-    const details = (b.details || []).slice().sort((a, c) =>
-      ({ '已转存': 0, '转存失败': 1, '已跳过': 2 }[a.status] ?? 3) -
-      ({ '已转存': 0, '转存失败': 1, '已跳过': 2 }[c.status] ?? 3));
+    const seenDetail = new Set();
+    const details = (b.details || []).filter((d) => {
+      const k = [d.source, d.episode, d.status, d.target, d.title,
+        d.sharer, d.listed_points, d.actual_points].join('|');
+      if (seenDetail.has(k)) return false;
+      seenDetail.add(k);
+      return true;
+    }).sort((a, c) =>
+      ({ '已转存': 0, '转存失败': 1, '已转存（其他轮次）': 2,
+         '已跳过': 3 }[a.status] ?? 4) -
+      ({ '已转存': 0, '转存失败': 1, '已转存（其他轮次）': 2,
+         '已跳过': 3 }[c.status] ?? 4));
     if (details.length) {
       // 按来源汇总一行，候选全量收进可展开块：转存带画质/体积/
       // 分享者/标题，跳过带原因（本体没给写未注明，不编）
@@ -658,7 +694,8 @@ function resourceLedgerHtml(h) {
     (row.subscription_id != null ? String(row.subscription_id) === String(histSub.id)
       : row.title === histSub.title));
   const sources = ['全部', 'Re0', '栖影', '聚影', '盘搜'];
-  const selected = rows.filter((row) => ledgerSource === '全部' || row.source === ledgerSource);
+  const selected = rows.filter((row) => ledgerSource === '全部' || row.source === ledgerSource)
+    .sort((a, b) => histAt(b) - histAt(a));
   let html = '<div class="cd-ledger-nav" role="group" aria-label="资源来源">' +
     sources.map((name) => {
       const count = name === '全部' ? rows.length : rows.filter((r) => r.source === name).length;
@@ -733,7 +770,7 @@ function renderHistory(h) {
         changed: !isNoNewBody(b) })),
       (h.ledger || []).map((e) => ({ kind: 'ledger', category: '栖影解锁',
         at: e.at, title: '订阅', ledger: e, changed: true })))
-      .sort((a, b) => (new Date(b.at) || b.at || 0) - (new Date(a.at) || a.at || 0));
+      .sort((a, b) => histAt(b) - histAt(a));
   }
   const filters = [['all', '全部'], ['changed', '有转存/失败'],
     ['quiet', '无新集'], ['ledger', '资源账本']];
@@ -749,7 +786,8 @@ function renderHistory(h) {
     .filter(histMatchesSub);
   const expanded = histFilter === 'ledger' ? [] : expandHistByTitle(mergeHistRounds(matched));
   const shown = expanded.filter((it) => histFilter === 'all' ||
-    (histFilter === 'changed' ? it.changed : !it.changed));
+    (histFilter === 'changed' ? it.changed : !it.changed))
+    .sort((a, b) => histAt(b) - histAt(a)); // 倒序：最新在上
   let html = '<div class="cd-sec cd-hist-heading">' +
     (histSub ? '<span class="cd-hist-sub">《' + esc(histSub.title) + '》' +
       '<button type="button" data-hist-clear aria-label="清除剧集筛选，' +
@@ -801,11 +839,22 @@ function renderHistory(h) {
         it._onlyTitle || headOf(it)].join('|');
       let summary = histSummary(it);
       const successful = (it.mergedBody || []).flatMap((b) =>
-        (b.details || []).filter((d) => d.status_raw === 'transferred'));
-      if (successful.length && /^(无新集|暂无更新|暂无新集)/.test(summary)) {
+        (b.details || []).filter((d) => d.status === '已转存'));
+      if (successful.length) {
         const eps = [...new Set(successful.map((d) => d.episode).filter(Boolean))];
-        summary = ['已转存 ' + (eps.slice(0, 3).join('、') || successful.length + ' 条') +
-          (eps.length > 3 ? ' 等' + eps.length + ' 集' : ''), receiptSummary(successful)].filter(Boolean).join(' · ');
+        const doneRows = (st.rows || []).filter((r) =>
+          (!it._onlyTitle || r.title === it._onlyTitle) &&
+          /^(转存|洗版)\s+/.test(r.result));
+        if (/^(无新集|暂无更新|暂无新集)/.test(summary)) {
+          summary = ['已转存 ' + (eps.slice(0, 3).join('、') || successful.length + ' 条') +
+            (eps.length > 3 ? ' 等' + eps.length + ' 集' : ''), receiptSummary(successful)].filter(Boolean).join(' · ');
+        } else if (doneRows.length === 1 && eps.length &&
+            /^(转存|洗版)\s+\S+/.test(summary) &&
+            !eps.every((e) => summary.includes(e))) {
+          // 旧记录标题只写最新集时，用本轮明细的实际范围纠正
+          summary = summary.replace(/^(转存|洗版)\s+\S+/,
+            '$1 ' + eps.join('、'));
+        }
       }
       const failed = /失败|中断|未查全|待核对/.test(summary);
       const done = /^(转存|已转存|已提交离线|洗版)/.test(summary) || it.kind === 'body' && st.transferred;
@@ -828,7 +877,10 @@ function renderHistory(h) {
       if (!byTitle.has(it._onlyTitle)) byTitle.set(it._onlyTitle, []);
       byTitle.get(it._onlyTitle).push(it);
     }
-    for (const [title, list] of [...byTitle].sort(([a], [b]) => Number(!a) - Number(!b))) {
+    for (const list of byTitle.values())
+      list.sort((a, b) => histAt(b) - histAt(a));
+    for (const [title, list] of [...byTitle].sort(([a, la], [b, lb]) =>
+      Number(!a) - Number(!b) || histAt(lb[0]) - histAt(la[0]))) {
       const groups = groupConsecutive(list, (it) => !it.changed ? 'quiet' :
         it.status === 'failed' && /已中断|超过5分钟/.test(it.message || '') ? 'interrupted' : '')
         .filter((g) => histFilter === 'all' || (histFilter === 'quiet') === (g.kind === 'quiet'));
