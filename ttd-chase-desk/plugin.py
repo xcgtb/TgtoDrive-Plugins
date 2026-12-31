@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.95"
+__version__ = "1.10.96"
 import contextlib
 import fcntl
 import logging
@@ -1685,6 +1685,13 @@ def _stop_segments(context, stopped, sid, sub, info, text,
                 max(_effective_have(have or {}, sid, target, season),
                     known)):
             continue
+        # 等待落地暂缓判停：全集包刚转存、库存还没认到时先停，
+        # 超宽限未落地就成了已停止的缺集剧，再也补不回来。
+        # 防重账本保留，落地销等待后下一轮派生再停。
+        if episodes is not None and _waiting_blocks_stop(
+                context, episodes, sid, target, season,
+                known or None):
+            continue
         # 多目标盘齐套才整停（不按盘独立停，账本结构不变）：
         # 一个盘全集、另一启用盘还缺集时不记停止，继续追缺的盘；
         # 卡片逐盘徽章会显示哪盘全集、哪盘还缺。无法证明其他盘
@@ -1697,6 +1704,11 @@ def _stop_segments(context, stopped, sid, sub, info, text,
                 if _other == target:
                     continue
                 if episodes is None:
+                    _all_done = False
+                    break
+                if _waiting_blocks_stop(context, episodes, sid,
+                                        _other, season,
+                                        known or None):
                     _all_done = False
                     break
                 _oeps, _ofloor, _obase = _effective_episodes(
@@ -1915,20 +1927,62 @@ def _enabled_targets(sub):
     return [r['target_provider'] for r in _rules_of(sub or {})]
 
 
-def _tmdb_covered(episodes, sid, season, count, targets=None):
+_INVENTORY_RELIABLE = {}
+
+
+def _inventory_reliable(context, sid, target):
+    """本进程最近一次库存扫描对该订阅/网盘是否可靠（扫描
+    完整、无挂载断/映射不完整）。没扫过返回 None：纯判定
+    调用按保守暂缓，正式轮次先合并库存再判停、必有结论。"""
+    if context is None:
+        return None
+    key = (str((context or {}).get('data_dir') or '.'), sid, target)
+    return _INVENTORY_RELIABLE.get(key)
+
+
+def _waiting_blocks_stop(context, episodes, sid, target, season,
+                        upto=None):
+    """等待落地是否暂缓判停：有可靠库存映射才暂缓（落地
+    能被库存认到/超宽限能撤销挂缺口）；无映射/挂载断时
+    等下去也证明不了，保持原判停，映射恢复后存量核实兜底。"""
+    if _inventory_reliable(context, sid, target) is False:
+        return False
+    return bool(_waiting_within(episodes, sid, target, season, upto))
+
+
+def _waiting_within(episodes, sid, target, season, upto=None):
+    """宽限期内等待落地的集（upto 给定时只看该集号以内）：
+    已记账但库存还没认到，判停必须暂缓——落地失败超宽限后
+    库存对账撤销记账挂缺口，届时才按真实缺口继续追。"""
+    waiting = _waiting_eps(episodes, sid, target, season)
+    if upto:
+        waiting = {e for e in waiting if e <= upto}
+    return waiting
+
+
+def _tmdb_covered(episodes, sid, season, count, targets=None,
+                  context=None):
     """某季已转集数是否无缺口覆盖 1..count。
 
     targets 给定时要求全部启用目标盘各自齐套才算覆盖（多盘
-    一盘齐、一盘缺不整停）；不给时兼容旧调用任一网盘齐套。"""
+    一盘齐、一盘缺不整停）；不给时兼容旧调用任一网盘齐套。
+    宽限期内有等待落地集不算齐套：转存回执成功不等于已落地，
+    先停了超宽限发现缺集就再也追不回来。"""
     if targets is None:
         targets = {t for (s_, t, _season) in (episodes or {})
                    if s_ == sid}
         return any(set(range(1, count + 1)) <= _effective_episodes(
-            episodes, sid, t, season)[0] for t in targets)
+            episodes, sid, t, season)[0]
+            and not _waiting_blocks_stop(
+                context, episodes, sid, t, season, count)
+            for t in targets)
     if not targets:
         return False
     return all(set(range(1, count + 1)) <= _effective_episodes(
-        episodes, sid, t, season)[0] for t in targets)
+        episodes, sid, t, season)[0]
+        and not _waiting_blocks_stop(
+                context, episodes, sid, t, season, count)
+        for t in targets)
 
 
 def _tmdb_last_episode(detail):
@@ -2057,7 +2111,7 @@ def _tmdb_true_finished(detail, season=None, count=None, today=None):
     return age is not None and age > 24
 
 
-def _tmdb_all_covered(sub, episodes, detail):
+def _tmdb_all_covered(sub, episodes, detail, context=None):
     """各季（或指定季）是否无缺口集齐 TMDB 集数；返回总集数或 0。"""
     counts = _tmdb_season_counts(detail)
     total_seasons = _ep_int(detail.get('number_of_seasons')) or (
@@ -2070,24 +2124,26 @@ def _tmdb_all_covered(sub, episodes, detail):
         seasons = [want] if want else list(range(1, total_seasons + 1))
         if all(x in counts and _tmdb_covered(
                 episodes, sid, x, counts[x],
-                _enabled_targets(sub)) for x in seasons):
+                _enabled_targets(sub), context=context)
+                for x in seasons):
             return counts[want] if want else eps_total
         return 0
     if eps_total and _tmdb_covered(
             episodes, sid, want or 1, eps_total,
-            _enabled_targets(sub)):
+            _enabled_targets(sub), context=context):
         return eps_total
     return 0
 
 
-def _tmdb_pending_finish(sub, episodes, detail, today=None):
+def _tmdb_pending_finish(sub, episodes, detail, today=None,
+                         context=None):
     """已集齐但 TMDB 未标完结、末集播出未过 24 小时：卡片明示
     「已集齐，待 TMDB 标完结」，不提前停、也不装作还在追新。"""
     detail = detail if isinstance(detail, dict) else {}
     if str(detail.get('status') or '').strip().lower() in (
             'ended', 'canceled', 'cancelled'):
         return False
-    if not _tmdb_all_covered(sub, episodes, detail):
+    if not _tmdb_all_covered(sub, episodes, detail, context):
         return False
     counts = _tmdb_season_counts(detail)
     total_seasons = _ep_int(detail.get('number_of_seasons')) or (
@@ -2127,7 +2183,7 @@ def _reactivate_stopped(sub, stopped, detail):
     return changed
 
 
-def _tmdb_stops(sub, episodes, detail, today=None):
+def _tmdb_stops(sub, episodes, detail, today=None, context=None):
     """TMDB 每季对账停止清单 [(季或None整部, 集数)]：每季
     集数以 TMDB seasons[].episode_count 为权威，已转无缺口
     齐到该季集数、且该季已是过去季（或整剧 Ended/末集播出
@@ -2144,7 +2200,8 @@ def _tmdb_stops(sub, episodes, detail, today=None):
     want = _season_key((sub.get('metadata') or {}).get('season'))
     sid = sub.get('id')
     if not counts:
-        ep = _tmdb_ended_ep(sub, episodes, detail, today=today)
+        ep = _tmdb_ended_ep(sub, episodes, detail, today=today,
+                            context=context)
         return [(None, ep)] if ep else []
     stops = []
     for season in sorted(counts):
@@ -2155,7 +2212,7 @@ def _tmdb_stops(sub, episodes, detail, today=None):
                     detail, season, counts[season], today))):
             continue
         if _tmdb_covered(episodes, sid, season, counts[season],
-                         _enabled_targets(sub)):
+                         _enabled_targets(sub), context=context):
             stops.append((season, counts[season]))
     true_done = ended or _tmdb_true_finished(
         detail, total_seasons, counts.get(total_seasons), today)
@@ -2163,7 +2220,8 @@ def _tmdb_stops(sub, episodes, detail, today=None):
             and all(season in counts
                     and _tmdb_covered(episodes, sid, season,
                                       counts[season],
-                                      _enabled_targets(sub))
+                                      _enabled_targets(sub),
+                                      context=context)
                     for season in range(1, total_seasons + 1)):
         total_eps = _ep_int(detail.get('number_of_episodes')) \
             or sum(counts.values())
@@ -2171,7 +2229,8 @@ def _tmdb_stops(sub, episodes, detail, today=None):
     return stops
 
 
-def _tmdb_ended_ep(sub, episodes, detail, today=None):
+def _tmdb_ended_ep(sub, episodes, detail, today=None,
+                   context=None):
     """TMDB 完结交叉验证（纯判定）：TMDB status=Ended，或末集
     播出过 24 小时且无下一集（Returning 未标 Ended 的真完结），
     且已转集数无缺口齐到 TMDB 总集数才算整部完结，返回总集数；
@@ -2206,7 +2265,8 @@ def _tmdb_ended_ep(sub, episodes, detail, today=None):
         if all(season in counts
                and _tmdb_covered(episodes, sid, season,
                                  counts[season],
-                                 _enabled_targets(sub))
+                                 _enabled_targets(sub),
+                                 context=context)
                for season in range(1, seasons_total + 1)):
             return eps_total
         return None
@@ -2220,6 +2280,9 @@ def _tmdb_ended_ep(sub, episodes, detail, today=None):
                 episodes, sid, target, 1)
             if not set(range(1, eps_total + 1)) <= eps:
                 return None
+            if _waiting_blocks_stop(context, episodes, sid,
+                                    target, 1, eps_total):
+                return None
             continue
         total = 0
         for season in range(1, seasons_total + 1):
@@ -2227,6 +2290,9 @@ def _tmdb_ended_ep(sub, episodes, detail, today=None):
                 _have_key(sid, target, season)) or {}
             eps = set(ent.get('eps') or [])
             if not eps or eps != set(range(1, max(eps) + 1)):
+                return None
+            if _waiting_blocks_stop(context, episodes, sid,
+                                    target, season):
                 return None
             total += max(eps)
         if total != eps_total:
@@ -2682,6 +2748,13 @@ def _merge_inventory(context, subs, have, episodes, progress=None,
         inventory = {}
     if scan_issues is not None:
         scan_issues.update(incomplete)
+    for sub in subs:
+        if isinstance(sub, dict) and not _is_movie_sub(sub):
+            for rule in _rules_of(sub):
+                _INVENTORY_RELIABLE[(
+                    str((context or {}).get('data_dir') or '.'),
+                    sub.get('id'),
+                    rule['target_provider'])] = not incomplete
     if not inventory:
         return inventory
     dirty = False
@@ -2896,11 +2969,16 @@ def _tmdb_detail(context, sub, fetch):
     _memo = _TMDB_MEMO.get((str(path), key))
     if _memo and time.time() - _memo[0] < 600:
         return _memo[1]
+    # season_final_episode 显式空值=已尝试直连未拿到末集：
+    # 1 小时内认缓存不反复打本体，超 1 小时重试、直连恢复
+    # 能补全；有末集的完整缓存仍用 6 小时。
+    _cache_ttl = 21600 if (ent.get('detail') or {}).get(
+        'season_final_episode') else 3600
     if ent.get('detail') and ent['detail'].get('status') \
             and 'upcoming' in ent['detail'] \
             and 'last_episode' in ent['detail'] \
             and 'season_final_episode' in ent['detail'] \
-            and time.time() - (ent.get('at') or 0) < 21600:
+            and time.time() - (ent.get('at') or 0) < _cache_ttl:
         _TMDB_MEMO[(str(path), key)] = (time.time(), ent['detail'])
         return ent['detail']
     try:
@@ -2944,6 +3022,9 @@ def _tmdb_detail(context, sub, fetch):
     else:
         keep['upcoming'] = ([keep['next_episode']]
                             if keep.get('next_episode') else [])
+        # 仅本体取数：末集显式记空值进缓存，跨进程不再每开
+        # 一次页面就重打本体详情（1 小时后重试直连补全）。
+        keep['season_final_episode'] = None
     cache[key] = {'at': int(time.time()), 'detail': keep}
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -2976,7 +3057,10 @@ def _derive_stopped_tmdb(context, subs_by_id, stopped, episodes,
             changed = True
         # 存量误停自愈：多盘时一盘齐就记的停止，若 TMDB 集数
         # 能证明还有启用盘未齐套，撤销停止继续追缺的盘；
-        # 集数证明不了（无每季/总集数据）不乱撤销。
+        # 集数证明不了（无每季/总集数据）不乱撤销。手动暂停
+        # 的订阅不撤销自动停止，暂停状态原样保留。
+        if sub.get('enabled') is False:
+            continue
         _counts = _tmdb_season_counts(detail)
         _total_eps = _ep_int(detail.get('number_of_episodes')) or (
             sum(_counts.values()) if _counts else 0)
@@ -2985,13 +3069,15 @@ def _derive_stopped_tmdb(context, subs_by_id, stopped, episodes,
             if _season is not None and _counts.get(_season):
                 if not _tmdb_covered(episodes, sid, _season,
                                      _counts[_season],
-                                     _enabled_targets(sub)):
+                                     _enabled_targets(sub),
+                                     context=context):
                     stopped.pop(_key, None)
                     changed = True
             elif _season is None and _counts:
                 if not all(_tmdb_covered(
                         episodes, sid, _sn, _counts[_sn],
-                        _enabled_targets(sub)) for _sn in _counts):
+                        _enabled_targets(sub), context=context)
+                        for _sn in _counts):
                     stopped.pop(_key, None)
                     changed = True
             elif _season is None and _total_eps:
@@ -2999,10 +3085,12 @@ def _derive_stopped_tmdb(context, subs_by_id, stopped, episodes,
                     (sub.get('metadata') or {}).get('season')) or 1
                 if not _tmdb_covered(episodes, sid, _want,
                                      _total_eps,
-                                     _enabled_targets(sub)):
+                                     _enabled_targets(sub),
+                                     context=context):
                     stopped.pop(_key, None)
                     changed = True
-        for season, ep in _tmdb_stops(sub, episodes, detail):
+        for season, ep in _tmdb_stops(sub, episodes, detail,
+                                      context=context):
             if _mark_stopped(stopped, sid, season, ep):
                 changed = True
     if persist and changed:
@@ -3029,6 +3117,185 @@ def _reactivate_stopped_early(context, subs_by_id, stopped, fetch):
         except Exception:
             pass
     return changed
+
+
+def _apply_confirmed_missing(context, episodes, complete,
+                             missing_map, persist=True):
+    """库存确认缺集后清假记账：集数集合/等待/完结标记一并清，
+    缺口账本才认得到、候选才按补缺口转，不被旧账当已齐跳过。
+    本轮候选/账本重记会把假集加回来，调用方合并库存后再调
+    一次兜底。返回是否变化。"""
+    changed = False
+    for (sid, target, season), missing in (missing_map or {}).items():
+        if not missing:
+            continue
+        buckets = [season] + ([None] if season == 1 else [])
+        for bucket in buckets:
+            key = _have_key(sid, target, bucket)
+            ent = (episodes or {}).get(key)
+            if isinstance(ent, dict):
+                before = set(ent.get('eps') or [])
+                ent['eps'] = before - set(missing)
+                for ep in missing:
+                    (ent.get('pending') or {}).pop(ep, None)
+                if ent['eps'] != before:
+                    changed = True
+            if complete is not None and key in complete:
+                complete.pop(key, None)
+                changed = True
+    if changed and persist:
+        try:
+            _save_episodes(context, episodes)
+        except Exception:
+            pass
+        if complete is not None:
+            try:
+                _save_complete(context, complete)
+            except Exception:
+                pass
+    return changed
+
+
+def _verify_stopped(context, subs, stopped, params, state,
+                    state_path, fetch, manual, only_sub, now):
+    """旧版误停存量核实：已整停订阅按间隔（或手动/单部显式
+    请求）做一次只读库存核对，确认缺集才撤销对应季与整部
+    自动停止、恢复追更补集；手动暂停（enabled 关）不碰。
+    映射不完整/挂载断/无库存条目不撤账，等待落地宽限内
+    不算缺集。核实时间记账本，心跳 5 分钟不反复全扫。
+    返回 (提示行, 确认缺集 {(订阅,网盘,季): 集集合})。"""
+    lines, missing_map = [], {}
+    verify = state.get('stop_verify') if isinstance(
+        state.get('stop_verify'), dict) else {}
+    due_subs = []
+    for sid in sorted(subs or {}):
+        sub = subs[sid]
+        if not sub.get('enabled') or _is_movie_sub(sub):
+            continue
+        if not _stop_whole(sub, stopped):
+            continue
+        try:
+            iv = max(30, min(int(
+                sub.get('interval_minutes') or 360), 10080))
+        except (TypeError, ValueError):
+            iv = 360
+        last = int(verify.get(str(sid)) or 0)
+        if manual or only_sub is not None or not last \
+                or now - last >= iv * 60:
+            due_subs.append(sub)
+    if not due_subs:
+        return lines, missing_map
+    episodes = _load_episodes(context)
+    progress = _load_progress(context)
+    have = dict(progress)
+    scan_issues = set()
+    inventory = _merge_inventory(
+        context, due_subs, have, episodes, progress=progress,
+        params=params, scan_issues=scan_issues)
+    for sub in due_subs:
+        verify[str(sub['id'])] = int(now)
+    state['stop_verify'] = verify
+    try:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        _save_json_locked(state_path, state)
+    except Exception:
+        pass
+    if scan_issues:
+        return lines, missing_map
+    complete = _load_complete(context)
+    stopped_changed = False
+    for sub in due_subs:
+        sid = sub['id']
+        try:
+            tmdb = int(sub.get('tmdb_id') or sub.get('external_id'))
+        except (TypeError, ValueError):
+            continue
+        targets = _enabled_targets(sub)
+        want = _season_key(
+            (sub.get('metadata') or {}).get('season'))
+        season_eps = {season: _ep_int((ent or {}).get('ep'))
+                      for (s_, season), ent in stopped.items()
+                      if s_ == sid and season is not None}
+        whole_ep = _ep_int(
+            (stopped.get((sid, None)) or {}).get('ep'))
+        detail = {}
+        if fetch is not None:
+            try:
+                detail = _tmdb_detail(context, sub, fetch) or {}
+            except Exception:
+                detail = {}
+        counts = _tmdb_season_counts(detail)
+        gap_seasons = set()
+        for target in targets:
+            inv = {}
+            found = False
+            keys = [(tmdb, target)] + (
+                [(tmdb, None)] if len(targets) == 1 else [])
+            for key in keys:
+                if key in inventory:
+                    found = True
+                    for sn, eps in inventory[key].items():
+                        inv.setdefault(sn, set()).update(eps)
+            if not found:
+                continue  # 无可靠库存映射，不凭空撤账
+            if want:
+                scopes = {want: whole_ep or season_eps.get(want)}
+            elif counts:
+                scopes = dict(counts)
+            else:
+                scopes = dict(season_eps)
+                for (s_, t_, season), ent in episodes.items():
+                    if s_ == sid and t_ == target \
+                            and season is not None \
+                            and (ent or {}).get('eps'):
+                        scopes.setdefault(season, None)
+            for season, expected_end in scopes.items():
+                inv_eps = inv.get(season) or set()
+                if not inv_eps:
+                    continue  # 该季库存无条目，映射证明不了缺集
+                ledger, floor, baseline = _effective_episodes(
+                    episodes, sid, target, season)
+                expected = (set(range(1, expected_end + 1))
+                            if expected_end else set(ledger))
+                if not baseline and floor:
+                    expected = {e for e in expected if e > floor}
+                missing = expected - inv_eps - _waiting_within(
+                    episodes, sid, target, season)
+                missing = {e for e in missing
+                           if e and e != COMPLETE_UNKNOWN_EP}
+                if missing:
+                    missing_map.setdefault(
+                        (sid, target, season), set()).update(missing)
+                    gap_seasons.add(season)
+        if gap_seasons:
+            # 确认缺集本轮就补：清上次检查时间让到期门放行，
+            # 不等下一个间隔（手动/单部本来就直达）
+            last_check = state.get('last_check')
+            if isinstance(last_check, dict):
+                last_check.pop(str(sid), None)
+            for key in [(sid, None)] + [
+                    (sid, season) for season in gap_seasons] + (
+                    [(sid, want)] if want else []):
+                if stopped.pop(key, None) is not None:
+                    stopped_changed = True
+            eps_txt = '、'.join(
+                'S%02dE%s' % (season, '、E'.join(
+                    str(e) for e in sorted(missing_map.get(
+                        (sid, t, season), []))))
+                for season in sorted(gap_seasons) for t in targets
+                if missing_map.get((sid, t, season)))
+            lines.append(
+                '《%s》库存核对发现缺集 %s，已撤销完结停止、'
+                '恢复追更补集' % (sub.get('title'), eps_txt))
+    if missing_map:
+        _apply_confirmed_missing(
+            context, episodes, complete, missing_map)
+    if stopped_changed:
+        try:
+            _save_stopped(context, stopped)
+        except Exception:
+            pass
+    return lines, missing_map
 
 
 def _manual_flag_path(context):
@@ -4608,6 +4875,15 @@ def chase_fix(params, context=None):
     if auto_stop:
         _reactivate_stopped_early(context, subs, stopped, req)
     not_due_lines = []
+    _verify_missing = {}
+    if auto_stop:
+        # 旧版误停存量：按间隔/显式请求核实库存，确认缺集
+        # 撤销自动停止并入本轮补集；页面不写正式账本。
+        _verify_lines, _verify_missing = _verify_stopped(
+            context, subs, stopped, params, _state, _state_path,
+            req, manual, only_sub, search_started)
+        not_due_lines += _verify_lines
+    params['_stop_verify_missing'] = _verify_missing
     _active = {}
     for _sid in sorted(subs):
         _sub = subs[_sid]
@@ -4689,9 +4965,10 @@ def chase_fix(params, context=None):
         _sub = subs[_sid]
         if not _sub.get('enabled'):
             continue
-        if not manual and only_sub is None \
-                and not _sub_due(_sub, search_started):
-            continue
+        # 到期只判一次（开轮统一到期门）：插件有 last_check 以
+        # 插件时钟为准、首次无记录沿用本体计划，都已在 _active
+        # 定版；这里再按本体 next_check_at 拦会把已到期剧的
+        # Re0 跳过、再等一个间隔。手动/单部同样直达。
         _left = _search_left(params)
         if _left is not None and _left <= 0:
             _re0_skipped.append(_sid)
@@ -4907,6 +5184,10 @@ def chase_fix(params, context=None):
     # 真实库存同步：分享库+网盘侧 strm 已入库集并入进度/集数，
     # 外部入库（手动转存等）不再被当新集重复转花积分
     _merge_inventory(context, subs, have, episodes, progress=progress, params=params)
+    if _verify_missing:
+        # 候选/账本重记可能把确认缺集加回来，再清一次假记账
+        _apply_confirmed_missing(
+            context, episodes, complete, _verify_missing)
     if auto_stop:
         # 存量已转全集从严派生停止（缺口未补齐不停止）；
         # 本体漏标完结的包再用 TMDB 权威状态交叉验证
@@ -7019,10 +7300,11 @@ def _rule_version(sub):
         ','.join(sorted(str(t) for t in targets if t)))
 
 
+# next_check_at/next_check_due 不进核对快照：下次检查每次按
+# 当前账本现算，旧快照的已到期标记覆盖回来会首屏误报。
 _VERIFIED_FIELDS = ('targets', 'next_episode', 'pending',
                     'finished_stopped', 'pending_finish',
-                    'finished_seasons', 'next_check_at',
-                    'next_check_due', 'status')
+                    'finished_seasons', 'status')
 
 
 def _display_target(current, previous, season):
@@ -7403,7 +7685,8 @@ def _list_subs(params, context, light=False):
                 _complete_auto_stop(params)
                 and not _stop_whole(s, stopped)
                 and _tmdb_pending_finish(
-                    s, episodes, tmdb_details.get(s['id']) or {})),
+                    s, episodes, tmdb_details.get(s['id']) or {},
+                    context=context)),
             'finished_seasons': sorted(
                 x for x in _stopped_seasons(stopped, s['id'])
                 if x is not None) if _complete_auto_stop(params)
@@ -7460,6 +7743,13 @@ def _list_subs(params, context, light=False):
             sub['id']: {'rule_version': sub.get('rule_version'),
                         **{k: sub.get(k) for k in _VERIFIED_FIELDS}}
             for sub in out}, merge=False)
+    for sub in out:
+        if any((t.get('waiting_eps') or t.get('missing_eps'))
+               for t in sub.get('targets') or []):
+            # 有待落地/缺口就不显示已完结停止（旧快照/旧账本
+            # 误停存量在正式核实前也不自相矛盾）
+            sub['finished_stopped'] = False
+            sub['pending_finish'] = False
     return {
         'pending': None,
         'subs': out,
@@ -9229,11 +9519,8 @@ def handle_page_action(action, payload, context):
         if not cur.get('enabled'):
             return {'message': '这部已暂停追更，未查未转'
                                '（先点继续追更）'}
-        if _complete_auto_stop(params) and _stop_whole(
-                cur, _load_stopped(context)):
-            return {'message': '这部已完结已停止，未查未转'
-                               '（关掉完结自动停止或点继续追更'
-                               '手动恢复才继续）'}
+        # 已完结停止也放行单部检查：正式任务先只读核实库存，
+        # 确认缺集撤销自动停止补集，真齐套才报已完结已停止。
         msg = _submit_manual(params, context, only_sub=sid,
                              title=cur.get('title') or '')
         return {'message': msg}

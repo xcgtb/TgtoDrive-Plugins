@@ -197,6 +197,7 @@ function cardHtml(x) {
         ? (x.media_type === 'movie' ? '正片 · 全集'
           : '已到 ' + (t.have_season ? 'S' + String(t.have_season).padStart(2, '0') + 'E' + t.have_ep : '第 ' + t.have_ep + ' 集')) +
           (x.media_type === 'movie' ? '' : t.have_complete_unknown ? ' · 全集（集数未知）' : t.have_complete ? ' · 全集' : '')
+          + ((t.missing_eps || []).length ? ' · 缺 E' + t.missing_eps.join('、E') : '')
           + ((t.waiting_eps || []).length ? ' · 等待落地 E' + t.waiting_eps.join('、E') : '')
         : t.have_complete_unknown ? '全集（集数未知）'
         : t.have_complete ? '全集' : '暂无转存') + '</span>').join('');
@@ -1669,9 +1670,11 @@ async function takePendingAdd() {
   } catch (e) { /* 取不到下次刷新再取，不挡列表 */ }
   finally { pendingTaking = false; }
 }
+// next_check_at/next_check_due 不进弱合并/补丁覆盖：下次检查
+// 每次按当前账本现算，旧值覆盖回来会首屏误报已到期。
 const PATCH_FIELDS = ['targets', 'next_episode', 'pending',
   'finished_stopped', 'pending_finish', 'finished_seasons',
-  'next_check_at', 'next_check_due', 'status'];
+  'status'];
 const isEmptyVal = (v) => v == null || v === ''
   || (Array.isArray(v) && !v.length)
   || (typeof v === 'object' && !Object.keys(v).length);
