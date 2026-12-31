@@ -58,6 +58,7 @@ function pumpCalls() {
 }
 let callSeq = 0;
 function call(action, payload, onStart) {
+  if (payload == null) payload = {}; // 本体要求 payload 必须是对象，null 会被宿主层拒绝
   const run = async () => {
     if (onStart) { try { onStart(); } catch (e) { /* 按钮文案失败不挡请求 */ } }
     for (let i = 0; ; i++) {
@@ -1961,7 +1962,7 @@ $('#cd-run').addEventListener('click', async () => {
   btn.disabled = true;
   btn.textContent = '等待提交…';
   try {
-    const r = await call('run_now', null,
+    const r = await call('run_now', {},
       () => { btn.textContent = '已开始…'; });
     TTD.notify(r.message, 'success');
     refreshSubs();
