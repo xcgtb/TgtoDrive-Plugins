@@ -540,8 +540,7 @@ function histTable(head, rows) {
       '<output>1 / ' + Math.ceil(rows.length / 5) + '</output><button type="button">下一页</button></nav>' : '') + '</div>';
 }
 function resultCell(result, reason) {
-  const cls = /^(转存|洗版|已转存)/.test(result) ? ' ok'
-    : result === '失败' ? ' bad' : '';
+  const cls = /失败/.test(result) ? ' bad' : /^(转存|洗版|已转存$|已提交离线|本体已转)/.test(result) ? ' ok' : '';
   return '<span class="cd-res' + cls + '">' + esc(result) + '</span>' +
     (reason ? '<small>' + esc(reason) + '</small>' : '');
 }
@@ -654,8 +653,8 @@ function histDetail(it, titles, types, histKey) {
         esc([multi ? r.title : '', r.target, '候选 ' + r.candidates,
           r.latest && !r.result.endsWith(r.latest) && '最新 ' + r.latest,
           r.have && '已有 ' + r.have, r.sharer && '分享者 ' + r.sharer].filter(Boolean).join(' · ')),
-        esc(done && r.points != null ? r.points + ' 分' : ''),
-        resultCell(r.result, r.reason)];
+        esc(done && r.points_known && r.points != null ? (r.actual ? '实扣 ' : '预计 ') + r.points + ' 分' : ''),
+        resultCell(r.offline ? r.result.replace(/^转存/, '已提交离线') : r.result, r.reason)];
       rows.push(detail);
       if (done && r.source === '栖影') {
         byTransfer.set(transferKey(r.target, r.result.split(/\s+/)[1]), detail);
@@ -667,6 +666,8 @@ function histDetail(it, titles, types, histKey) {
     for (const b of it.mergedBody || []) addBody(b);
     for (const e of it.mergedLedger || []) addLedger(e);
   }
+  const priority = (r) => r[3].includes('cd-res ok') ? 0 : r[3].includes('cd-res bad') ? 1 : 2;
+  rows.sort((a, b) => priority(a) - priority(b));
   let html = histTable(['来源', '内容', '积分', '结果'], rows) +
     candBlocks.join('');
   const uniqNotes = [...new Set(notes.filter(Boolean))];
@@ -750,6 +751,86 @@ function resourceLedgerHtml(h) {
   return html + '<p class="cd-ledger-note">每个来源最多显示最近 40 条。实际扣分以平台回执为准。</p>';
 }
 
+// 只汇总本剧、本轮的结果。来源行和回执可能描述同一次转存，不相加。
+function historyOutcome(it) {
+  const st = it.stats || {}, title = onlyTitleOf(it);
+  const rows = (st.rows || []).filter((r) => !title || r.title === title);
+  const bodies = it.kind === 'body' ? [it] : it.mergedBody || [];
+  const entries = (it.kind === 'ledger' ? [it] : it.mergedLedger || []).map((e) => e.ledger || e);
+  const details = bodies.flatMap((b) => b.details || []);
+  const saved = details.filter((d) => d.status === '已转存');
+  const transfers = rows.filter((r) => /^(转存\s|洗版\s|本体已转)/.test(r.result));
+  const ledgerDone = entries.filter((e) => e.transferred);
+  const done = !!(transfers.length || saved.length || ledgerDone.length ||
+    bodies.some((b) => !b.details?.length && b.stats?.transferred));
+  const single = (st.titles || []).length <= 1;
+  const interrupted = it.status === 'failed' && /已中断|超过5分钟/.test(it.message || '');
+  const timeout = (st.timeout_titles || []).includes(title);
+  const failed = rows.filter((r) => r.result === '失败');
+  const pending = rows.some((r) => r.result === '本体处理中') ||
+    entries.some((e) => !e.transferred);
+  const running = it.status === 'running';
+  const error = !!(failed.length || details.some((d) => d.status === '转存失败') ||
+    bodies.some((b) => ['failed', 'partial'].includes(b.status)) ||
+    (st.notes || []).some((n) => n.includes('失败') && (single || n.includes('《' + title + '》'))) ||
+    (single && ['failed', 'partial'].includes(it.status)));
+  const attention = !!(timeout || interrupted || pending || error);
+  const unique = (a) => [...new Set(a.filter(Boolean))];
+  const brief = (a) => a.slice(0, 2).join('、') + (a.length > 2 ? ' 等' + a.length + ' 项' : '');
+  const parts = [];
+  let label, episode = '';
+  const issue = interrupted ? '检查中断' : timeout ? '部分来源超时' :
+    error ? '部分失败' : pending ? '等待确认' : '';
+  if (done) {
+    const all = (pred) => transfers.length && transfers.every(pred);
+    label = all((r) => r.offline) ? '已提交离线' : all((r) => /^洗版/.test(r.result)) ? '已洗版' :
+      all((r) => r.gap_fill) ? '已补集' : '已转存';
+    const eps = unique(transfers.map((r) => r.result.split(/\s+/)[1]));
+    const actual = unique(saved.map((d) => d.episode));
+    const ledgerEps = ledgerDone.map((e) => e.episode_text || (e.episode > 0 ? 'E' + e.episode : ''));
+    // 老记录只写最高集时，优先展示同轮明细里的实际转存范围。
+    const actualRange = actual.length && transfers.length <= 1 && !ledgerDone.length &&
+      (!eps.length || actual.some((ep) => !eps[0].includes(ep)));
+    episode = brief(actualRange ? actual : unique([...eps,
+      ...actual.filter((ep) => !eps.some((range) => range.includes(ep))),
+      ...(eps.length ? [] : ledgerEps)]));
+    const sources = unique([...transfers.map((r) => saved.length && r.source === '本体' ? '' : r.source), ...saved.map((d) => d.source),
+      ledgerDone.length && '栖影']);
+    const disks = unique([...transfers.map((r) => DISKS[r.target] || r.target),
+      ...ledgerDone.map((e) => DISKS[e.target] || e.target)]);
+    const one = transfers.length === 1 ? transfers[0] : null;
+    const charge = sources.length === 1 && sources[0] === '栖影' && ledgerDone.length === 1 &&
+      transfers.length <= 1 ? ledgerDone[0].charge : '';
+    parts.push(issue, sources.join('、'), disks.join('、'), transfers.length > 1
+      ? transfers.length + ' 笔 · 积分见明细' : charge ||
+      (saved.length && !ledgerDone.length && !one?.actual ? receiptSummary(saved) :
+        one?.points_known ? (one.actual ? '实扣 ' : '预计 ') + one.points + ' 分' : ''));
+  } else if (running) {
+    label = '检查中';
+    parts.push(histSummary(it).replace(/^检查中，/, ''));
+  } else if (attention) {
+    label = issue === '部分失败' ? '检查失败' : issue;
+    const failure = failed[0] || details.find((d) => d.status === '转存失败');
+    parts.push(failure?.source, failure?.reason || (interrupted ? '请重新检查' :
+      timeout ? '本轮未查全' : pending ? entries[0]?.state || '等待转存结果' : '展开查看详情'));
+  } else if (rows.length || bodies.length || !it.changed) {
+    const sources = unique(rows.map((r) => r.source));
+    const count = rows.length ? rows.reduce((n, r) => n + (r.candidates || 0), 0) :
+      details.length || st.candidates || 0;
+    const skipped = rows.find((r) => r.result === '跳过' && r.reason);
+    label = skipped ? '已跳过' : '暂无新集';
+    parts.push(skipped?.reason, sources.length > 1 ? sources.length + ' 个来源' : sources[0],
+      (rows.length || details.length || st.candidates != null) && '候选 ' + count + ' 条');
+  } else {
+    label = '检查结果';
+    parts.push(histSummary(it));
+  }
+  const quiet = label === '暂无新集';
+  const tone = attention ? 'warn' : done ? 'success' : running ? 'running' : 'quiet';
+  return { label, episode, meta: parts.filter(Boolean).join(' · '), tone,
+    done, attention, quiet, interrupted: interrupted && !done };
+}
+
 function renderHistory(h) {
   updateSummary();
   const chev = '<span class="cd-chev">›</span>';
@@ -768,7 +849,7 @@ function renderHistory(h) {
         at: e.at, title: '订阅', ledger: e, changed: true })))
       .sort((a, b) => histAt(b) - histAt(a));
   }
-  const filters = [['all', '全部'], ['changed', '有转存/失败'],
+  const filters = [['all', '全部'], ['done', '已转存'], ['attention', '需关注'],
     ['quiet', '无新集'], ['ledger', '资源账本']];
   const isHeartbeatOnly = (it) => {
     if (it.kind !== 'chase' || it.changed) return false;
@@ -781,9 +862,9 @@ function renderHistory(h) {
   const matched = items.filter((it) => !isHeartbeatOnly(it))
     .filter(histMatchesSub);
   const expanded = histFilter === 'ledger' ? [] : expandHistByTitle(mergeHistRounds(matched));
-  const shown = expanded.filter((it) => histFilter === 'all' ||
-    (histFilter === 'changed' ? it.changed : !it.changed))
-    .sort((a, b) => histAt(b) - histAt(a)); // 倒序：最新在上
+  const views = new Map(expanded.map((it) => [it, historyOutcome(it)]));
+  const accepts = (it) => histFilter === 'all' || views.get(it)[histFilter];
+  const shown = expanded.filter(accepts);
   let html = '<div class="cd-sec cd-hist-heading">' +
     (histSub ? '<span class="cd-hist-sub">《' + esc(histSub.title) + '》' +
       '<button type="button" data-hist-clear aria-label="清除剧集筛选，' +
@@ -797,76 +878,35 @@ function renderHistory(h) {
   } else if (!shown.length) {
     html += '<div class="cd-empty">' + (histSub
       ? '《' + esc(histSub.title) + '》还没有符合的追更记录，点上方「✕ 全部」看全部。'
-      : histFilter === 'changed' ? '暂无转存或失败记录。'
+      : histFilter === 'done' ? '暂无转存记录。'
+      : histFilter === 'attention' ? '暂无需要关注的记录。'
       : histFilter === 'quiet' ? '还没有未发现新集的检查记录。'
       : '还没有追更记录，定时心跳或手动运行后会出现在这里。') + '</div>';
   } else {
     const titles = {}, types = {};
     ((data && data.subs) || []).forEach((x) => { titles[x.id] = x.title; types[x.id] = x.media_type; });
-    const headOf = (it) => {
-      if (it._onlyTitle) return it._onlyTitle;
-      const st = it.stats || {};
-      if (it.kind === 'ledger') {
-        return titles[(it.ledger || {}).subscription_id] || it.title || '订阅';
-      }
-      if (st.titles && st.titles.length) {
-        return st.titles[0] + (st.titles.length > 1
-          ? ' 等' + st.titles.length + '部' : '');
-      }
-      return it.title && it.title !== '到期检查' ? it.title : '追更记录';
-    };
-    const logHtml = (head, badge, badgeCls, at, one, detailHtml, histKey) => {
+    if (h.body_history_unavailable) html += '<p class="cd-notes">部分候选明细暂不可用</p>';
+    const marks = { success: 'M5 10l3 3 7-7', warn: 'M10 5v6m0 3v.2',
+      quiet: 'M6 10h8', running: 'M10 5v5l3 2' };
+    const logHtml = (view, at, detailHtml, histKey) => {
       const open = histExpanded.has(histKey);
-      return '<div class="cd-log' + badgeCls + (open ? ' open' : '') +
-      '" data-expand data-hist-key="' + esc(histKey) +
-      '"><div class="cd-log-head"><b>' +
-      esc(head) + '</b>' +
-      (badge && badge !== head
-        ? '<span class="cd-badge' + badgeCls + '"><i></i>' + esc(badge) +
-          '</span>' : '') +
-      '<time>' + esc(fmtTime(at)) + '</time>' + chev + '</div>' +
-      '<p class="cd-log-one">' + esc(one) + '</p>' +
-      '<div class="cd-log-detail"' + (open ? '' : ' hidden') + '>' +
-      detailHtml + '</div></div>';
+      return '<div class="cd-log' + (open ? ' open' : '') + '" data-expand data-hist-key="' +
+        esc(histKey) + '"><button type="button" class="cd-round-toggle is-' + view.tone +
+        '" aria-expanded="' + open + '"><svg aria-hidden="true" viewBox="0 0 20 20">' +
+        '<path d="' + marks[view.tone] + '"/></svg><span class="cd-round-result">' +
+        esc(view.label) + (view.episode ? ' <b>' + esc(view.episode) + '</b>' : '') +
+        '</span><time>' + esc(fmtTime(at)) + '</time>' + chev +
+        (view.meta ? '<span class="cd-log-one">' + esc(view.meta) + '</span>' : '') +
+        '</button><div class="cd-log-detail"' + (open ? '' : ' hidden') + '>' +
+        detailHtml + '</div></div>';
     };
     const itemHtml = (it) => {
-      const st = it.stats || {};
       const histKey = [it.kind || '', it.id || it.at || '',
-        it._onlyTitle || headOf(it)].join('|');
-      let summary = histSummary(it);
-      const successful = (it.mergedBody || []).flatMap((b) =>
-        (b.details || []).filter((d) => d.status === '已转存'));
-      if (successful.length) {
-        const eps = [...new Set(successful.map((d) => d.episode).filter(Boolean))];
-        const doneRows = (st.rows || []).filter((r) =>
-          (!it._onlyTitle || r.title === it._onlyTitle) &&
-          /^(转存|洗版)\s+/.test(r.result));
-        if (/^(无新集|暂无更新|暂无新集)/.test(summary)) {
-          summary = ['已转存 ' + (eps.slice(0, 3).join('、') || successful.length + ' 条') +
-            (eps.length > 3 ? ' 等' + eps.length + ' 集' : ''), receiptSummary(successful)].filter(Boolean).join(' · ');
-        } else if (doneRows.length === 1 && eps.length &&
-            /^(转存|洗版)\s+\S+/.test(summary) &&
-            !eps.every((e) => summary.includes(e))) {
-          // 旧记录标题只写最新集时，用本轮明细的实际范围纠正
-          summary = summary.replace(/^(转存|洗版)\s+\S+/,
-            '$1 ' + eps.join('、'));
-        }
-      }
-      const failed = /失败|中断|未查全|待核对/.test(summary);
-      const done = /^(转存|已转存|已提交离线|洗版)/.test(summary) || it.kind === 'body' && st.transferred;
-      const heading = it.status === 'running' ? '检查中' : /已中断/.test(summary) ? '检查中断'
-        : failed ? (done ? '部分成功' : '检查异常') : done ? '转存记录'
-        : it.kind === 'ledger' ? '解锁记录' : it.changed ? '检查结果' : '暂无新集';
-      const sources = [...new Set((st.rows || []).filter((r) =>
-        r.title === it._onlyTitle && (!done || /^(转存|洗版)/.test(r.result)))
-        .map((r) => r.source).filter(Boolean))];
-      const origin = it.kind === 'ledger' ? '栖影' : it.kind === 'body' ? '追更'
-        : sources.length === 1 ? sources[0] : '追更';
-      return logHtml(heading, origin, failed ? ' warn' : done ? ' on' : '',
-        it.at, (!it._onlyTitle && (it.subscription_id || it.ledger?.subscription_id)
-          ? '订阅 #' + (it.subscription_id || it.ledger.subscription_id) + ' · ' : '') + summary.replace(/^检查失败 · 已中断，/, '').replace(/^(无新集|暂无更新) · /, ''),
-        histDetail(it, titles, types, histKey),
-        histKey);
+        it._onlyTitle || it.subscription_id || it.ledger?.subscription_id || ''].join('|');
+      const view = views.get(it);
+      const sid = it.subscription_id || it.ledger?.subscription_id;
+      if (!it._onlyTitle && sid) view.meta = ['订阅 #' + sid, view.meta].filter(Boolean).join(' · ');
+      return logHtml(view, it.at, histDetail(it, titles, types, histKey), histKey);
     };
     const byTitle = new Map();
     for (const it of expanded) {
@@ -877,22 +917,26 @@ function renderHistory(h) {
       list.sort((a, b) => histAt(b) - histAt(a));
     for (const [title, list] of [...byTitle].sort(([a, la], [b, lb]) =>
       Number(!a) - Number(!b) || histAt(lb[0]) - histAt(la[0]))) {
-      const groups = groupConsecutive(list, (it) => !it.changed ? 'quiet' :
-        it.status === 'failed' && /已中断|超过5分钟/.test(it.message || '') ? 'interrupted' : '')
-        .filter((g) => histFilter === 'all' || (histFilter === 'quiet') === (g.kind === 'quiet'));
+      // 在筛选之前折叠，避免把两次转存之间的独立检查串到一起。
+      const groups = groupConsecutive(list, (it) => {
+        const view = views.get(it);
+        return view.quiet ? 'quiet' : view.interrupted ? 'interrupted' : '';
+      }).filter((g) => accepts(g.items[0]));
+      const total = groups.reduce((n, g) => n + g.items.length, 0);
       if (!groups.length) continue;
       if (!title) {
         html += '<details class="cd-unassigned"><summary>未关联剧名 · ' +
-          groups.reduce((n, g) => n + g.items.length, 0) + ' 条</summary>';
-      } else if (!histSub) html += '<div class="cd-hist-group">' + esc(title) + '</div>';
+          total + ' 条</summary>';
+      } else if (!histSub) html += '<div class="cd-hist-group"><span>' +
+        esc(title) + '</span><small>' + total + ' 条</small></div>';
       html += '<div class="cd-logs">' + groups.map((g) => {
         if (g.items.length > 1) {
           const latest = g.items[0], earliest = g.items[g.items.length - 1];
-          const stopped = g.kind === 'interrupted';
-          return logHtml(stopped ? '检查中断' : '暂无新集', '连续 ' + g.items.length + ' 条', stopped ? ' warn' : '',
-            latest.at, fmtTime(earliest.at) + ' – ' + fmtTime(latest.at),
+          const view = { ...views.get(latest),
+            meta: '连续 ' + g.items.length + ' 次 · 自 ' + fmtTime(earliest.at) };
+          return logHtml(view, latest.at,
             histTable(['时间', '概览'], g.items.map((it) => [
-              esc(fmtTime(it.at)), esc(histSummary(it))])),
+              esc(fmtTime(it.at)), esc(views.get(it).meta || histSummary(it))])),
             'group|' + title + '|' + (earliest.at || ''));
         }
         return itemHtml(g.items[0]);
@@ -954,9 +998,11 @@ function renderHistory(h) {
     }));
   });
   root.querySelectorAll('.cd-log[data-expand]').forEach((el) => {
-    el.addEventListener('click', () => {
+    const toggle = el.querySelector('.cd-round-toggle');
+    toggle.addEventListener('click', () => {
       const d = el.querySelector('.cd-log-detail');
       const open = el.classList.toggle('open');
+      toggle.setAttribute('aria-expanded', String(open));
       if (d) d.hidden = !open;
       if (open) histExpanded.add(el.dataset.histKey);
       else histExpanded.delete(el.dataset.histKey);

@@ -1,6 +1,6 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.37"
-LOGIC_VERSION = "0.3.37-per-season-release"  # 多季按季拆分放行，旧stay缓存立即失效
+__version__ = "0.3.38"
+LOGIC_VERSION = "0.3.38-per-season-release"  # 多季按季拆分放行，旧stay缓存立即失效
 import copy, fcntl, glob, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -844,6 +844,19 @@ def _stay_cache_ttl(info):
         return STAY_COMPLETE_CACHE_TTL
     return CACHE_TTL
 
+def _season_conflict(rel, release_seasons):
+    """整夹移动/按季清理前，逐层检查目录与文件，不能只看最近的季目录。"""
+    parts = re.split(r"[/\\]", rel or "")
+    seasons = {season_of_path(part + "/x") for part in parts[:-1]}
+    seasons.discard(None)
+    eps = eps_set_of(parts[-1])
+    if eps == "invalid":
+        return bool(seasons & release_seasons) or bool(
+            ep_of(parts[-1]) and ep_of(parts[-1])[0] in release_seasons)
+    seasons.update(sn for sn, _ in eps or () if sn is not None)
+    return len(seasons) > 1 and bool(seasons & release_seasons)
+
+
 def _partial_seasons(info):
     """按季拆分放行的放行季集合；非拆分返回空集。"""
     info = info or {}
@@ -1183,6 +1196,9 @@ def clean_local(roots, name, dry, index=None, changed=None,
         # 删除范围只认确认清单内放行季文件，逐个复核身份不变。
         if manifest is None:
             return "按季清理缺确认清单，整目录保留不清理：%s" % d
+        for it in manifest.get("files") or []:
+            if _season_conflict(it.get("rel"), only_seasons):
+                return "清单季号冲突（%s），保留不清理，待复核" % it["rel"]
         def _in_seasons(rel):
             sn = season_of_path(rel)
             if sn is not None:
@@ -3054,32 +3070,26 @@ def _partial_move_items(entries, release_seasons):
     direct = [e for e in entries if "/" not in (e.get("path") or "")]
     videos = [e for e in entries if not e.get("is_dir")
               and e["name"].rsplit(".", 1)[-1].lower() in VIDEO_EXTS]
-    move, moved_eps = [], set()
+    move = []
     release_stems = set()
+    for e in entries:
+        path = e.get("path") or e["name"]
+        if _season_conflict(path + ("/x" if e.get("is_dir") else ""), release_seasons):
+            return [], "目录或文件季号冲突（%s），整部留监控待复核" % path
     for e in videos:
         sn = season_of_path(e.get("path") or "")
         ep = ep_of(e["name"])
         season = sn if sn is not None else (ep[0] if ep else None)
         if season in release_seasons:
+            if "/" in (e.get("path") or "") and season_of_path(
+                    e["path"].split("/", 1)[0] + "/x") not in release_seasons:
+                return [], "非季目录混有放行季视频，结构含糊，整部留监控待复核"
             release_stems.add(e["name"].rsplit(".", 1)[0])
-            for pair in (eps_set_of(e["name"]) or set()):
-                if isinstance(pair, tuple) and pair[0] in release_seasons:
-                    moved_eps.add(pair)
-                elif isinstance(pair, tuple) and pair[0] is None and sn in release_seasons:
-                    moved_eps.add((sn, pair[1]))
     for e in direct:
         if e.get("is_dir"):
             sn = season_of_path(e["name"] + "/x")
             if sn in release_seasons:
                 move.append(str(e["fid"]))
-            elif sn is None:
-                inside = [v for v in videos
-                          if (v.get("path") or "").startswith(e["name"] + "/")]
-                for v in inside:
-                    ep = ep_of(v["name"])
-                    if ep and ep[0] in release_seasons:
-                        return [], ("非季目录「%s」混有放行季视频，结构含糊"
-                                    "整部留监控待复核" % e["name"])
             continue
         ep = ep_of(e["name"])
         stem = e["name"].rsplit(".", 1)[0]

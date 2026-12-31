@@ -38,7 +38,7 @@ class JudgePartial(unittest.TestCase):
         ok,msg,_=M._judge_tv("法警小队","290856",detail(),EPS+[(1,14)])
         self.assertFalse(ok); self.assertIn("越界",msg)
     def test_logic_version(self):
-        self.assertIn("0.3.37",M.LOGIC_VERSION)
+        self.assertIn(M.__version__, M.LOGIC_VERSION)
 
 class MoveItems(unittest.TestCase):
     def entries(self):
@@ -63,7 +63,36 @@ class MoveItems(unittest.TestCase):
         items,err=M._partial_move_items(es,{1})
         self.assertEqual(items,[]); self.assertIn("结构含糊",err)
 
+    def test_nested_season_cannot_move_with_parent(self):
+        es = self.entries()
+        es[2]["path"] = "Season 1/Season 2"
+        es[3]["path"] = "Season 1/Season 2/法警小队.S02E01.mkv"
+        self.assertEqual(M._attribution([es[1], es[3]], "法警小队")[0], "")
+        items, err = M._partial_move_items(es, {1})
+        self.assertEqual(items, [])
+        self.assertIn("季号冲突", err)
+
+    def test_nested_under_collection_with_bare_episode(self):
+        es = self.entries() + [
+            {"fid":"x", "name":"E02.mkv", "path":"合集/Season 1/E02.mkv",
+             "is_dir":False}]
+        items, err = M._partial_move_items(es, {1})
+        self.assertEqual(items, [])
+        self.assertIn("结构含糊", err)
+
 class LocalPartial(unittest.TestCase):
+    def test_season_conflict_is_preserved(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            show = root / "示例 (2026) {tmdb-1234}"
+            folder = show / "Season 1"
+            folder.mkdir(parents=True)
+            for season in (1, 2):
+                (folder / f"示例.S0{season}E01.strm").write_text("mock")
+            desc = M.clean_local([root], show.name, True,
+                                 manifest=M._snapshot_dir(show), only_seasons={1})
+            self.assertIn("季号冲突", desc)
+
     def test_local_eps_filtered(self):
         info={"partial":True,"release_seasons":[1]}
         local={"eps":{(1,1),(2,1)}}

@@ -117,7 +117,7 @@ class StayCacheTtl(unittest.TestCase):
 
     def test_logic_version_bumped(self):
         self.assertNotEqual(M.LOGIC_VERSION, "0.3.34-quality-wash")
-        self.assertIn("0.3.37", M.LOGIC_VERSION)
+        self.assertIn(M.__version__, M.LOGIC_VERSION)
 
 
 if __name__ == "__main__":

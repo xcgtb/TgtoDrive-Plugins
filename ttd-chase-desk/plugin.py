@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "2.0.0"
+__version__ = "2.0.1"
 import contextlib
 import fcntl
 import logging
@@ -2809,7 +2809,7 @@ def _landing_evidence_missing(inv_eps, pending_before, now):
 
 def _merge_inventory(context, subs, have, episodes, progress=None,
                      now=None, persist=True, params=None, cache_ttl=0,
-                     scan_issues=None):
+                     scan_issues=None, landed=None):
     """库存同步：真实库存集数并入 have/episodes（及 progress 落盘），
     进度与下次更新以库存为准；集数集合最大值也并入 have，防卡片
     进度只认进度桶、漏了集数集合里已有的集（如已到E33显30）。"""
@@ -2860,6 +2860,8 @@ def _merge_inventory(context, subs, have, episodes, progress=None,
             for season, eps in seasons.items():
                 if not eps:
                     continue
+                if landed is not None:
+                    landed[(sub['id'], t, season)] = set(eps)
                 # 落地销等待前先快照 pending 并判实证：同批
                 # 其他集已落地、唯独中间集缺失靠它判定，
                 # 记账销掉后就分不清同批已落地集
@@ -3221,6 +3223,52 @@ def _reactivate_stopped_early(context, subs_by_id, stopped, fetch):
         except Exception:
             pass
     return changed
+
+
+def _refresh_gaps(context, subs, episodes, landed, earlier, fetch):
+    """本轮最终扫描优先。初查缺失、复查落地的集不得再次撤账。"""
+    gaps = {}
+    for key, previous in earlier.items():
+        sid, target, season = key
+        if sid not in subs or not _inventory_reliable(context, sid, target):
+            continue
+        seen = landed.get(key)
+        if not seen:
+            continue
+        missing = previous - seen - _waiting_eps(episodes, sid, target, season)
+        if missing:
+            gaps[key] = missing
+
+    if fetch is None:
+        return gaps
+    # 末集没有更高集可作参照。只处理明确超时且其余各集均已落地、
+    # 官方已确认结束的季。普通最高集、未播集和不完整扫描继续保留。
+    import time
+    now = time.time()
+    for key, seen in landed.items():
+        sid, target, season = key
+        sub = subs.get(sid) or {}
+        if not (season and seen and sub.get('enabled')
+                and _inventory_reliable(context, sid, target)):
+            continue
+        wanted = _season_key((sub.get('metadata') or {}).get('season'))
+        if wanted and wanted != season:
+            continue
+        end = max(seen) + 1
+        if end != len(seen) + 1 or end >= COMPLETE_UNKNOWN_EP:
+            continue
+        timestamps = [
+            ((episodes.get((sid, target, sn)) or {}).get('pending') or {}).get(end)
+            for sn in ([1, None] if season == 1 else [season])]
+        stamp = max((float(v) for v in timestamps if v), default=0)
+        if not stamp or now - stamp <= LANDING_GRACE_SECONDS:
+            continue
+        detail = _tmdb_detail(context, sub, fetch) or {}
+        if _tmdb_season_counts(detail).get(season) != end:
+            continue
+        if (season, end) in _tmdb_stops(sub, episodes, detail, context=context):
+            gaps.setdefault(key, set()).add(end)
+    return gaps
 
 
 def _apply_confirmed_missing(context, episodes, complete,
@@ -5440,11 +5488,13 @@ def chase_fix(params, context=None):
                     transferred_at=ent.get('at'))
     # 真实库存同步：分享库+网盘侧 strm 已入库集并入进度/集数，
     # 外部入库（手动转存等）不再被当新集重复转花积分
-    _merge_inventory(context, subs, have, episodes, progress=progress, params=params)
-    if _verify_missing:
-        # 候选/账本重记可能把确认缺集加回来，再清一次假记账
-        _apply_confirmed_missing(
-            context, episodes, complete, _verify_missing)
+    landed = {}
+    _merge_inventory(context, subs, have, episodes, progress=progress,
+                     params=params, landed=landed)
+    current_gaps = _refresh_gaps(context, subs, episodes, landed,
+                                 _verify_missing, req if auto_stop else None)
+    if current_gaps:
+        _apply_confirmed_missing(context, episodes, complete, current_gaps)
     if auto_stop:
         # 存量已转全集从严派生停止（缺口未补齐不停止）；
         # 本体漏标完结的包再用 TMDB 权威状态交叉验证
@@ -7811,9 +7861,14 @@ def _list_subs(params, context, light=False):
                         transferred_at=ent.get('at'), persist=False)
     scan_issues = set()
     if not light:
+        landed = {}
         _merge_inventory(context, subs, have, episodes, persist=False,
-                         params=params, cache_ttl=60, scan_issues=scan_issues)
+                         params=params, cache_ttl=60, scan_issues=scan_issues,
+                         landed=landed)
     if not light and not scan_issues and _complete_auto_stop(params):
+        gaps = _refresh_gaps(context, sub_by_id, episodes, landed, {},
+                             lambda path: _page_req(params, path, timeout=3))
+        _apply_confirmed_missing(context, episodes, complete, gaps, persist=False)
         # 存量已转全集从严派生（缺口未补齐不停止）；
         # 本体漏标完结的包再用 TMDB 权威状态交叉验证
         _derive_stopped(
@@ -8046,6 +8101,51 @@ def _list_subs(params, context, light=False):
     }
 
 
+def _history_source_lines(msg):
+    """将四路汇总的同一回执还给实际来源，保留各自候选数和同轮多笔转存。"""
+    import re
+    header = re.compile(r'^(Re0|栖影|盘搜|聚影|顺位兜底)·《(.+?)》\s*→\s*(.+?)：(.*)$')
+    success = re.compile(r'^(Re0|栖影|盘搜|聚影)已(?:洗版)?(?:转存|离线提交到)')
+    emitted = {}
+    for line in msg.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        match = header.match(line)
+        if not match:
+            yield line
+            continue
+        source, title, disk, rest = match.groups()
+        head, _, tail = rest.partition('；')
+        fallback = source == '顺位兜底'
+        if fallback:
+            head, tail = '顺位兜底', rest
+        if not success.match(tail):
+            yield line
+            continue
+        # Re0 行记录全来源结果，独立盘搜/聚影行可能复述完全相同的结果。
+        # 只去除不同来源行的镜像，不去除同一行内的多笔回执。
+        key = (title, disk, tail)
+        if key in emitted and emitted[key] != source:
+            if not fallback:
+                yield f'{source}·《{title}》→{disk}：{head}；其他来源已处理'
+            continue
+        emitted[key] = source
+        own = False
+        for part in tail.split('；'):
+            hit = success.match(part)
+            if not hit:
+                if '失败' in part:
+                    yield f'《{title}》{part}'
+                continue
+            actual = hit[1]
+            prefix = head if actual == source and not own else '同轮转存'
+            own |= actual == source
+            yield f'{actual}·《{title}》→{disk}：{prefix}；{part}'
+        if not own and not fallback:
+            yield f'{source}·《{title}》→{disk}：{head}；其他来源已处理'
+
+
 def _run_stats(message):
     """追更一轮消息拆成优雅记录：概览一行 + 每来源一行表格 +
     去重备注。只数消息里明写的，不编；跳过原因里的「已转存」
@@ -8060,7 +8160,7 @@ def _run_stats(message):
         t = _re.sub(r'第(\d+)集', r'E\1', t)
         parts = []
         for x in _re.split(r'[、,，]', t):
-            x = _re.split(r'[（(：:；]|\s+(?:已有|上限|分享者|已解锁|已复用)', x.strip(), 1)[0].strip()
+            x = _re.split(r'[（(：:；]|\s+(?:已有|上限|分享者|已解锁|已复用)', x.strip(), maxsplit=1)[0].strip()
             if x and x not in parts and not any(
                     x == y[-len(x):] and y != x for y in parts):
                 parts.append(x)
@@ -8079,7 +8179,7 @@ def _run_stats(message):
 
     rows, notes = [], []
     timeout_titles = []
-    for line in [x.strip() for x in msg.splitlines() if x.strip()]:
+    for line in _history_source_lines(msg):
         # 在备注截短前保留剧名。旧版栖影的跳过消息没有书名号。
         if '查询超时' in line:
             hit = (_re.search(r'《(.+?)》', line)
@@ -8107,12 +8207,12 @@ def _run_stats(message):
                'have': _ep(have_m.group(1)) if have_m else '',
                'result': '', 'reason': '', 'points': 0}
         done = _re.search(
-            r'已(洗版)?(转存|离线提交到\S+?|解锁转存|复用已解锁链接转存)'
+            r'已(洗版)?(转存|离线提交到(?:115|123|guangya)|解锁转存|复用已解锁链接转存)'
             r'([^，；：:]*)', tail)
         if done and '无新集' not in tail and '本体本轮已转存' not in tail \
                 and '本体后台转存未落定' not in tail and '跳过' not in tail.split(
                 done.group(0))[0]:
-            ep = _ep(done.group(3).strip()) or row['latest']
+            ep = _ep(done.group(3).split('（补缺口', 1)[0].strip()) or row['latest']
             if source == '栖影' and '；' not in rest:
                 detail = _re.search(r'(\d+|未知)分 分享者(.*?) 已有', rest)
                 if detail:
@@ -8125,6 +8225,10 @@ def _run_stats(message):
                    if source == '栖影' and '；' not in rest
                    else _re.search(r'(\d+)分', tail))
             row['points'] = int(pts.group(1)) if pts else 0
+            row['points_known'] = bool(pts)
+            row['actual'] = bool(pts and '分（实扣，' in tail)
+            row['gap_fill'] = '（补缺口' in tail
+            row['offline'] = '离线提交' in done.group(0)
         elif '本体本轮已转存' in tail or \
                 '本体后台转存未落定' in tail:
             # 本体已转/未落定不是栖影转存：来源标本体、不计栖影
@@ -8153,6 +8257,20 @@ def _run_stats(message):
             row['result'] = _reason(tail)[:24] or '已检查'
         rows.append(row)
 
+    # 汇总行先于来源行出现：候选数仍以该来源的独立记录为准。
+    winners = {}
+    for row in rows:
+        if row['result'].startswith(('转存 ', '洗版 ')):
+            winners.setdefault((row['title'], row['target'], row['source']), row)
+    compact = []
+    for row in rows:
+        winner = winners.get((row['title'], row['target'], row['source']))
+        if winner and row['result'] in ('无候选', '无新集', '栖影优先', '其他来源已处理'):
+            for field in ('candidates', 'latest', 'have'):
+                winner[field] = winner[field] or row[field]
+            continue
+        compact.append(row)
+    rows = compact
     # 备注：短句化 + 去重，不与表格重复
     clean_notes = []
     for n in notes:
@@ -8278,6 +8396,8 @@ def _history_items(rows, ledger_rows, body, titles):
             'changed': bool(r.get('status') in ('running', 'failed',
                                                 'partial')
                             or st['transferred'] or st['failed']
+                            or any(x['result'] in ('本体已转', '本体处理中')
+                                   for x in st['rows'])
                             or st['points_spent'])})
     for b in body or []:
         details = b.get('details') or []

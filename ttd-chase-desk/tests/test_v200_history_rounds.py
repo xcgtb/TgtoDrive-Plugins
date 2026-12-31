@@ -198,9 +198,9 @@ class FrontendMerge(unittest.TestCase):
 class Version(unittest.TestCase):
     def test_version(self):
         manifest = json.loads((ROOT / 'plugin.json').read_text())
-        self.assertEqual(manifest['version'], '2.0.0')
+        self.assertEqual(manifest['version'], plugin.__version__)
         self.assertTrue((ROOT / 'README.md').read_text()
-                        .startswith('# 追更订阅 v2.0.0'))
+                        .startswith('# 追更订阅 v' + manifest['version']))
 
 
 if __name__ == '__main__':
