@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.96"
+__version__ = "1.10.97"
 import contextlib
 import fcntl
 import logging
@@ -112,6 +112,9 @@ COMPLETE_UNKNOWN_EP = 999
 # （19:45回执成功、20:25-20:30落地），宽限2小时覆盖延迟
 # 物化+本体5分钟整理扫描，又不让真虚标包拖太久才挂缺口。
 LANDING_GRACE_SECONDS = 2 * 3600
+# 缺集立即补查冷却：同订阅同缺口集集合 30 分钟内只触发
+# 一次（心跳 5 分钟不反复检索同一缺口），缺口变化可再触发。
+GAP_TRIGGER_COOLDOWN_SECONDS = 30 * 60
 
 
 def _is_complete_unknown(info):
@@ -3298,6 +3301,128 @@ def _verify_stopped(context, subs, stopped, params, state,
     return lines, missing_map
 
 
+def _verify_not_due_missing(context, not_due_subs, stopped, params,
+                            state, state_path, now):
+    """未到期缺集立即补查（心跳正式轮）：未到间隔的启用剧集
+    订阅也做库存对账，确认中间缺集（库存映射可靠、缺集低于
+    库存最新集、不在等待落地宽限内）后不等间隔纳入本轮补查。
+    手动暂停/已完结停止/电影不触发；扫描不完整或无库存条目
+    不触发不撤账。只扫未到期订阅，无未到期不扫。同订阅同
+    缺口集集合 30 分钟冷却（记 chase_state.json gap_trigger），
+    缺口变化可再触发。页面展示不走这里、不写正式账本。
+    返回 (提示行, 确认缺集 {(订阅,网盘,季): 集集合}, 触发订阅)。"""
+    lines, missing_map, triggered = [], {}, []
+    candidates = [
+        sub for sub in (not_due_subs or [])
+        if isinstance(sub, dict) and sub.get('enabled')
+        and not _is_movie_sub(sub)
+        and not _stop_whole(sub, stopped)]
+    if not candidates:
+        return lines, missing_map, triggered
+    episodes = _load_episodes(context)
+    progress = _load_progress(context)
+    have = dict(progress)
+    scan_issues = set()
+    inventory = _merge_inventory(
+        context, candidates, have, episodes, progress=progress,
+        params=params, scan_issues=scan_issues, now=now)
+    if scan_issues:
+        return lines, missing_map, triggered
+    complete = _load_complete(context)
+    confirmed = {}
+    records = state.get('gap_trigger') if isinstance(
+        state.get('gap_trigger'), dict) else {}
+    records_dirty = False
+    for sub in candidates:
+        sid = sub['id']
+        try:
+            tmdb = int(sub.get('tmdb_id') or sub.get('external_id'))
+        except (TypeError, ValueError):
+            continue
+        targets = _enabled_targets(sub)
+        want = _season_key(
+            (sub.get('metadata') or {}).get('season'))
+        stopped_seasons = _stopped_seasons(stopped, sid)
+        per_sub = {}
+        for target in targets:
+            inv, found = {}, False
+            keys = [(tmdb, target)] + (
+                [(tmdb, None)] if len(targets) == 1 else [])
+            for key in keys:
+                if key in inventory:
+                    found = True
+                    for sn, eps in inventory[key].items():
+                        inv.setdefault(sn, set()).update(eps)
+            if not found:
+                continue  # 无可靠库存映射，不凭空触发
+            for season, inv_eps in inv.items():
+                if not season:
+                    continue  # S00 特别篇缺集不触发立即补查
+                if want and season != want:
+                    continue
+                if season in stopped_seasons:
+                    continue  # 该季已完结停止，不触发
+                inv_eps = {e for e in inv_eps
+                           if e and e != COMPLETE_UNKNOWN_EP}
+                if not inv_eps:
+                    continue
+                # 中间缺集：库存集数跨度内、低于最新集的空洞；
+                # 等待落地宽限内的集不算缺集
+                missing = {e for e in range(min(inv_eps),
+                                            max(inv_eps))
+                           if e not in inv_eps}
+                missing -= _waiting_eps(
+                    episodes, sid, target, season, now=now)
+                if missing:
+                    per_sub.setdefault(
+                        (sid, target, season), set()).update(missing)
+        if not per_sub:
+            continue
+        for key, eps in per_sub.items():
+            confirmed.setdefault(key, set()).update(eps)
+        sig = ';'.join(
+            '%s|%s|%s' % (target, season, ','.join(
+                str(e) for e in sorted(eps)))
+            for (_s, target, season), eps in sorted(
+                per_sub.items(),
+                key=lambda kv: (str(kv[0][1]), kv[0][2] or 0)))
+        prev = records.get(str(sid))
+        if isinstance(prev, dict) and prev.get('sig') == sig:
+            try:
+                prev_at = int(prev.get('at') or 0)
+            except (TypeError, ValueError):
+                prev_at = 0
+            if prev_at and now - prev_at \
+                    < GAP_TRIGGER_COOLDOWN_SECONDS:
+                continue  # 同缺口冷却内，不重复触发
+        records[str(sid)] = {'sig': sig, 'at': int(now)}
+        records_dirty = True
+        triggered.append(sid)
+        for key, eps in per_sub.items():
+            missing_map.setdefault(key, set()).update(eps)
+        eps_txt = '、'.join(
+            'S%02dE%s' % (season, '、E'.join(
+                str(e) for e in sorted(per_sub.get(
+                    (sid, t, season), []))))
+            for season in sorted({k[2] for k in per_sub})
+            for t in targets if per_sub.get((sid, t, season)))
+        lines.append(
+            '《%s》发现缺集 %s，立即补查（不等检查间隔）'
+            % (sub.get('title'), eps_txt))
+    if confirmed:
+        # 清假记账（集数集合/等待/完结标记），候选按补缺口转
+        _apply_confirmed_missing(
+            context, episodes, complete, confirmed)
+    if records_dirty:
+        state['gap_trigger'] = records
+        try:
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            _save_json_locked(state_path, state)
+        except Exception:
+            pass
+    return lines, missing_map, triggered
+
+
 def _manual_flag_path(context):
     return Path((context or {}).get('data_dir') or '.') \
         / 'manual_force.json'
@@ -4885,6 +5010,8 @@ def chase_fix(params, context=None):
         not_due_lines += _verify_lines
     params['_stop_verify_missing'] = _verify_missing
     _active = {}
+    _not_due_subs = []
+    _not_due_line_by_sid = {}
     for _sid in sorted(subs):
         _sub = subs[_sid]
         if auto_stop and _sub.get('enabled') \
@@ -4910,10 +5037,32 @@ def chase_fix(params, context=None):
         else:
             _left = max(1, int((_iv * 60 - (
                 search_started - _own)) // 60)) if _own else None
-            not_due_lines.append(
+            _line = (
                 '《%s》未到检查间隔（每%d分钟查%s），本轮未查未转'
                 % (_sub.get('title'), _iv,
                    '，约%d分钟后再查' % _left if _left else ''))
+            not_due_lines.append(_line)
+            _not_due_subs.append(_sub)
+            _not_due_line_by_sid[_sid] = _line
+    if not manual and only_sub is None and _not_due_subs:
+        # 心跳缺集立即补查：只扫未到期启用订阅，确认中间
+        # 缺集的本轮纳入四路检索转存（积分上限不变），
+        # 不等间隔；同缺口 30 分钟冷却防每 5 分钟重查。
+        _gap_lines, _gap_missing, _gap_triggered = \
+            _verify_not_due_missing(
+                context, _not_due_subs, stopped, params,
+                _state, _state_path, search_started)
+        if _gap_triggered:
+            for _sid in _gap_triggered:
+                _active[_sid] = subs[_sid]
+                _drop = _not_due_line_by_sid.get(_sid)
+                if _drop in not_due_lines:
+                    not_due_lines.remove(_drop)
+            not_due_lines += _gap_lines
+            for _key, _eps in _gap_missing.items():
+                _verify_missing.setdefault(
+                    _key, set()).update(_eps)
+            params['_stop_verify_missing'] = _verify_missing
     # 本轮实际处理的启用订阅先记检查时间（检索失败也记，防
     # 心跳每 5 分钟重试同一批候选反复花分；手动可随时再查）
     _ran = [_sid for _sid in sorted(_active)
