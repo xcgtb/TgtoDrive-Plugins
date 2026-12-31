@@ -778,7 +778,7 @@ function historyOutcome(it) {
   const unique = (a) => [...new Set(a.filter(Boolean))];
   const brief = (a) => a.slice(0, 2).join('、') + (a.length > 2 ? ' 等' + a.length + ' 项' : '');
   const parts = [];
-  let label, episode = '';
+  let label, episode = '', hint = '';
   const issue = interrupted ? '检查中断' : timeout ? '部分来源超时' :
     error ? '部分失败' : pending ? '等待确认' : '';
   if (done) {
@@ -801,8 +801,11 @@ function historyOutcome(it) {
     const one = transfers.length === 1 ? transfers[0] : null;
     const charge = sources.length === 1 && sources[0] === '栖影' && ledgerDone.length === 1 &&
       transfers.length <= 1 ? ledgerDone[0].charge : '';
-    parts.push(issue, sources.join('、'), disks.join('、'), transfers.length > 1
-      ? transfers.length + ' 笔 · 积分见明细' : charge ||
+    // 本体状态可能由多个来源复述，不能按来源行数推断实际笔数。
+    const specific = transfers.filter((r) => r.result !== '本体已转');
+    const count = specific.length || saved.length || ledgerDone.length;
+    parts.push(sources.join('、'), disks.join('、'), count > 1
+      ? count + ' 笔' : charge ||
       (saved.length && !ledgerDone.length && !one?.actual ? receiptSummary(saved) :
         one?.points_known ? (one.actual ? '实扣 ' : '预计 ') + one.points + ' 分' : ''));
   } else if (running) {
@@ -819,6 +822,9 @@ function historyOutcome(it) {
       details.length || st.candidates || 0;
     const skipped = rows.find((r) => r.result === '跳过' && r.reason);
     label = skipped ? '已跳过' : '暂无新集';
+    if (!skipped && (rows.length || details.length || st.candidates != null)) {
+      hint = count ? count + ' 条候选' : '无候选';
+    }
     parts.push(skipped?.reason, sources.length > 1 ? sources.length + ' 个来源' : sources[0],
       (rows.length || details.length || st.candidates != null) && '候选 ' + count + ' 条');
   } else {
@@ -827,13 +833,26 @@ function historyOutcome(it) {
   }
   const quiet = label === '暂无新集';
   const tone = attention ? 'warn' : done ? 'success' : running ? 'running' : 'quiet';
-  return { label, episode, meta: parts.filter(Boolean).join(' · '), tone,
+  return { label, episode, hint, issue: done ? issue : '', meta: parts.filter(Boolean).join(' · '), tone,
     done, attention, quiet, interrupted: interrupted && !done };
+}
+
+// 按本地日历划分时间线。无有效时间的旧记录不猜日期。
+function historyStamp(at, year) {
+  const stamp = histAt({ at });
+  const d = new Date(stamp * 1000);
+  if (!stamp || !Number.isFinite(+d)) return { day: '日期未知', clock: '—' };
+  const two = (n) => String(n).padStart(2, '0');
+  return {
+    day: (d.getFullYear() === year ? '' : d.getFullYear() + '年') +
+      (d.getMonth() + 1) + '月' + d.getDate() + '日',
+    clock: two(d.getHours()) + ':' + two(d.getMinutes())
+  };
 }
 
 function renderHistory(h) {
   updateSummary();
-  const chev = '<span class="cd-chev">›</span>';
+  const year = new Date().getFullYear();
   let items = h.items || [];
   if (!items.length && (h.runs || h.body || h.ledger)) {
     items = [].concat(
@@ -887,26 +906,31 @@ function renderHistory(h) {
     ((data && data.subs) || []).forEach((x) => { titles[x.id] = x.title; types[x.id] = x.media_type; });
     if (h.body_history_unavailable) html += '<p class="cd-notes">部分候选明细暂不可用</p>';
     const marks = { success: 'M5 10l3 3 7-7', warn: 'M10 5v6m0 3v.2',
-      quiet: 'M6 10h8', running: 'M10 5v5l3 2' };
-    const logHtml = (view, at, detailHtml, histKey) => {
+      running: 'M10 5v5l3 2' };
+    const logHtml = (view, stamp, detailHtml, histKey) => {
       const open = histExpanded.has(histKey);
+      const mark = marks[view.tone];
+      const status = view.issue ? '<span class="cd-round-issue">' + esc(view.issue) + '</span>' : '';
       return '<div class="cd-log' + (open ? ' open' : '') + '" data-expand data-hist-key="' +
         esc(histKey) + '"><button type="button" class="cd-round-toggle is-' + view.tone +
-        '" aria-expanded="' + open + '"><svg aria-hidden="true" viewBox="0 0 20 20">' +
-        '<path d="' + marks[view.tone] + '"/></svg><span class="cd-round-result">' +
-        esc(view.label) + (view.episode ? ' <b>' + esc(view.episode) + '</b>' : '') +
-        '</span><time>' + esc(fmtTime(at)) + '</time>' + chev +
+        '" aria-expanded="' + open + '"><time aria-label="' + esc(stamp.day + ' ' + stamp.clock) + '">' +
+        esc(stamp.clock) + '</time><span class="cd-node" aria-hidden="true">' +
+        (mark ? '<svg viewBox="0 0 20 20"><path d="' + mark + '"/></svg>' : '') +
+        '</span><span class="cd-round-result"><span>' + esc(view.label) + '</span>' +
+        (view.episode ? '<b>' + esc(view.episode) + '</b>' : '') + status +
+        (view.hint ? '<small>' + esc(view.hint) + '</small>' : '') +
+        '</span><span class="cd-chev" aria-hidden="true"></span>' +
         (view.meta ? '<span class="cd-log-one">' + esc(view.meta) + '</span>' : '') +
         '</button><div class="cd-log-detail"' + (open ? '' : ' hidden') + '>' +
         detailHtml + '</div></div>';
     };
-    const itemHtml = (it) => {
+    const itemHtml = (it, stamp) => {
       const histKey = [it.kind || '', it.id || it.at || '',
         it._onlyTitle || it.subscription_id || it.ledger?.subscription_id || ''].join('|');
       const view = views.get(it);
       const sid = it.subscription_id || it.ledger?.subscription_id;
       if (!it._onlyTitle && sid) view.meta = ['订阅 #' + sid, view.meta].filter(Boolean).join(' · ');
-      return logHtml(view, it.at, histDetail(it, titles, types, histKey), histKey);
+      return logHtml(view, stamp, histDetail(it, titles, types, histKey), histKey);
     };
     const byTitle = new Map();
     for (const it of expanded) {
@@ -929,17 +953,22 @@ function renderHistory(h) {
           total + ' 条</summary>';
       } else if (!histSub) html += '<div class="cd-hist-group"><span>' +
         esc(title) + '</span><small>' + total + ' 条</small></div>';
+      let day = '';
       html += '<div class="cd-logs">' + groups.map((g) => {
+        const stamp = historyStamp(g.items[0].at, year);
+        const heading = stamp.day === day ? '' :
+          '<div class="cd-log-day">' + esc(stamp.day) + '</div>';
+        day = stamp.day;
         if (g.items.length > 1) {
           const latest = g.items[0], earliest = g.items[g.items.length - 1];
           const view = { ...views.get(latest),
-            meta: '连续 ' + g.items.length + ' 次 · 自 ' + fmtTime(earliest.at) };
-          return logHtml(view, latest.at,
+            hint: '连续 ' + g.items.length + ' 次', meta: '自 ' + fmtTime(earliest.at) + ' 起，连续 ' + g.items.length + ' 次' };
+          return heading + logHtml(view, stamp,
             histTable(['时间', '概览'], g.items.map((it) => [
               esc(fmtTime(it.at)), esc(views.get(it).meta || histSummary(it))])),
             'group|' + title + '|' + (earliest.at || ''));
         }
-        return itemHtml(g.items[0]);
+        return heading + itemHtml(g.items[0], stamp);
       }).join('') + '</div>';
       if (!title) html += '</details>';
     }
