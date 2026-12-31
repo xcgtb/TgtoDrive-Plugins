@@ -1,6 +1,6 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.36"
-LOGIC_VERSION = "0.3.36-lagging-next-finish"  # 滞后next集齐兜底，旧stay缓存立即失效
+__version__ = "0.3.37"
+LOGIC_VERSION = "0.3.37-per-season-release"  # 多季按季拆分放行，旧stay缓存立即失效
 import copy, fcntl, glob, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -844,6 +844,25 @@ def _stay_cache_ttl(info):
         return STAY_COMPLETE_CACHE_TTL
     return CACHE_TTL
 
+def _partial_seasons(info):
+    """按季拆分放行的放行季集合；非拆分返回空集。"""
+    info = info or {}
+    if not info.get("partial"):
+        return set()
+    out = set()
+    for x in info.get("release_seasons") or []:
+        try: out.add(int(x))
+        except (TypeError, ValueError): pass
+    return out
+
+def _local_eps_for(info, local):
+    """本地集号按本次放行范围过滤：拆分放行只认放行季，未集齐季不算目标。"""
+    eps = set((local or {}).get("eps") or set())
+    seasons = _partial_seasons(info)
+    if seasons:
+        eps = {(s, e) for s, e in eps if s in seasons}
+    return eps
+
 def _judge_tv(title, tmdb_id, d, eps):
     """剧集按季核对：已入库每一季集号集合必须恰为 1..该季总集数，
     缺号/越界/季号不明/无每季集数元数据一律留监控。单季完整可放行，不要求整部完结。"""
@@ -885,6 +904,7 @@ def _judge_tv(title, tmdb_id, d, eps):
     if not by_season:
         return False, "《%s》只有特别篇（S00），留监控待复核" % info["title"], info
     present = sorted(by_season)
+    complete, incomplete = [], []
     for s in present:
         want = seasons.get(s) or 0
         if not want:
@@ -892,33 +912,53 @@ def _judge_tv(title, tmdb_id, d, eps):
         have_set = by_season[s]
         missing = sorted(set(range(1,want+1)) - have_set)
         extra = sorted(e for e in have_set if e < 1 or e > want)
-        if missing:
-            return False, "《%s》S%02d未集齐：缺%s（已有%d/%d集），留监控目录" % (
-                info["title"],s,",".join(str(x) for x in missing[:20]),len(have_set),want), info
         if extra:
             return False, "《%s》S%02d集号越界：%s超出该季%d集，留监控待复核" % (
                 info["title"],s,",".join(str(x) for x in extra[:20]),want), info
-    # 已入库每一季都集齐（走到这里缺号/越界已拦）：stay 缓存只压 1 小时
-    info["season_complete"] = True
+        if missing:
+            incomplete.append((s, missing, want))
+        else:
+            complete.append(s)
     nxt = nxt or {}
     try: nxt_season = int(nxt.get("season_number")) if nxt else None
     except (TypeError,ValueError): nxt_season = None
     try: nxt_ep = int(nxt.get("episode_number")) if nxt else None
     except (TypeError,ValueError): nxt_ep = None
-    if nxt_season is not None and nxt_season in present:
-        want = seasons.get(nxt_season) or 0
-        # next 指本季内已集齐的集号多为 TMDB 滞后（如36集齐仍指E31）：
-        # 季集表末集播出过24小时则不被滞后 next 拦；next 集号超出
-        # 该季总集数是真未完结，air_date 拿不到/未过24小时仍留监控。
-        lagging_ok = (nxt_ep is not None and 1 <= nxt_ep <= want
-                      and _lagging_next_finished(tmdb_id, nxt_season, want, last))
-        if not lagging_ok:
+    # 集齐季逐季过 next 滞后关：被真未完结 next 拦下的季不放行，
+    # 不连累其他已集齐季（按季拆分放行）。
+    release, blocked = [], []
+    for s in complete:
+        if nxt_season == s:
+            want = seasons.get(s) or 0
+            lagging_ok = (nxt_ep is not None and 1 <= nxt_ep <= want
+                          and _lagging_next_finished(tmdb_id, s, want, last))
+            if not lagging_ok:
+                blocked.append(s)
+                continue
+        release.append(s)
+    if not release:
+        if blocked:
+            s = blocked[0]
             return False, "《%s》S%02d还在播（下一集E%s），季未完结留监控目录" % (
-                info["title"],nxt_season,nxt.get("episode_number") or "?"), info
-    return True, "《%s》已入库季集齐（%s，共%d集），按季放行" % (
+                info["title"],s,nxt.get("episode_number") or "?"), info
+        s, missing, want = incomplete[0]
+        return False, "《%s》S%02d未集齐：缺%s（已有%d/%d集），留监控目录" % (
+            info["title"],s,",".join(str(x) for x in missing[:20]),
+            len(by_season[s]),want), info
+    info["season_complete"] = True
+    stay_seasons = sorted([s for s, _, _ in incomplete] + blocked)
+    info["release_seasons"] = release
+    info["stay_seasons"] = stay_seasons
+    info["partial"] = bool(stay_seasons)
+    info["all_eps"] = info["eps"]
+    info["eps"] = [[s, e] for s in release for e in sorted(by_season[s])]
+    detail = "《%s》已入库季集齐（%s，共%d集），按季放行" % (
         info["title"],
-        "、".join("S%02d %d/%d集" % (s,len(by_season[s]),seasons[s]) for s in present),
-        sum(len(by_season[s]) for s in present)), info
+        "、".join("S%02d %d/%d集" % (s,len(by_season[s]),seasons[s]) for s in release),
+        sum(len(by_season[s]) for s in release))
+    if stay_seasons:
+        detail += "；%s未集齐留监控" % "、".join("S%02d" % s for s in stay_seasons)
+    return True, detail, info
 
 # 分享strm固定目录名（本体写死在 strm/115网盘 下），永不进入删除搜索根
 SHARE_DIR_NAMES = {"分享影视库","分享strm待整理","分享strm未识别"}
@@ -1105,7 +1145,7 @@ def _verify_manifest(manifest, only_ext=None):
 
 def clean_local(roots, name, dry, index=None, changed=None,
                 protected_names=None, protected_tags=None,
-                manifest=None, share_manifest=None):
+                manifest=None, share_manifest=None, only_seasons=None):
     """删已放行/已清理项目对应的本地普通strm+字幕+附属。返回说明或None(无本地目录)。
     白名单制：至少一个已确认属于该片目的普通115 STRM；真实视频/未知/不可读/
     分享STRM/链接/多目录歧义/库外路径/库根一律整目录跳过。演练与正式同一判定。
@@ -1138,6 +1178,54 @@ def clean_local(roots, name, dry, index=None, changed=None,
             same_dir = False
         if not same_dir:
             return "确认清单目录与本地目录不一致，整目录保留不清理，下轮重试：%s"%d
+    if only_seasons:
+        # 按季拆分：只清放行季本地 strm/附属，未集齐季整目录保留。
+        # 删除范围只认确认清单内放行季文件，逐个复核身份不变。
+        if manifest is None:
+            return "按季清理缺确认清单，整目录保留不清理：%s" % d
+        def _in_seasons(rel):
+            sn = season_of_path(rel)
+            if sn is not None:
+                return sn in only_seasons
+            ep = ep_of(os.path.basename(rel))
+            return bool(ep and ep[0] in only_seasons)
+        items = [it for it in manifest.get("files") or []
+                 if _in_seasons(it.get("rel") or "")]
+        if not any((it.get("rel") or "").lower().endswith(".strm")
+                   for it in items):
+            return "按季清理清单内无放行季普通strm，保留不清理：%s" % d
+        for it in items:
+            target = d / it["rel"]
+            try:
+                cur = _file_identity(target, it["rel"])
+            except Exception:
+                return "按季清理清单文件已变化（%s），保留不清理" % it["rel"]
+            if cur != it:
+                return "按季清理清单文件被替换/改动（%s），保留不清理" % it["rel"]
+        if share_manifest:
+            for sm in share_manifest:
+                sdiff = _verify_manifest(sm, only_ext="strm")
+                if sdiff:
+                    return ("确认后分享产物有变化（%s），本地保留"
+                            "不清理，下轮重新确认重试：%s" % (sdiff, d))
+        desc = "、".join("S%02d" % s for s in sorted(only_seasons))
+        if dry:
+            return "[演练] 将删本地普通strm放行季（%s）%d个文件，未集齐季保留：%s" % (
+                desc, len(items), d)
+        for it in items:
+            target = d / it["rel"]
+            if d.resolve() not in target.resolve().parents:
+                return "清单路径越界（%s），保留不清理：%s" % (it["rel"], d)
+            target.unlink()
+        for rel in sorted(manifest.get("dirs") or [],
+                          key=lambda r: -r.count(os.sep)):
+            if season_of_path(rel + "/x") in only_seasons:
+                try: os.rmdir(d / rel)
+                except OSError: pass
+        if changed is not None:
+            changed.append((str(d), "Deleted"))
+        return "已删本地普通strm放行季（%s）%d个文件，未集齐季保留：%s" % (
+            desc, len(items), d)
     files=[]; subdirs=[]
     for dp,dn,fn in os.walk(d):
         for sub in dn:
@@ -1968,8 +2056,8 @@ def share_confirm_detail(name, info, state, local=None):
         if s >= 0 and e >= 1:
             target_eps.add((s, e))
     if local:
-        target_eps |= local.get("eps") or set()
-    unknown_eps = (local or {}).get("eps_unknown_season") or set()
+        target_eps |= _local_eps_for(info, local)
+    unknown_eps = set() if _partial_seasons(info) else ((local or {}).get("eps_unknown_season") or set())
     for num in sorted(unknown_eps):
         seasons = {s for s, e in entry["eps"] if e == num}
         if len(seasons) != 1:
@@ -1977,7 +2065,7 @@ def share_confirm_detail(name, info, state, local=None):
                            "（对应季%s），产物未确认"
                            % (num, "、".join("S%02d" % s for s in sorted(seasons)) or "无"))
     media_type = info.get("type") or ""
-    local_movie = (local or {}).get("movie_strm") or 0
+    local_movie = 0 if _partial_seasons(info) else ((local or {}).get("movie_strm") or 0)
     # B：所有主文件先核对完才允许成功——目标集号、无季号集、无集号
     # 主文件、媒体类型任一未覆盖/冲突都保留整目录，不提前成功。
     if media_type == "电影" and (target_eps or unknown_eps):
@@ -1993,7 +2081,15 @@ def share_confirm_detail(name, info, state, local=None):
                               _fmt_eps(entry["eps"]) or "无集号STRM",
                               "，另有%d个不可读" % entry["unreadable"]
                               if entry.get("unreadable") else ""))
-    uncovered = _per_file_uncovered(local, entry)
+    _local_for_confirm = local
+    if _partial_seasons(info) and local:
+        _seasons = _partial_seasons(info)
+        _local_for_confirm = dict(local)
+        _local_for_confirm["files"] = [
+            f for f in local.get("files") or []
+            if f.get("cat") == "ep"
+            and f.get("eps") and {s for s, _ in f["eps"]} <= _seasons]
+    uncovered = _per_file_uncovered(_local_for_confirm, entry)
     def _ok(desc):
         # A：确认清单随 local 返回，删除阶段只用清单并复核分享产物
         if local is not None:
@@ -2344,7 +2440,7 @@ def apply_self_share_priority(ctx, name, info, before, state, local, dry,
         except (TypeError, ValueError, IndexError):
             continue
     if local:
-        target_eps |= local.get("eps") or set()
+        target_eps |= _local_eps_for(info, local)
     pending = {tuple(ep) for ep in (release or {}).get("pending_rebuild_eps", [])}
     target_eps |= pending
     is_movie = not target_eps
@@ -2631,7 +2727,7 @@ def _record_new_own_codes(led, name, rec, state, local=None):
         except (TypeError, ValueError, IndexError):
             continue
     if local:
-        target_eps |= local.get("eps") or set()
+        target_eps |= _local_eps_for((rec or {}).get("info") or {}, local)
     is_movie = not target_eps
     codes = set()
     for f in entry.get("files") or []:
@@ -2692,7 +2788,7 @@ def _attribution_review_reason(name, info, rec, state, led, local=None):
         if s >= 0 and e >= 1:
             target_eps.add((s, e))
     if local:
-        target_eps |= local.get("eps") or set()
+        target_eps |= _local_eps_for(info, local)
     unknown_nums = set((local or {}).get("eps_unknown_season") or set())
     is_movie = (not target_eps and not unknown_nums
                 and info.get("type") != "剧集")
@@ -2949,6 +3045,52 @@ def _wash_decision(name, info, entry, own_codes, videos, cand_eps, is_movie):
         return "release", "画质洗版放行：" + "；".join(season_descs)
     return "skip", "画质未升级：" + "；".join(season_descs)
 
+
+def _partial_move_items(entries, release_seasons):
+    """按季拆分要移入中转壳夹的直属项目：集齐季目录整夹移，
+    直属文件按季集标记移（附属随同名主文件）。结构含糊（非季目录
+    里混放行季视频）返回错误整部留监控，不猜。返回 (fid列表, 错误)。"""
+    release_seasons = set(release_seasons or set())
+    direct = [e for e in entries if "/" not in (e.get("path") or "")]
+    videos = [e for e in entries if not e.get("is_dir")
+              and e["name"].rsplit(".", 1)[-1].lower() in VIDEO_EXTS]
+    move, moved_eps = [], set()
+    release_stems = set()
+    for e in videos:
+        sn = season_of_path(e.get("path") or "")
+        ep = ep_of(e["name"])
+        season = sn if sn is not None else (ep[0] if ep else None)
+        if season in release_seasons:
+            release_stems.add(e["name"].rsplit(".", 1)[0])
+            for pair in (eps_set_of(e["name"]) or set()):
+                if isinstance(pair, tuple) and pair[0] in release_seasons:
+                    moved_eps.add(pair)
+                elif isinstance(pair, tuple) and pair[0] is None and sn in release_seasons:
+                    moved_eps.add((sn, pair[1]))
+    for e in direct:
+        if e.get("is_dir"):
+            sn = season_of_path(e["name"] + "/x")
+            if sn in release_seasons:
+                move.append(str(e["fid"]))
+            elif sn is None:
+                inside = [v for v in videos
+                          if (v.get("path") or "").startswith(e["name"] + "/")]
+                for v in inside:
+                    ep = ep_of(v["name"])
+                    if ep and ep[0] in release_seasons:
+                        return [], ("非季目录「%s」混有放行季视频，结构含糊"
+                                    "整部留监控待复核" % e["name"])
+            continue
+        ep = ep_of(e["name"])
+        stem = e["name"].rsplit(".", 1)[0]
+        if ep and ep[0] in release_seasons:
+            move.append(str(e["fid"]))
+        elif stem in release_stems or any(
+                e["name"].startswith(st + ".") for st in release_stems):
+            move.append(str(e["fid"]))
+    if not move:
+        return [], "放行季无可移动的季目录/文件，整部留监控待复核"
+    return move, ""
 
 def complete_skip_reason(name, info, state, led, fid, self_priority=True,
                          quality_wash=True, videos=None):
@@ -3570,6 +3712,14 @@ def _run_check(params, context, ctx):
                 "detail":"移动后中断，中转目录对账补记"}
             if "share_snapshot_ok" in info:
                 led["released"][fid]["share_snapshot_ok"]=info.get("share_snapshot_ok")
+            if info.get("partial_seasons"):
+                led["released"][fid]["unit_fid"]=info.get("unit_fid")
+                led["released"][fid]["partial_seasons"]=info.get("partial_seasons")
+                _rs=led.setdefault("released_seasons",{}).setdefault(
+                    info.get("unit_fid") or fid,
+                    {"name":info.get("name"),"seasons":[],"eps":[]})
+                _rs["seasons"]=sorted(set(_rs.get("seasons") or [])
+                                      | set(info.get("partial_seasons") or []))
             led["pending_moves"].pop(fid,None)
             lines.append("《%s》上轮移动后中断，已在中转目录对账补记，不重复移动" % info.get("name"))
             led["records"].append({"time":now_str(),"name":info.get("path") or info.get("name"),
@@ -3597,7 +3747,7 @@ def _run_check(params, context, ctx):
                 _target={(int(s),int(e)) for s,e in
                          ((info.get("info") or {}).get("eps") or []) if s}
                 if local:
-                    _target|=local.get("eps") or set()
+                    _target|=_local_eps_for(info.get("info") or {}, local)
                 _bk=_backup_combined_waiting(
                     ctx,info.get("name",""),
                     (_entry or {}).get("files") or [],_target,
@@ -3619,6 +3769,14 @@ def _run_check(params, context, ctx):
                     "detail":"移动后中断，分享产物已确认，对账补记"}
                 if "share_snapshot_ok" in info:
                     led["released"][fid]["share_snapshot_ok"]=info.get("share_snapshot_ok")
+                if info.get("partial_seasons"):
+                    led["released"][fid]["unit_fid"]=info.get("unit_fid")
+                    led["released"][fid]["partial_seasons"]=info.get("partial_seasons")
+                    _rs=led.setdefault("released_seasons",{}).setdefault(
+                        info.get("unit_fid") or fid,
+                        {"name":info.get("name"),"seasons":[],"eps":[]})
+                    _rs["seasons"]=sorted(set(_rs.get("seasons") or [])
+                                          | set(info.get("partial_seasons") or []))
                 led["pending_moves"].pop(fid,None)
                 lines.append("《%s》上轮移动后中断，分享产物已确认，对账补记" % info.get("name"))
                 led["records"].append({"time":now_str(),"name":info.get("path") or info.get("name"),
@@ -3703,7 +3861,7 @@ def _run_check(params, context, ctx):
                                  ((info.get("info") or {}).get("eps")
                                   or []) if s}
                         if _local:
-                            _target|=_local.get("eps") or set()
+                            _target|=_local_eps_for(info.get("info") or {}, _local)
                         _bk=_backup_combined_waiting(
                             ctx,info.get("name",""),
                             (_entry or {}).get("files") or [],_target,
@@ -3807,12 +3965,16 @@ def _run_check(params, context, ctx):
                     desc = ("确认清单缺失，本地整目录保留不清理，"
                             "下轮重新确认重试")
                 else:
+                    _only = _partial_seasons(info.get("info") or {})
                     desc = clean_local(
                         roots, info.get("name",""), dry, local_index(),
-                        changed, protected_names, protected_tags,
+                        changed,
+                        set() if _only else protected_names,
+                        set() if _only else protected_tags,
                         manifest=(local or {}).get("confirmed_manifest"),
                         share_manifest=(local or {}).get(
-                            "confirmed_share_manifest"))
+                            "confirmed_share_manifest"),
+                        only_seasons=_only or None)
             except Exception as e:
                 desc = "本地清理失败：%s，下一轮重试"%e
             if desc is None:
@@ -4181,6 +4343,88 @@ def _run_check(params, context, ctx):
             continue
         # G7：移动前保存意图并落账；请求异常结果未知保留意图下一轮对账
         _before,_snap_ok=_share_snapshot_state(name,info,state)
+        _seasons=_partial_seasons(info)
+        if _seasons:
+            # 按季拆分：中转建同名壳夹，只移集齐季，未集齐季留监控。
+            _done_seasons=set((led.get("released_seasons") or {}).get(fid,{}).get("seasons") or [])
+            if _seasons <= _done_seasons and not info.get("quality_wash"):
+                detail2="《%s》%s已按季放行过，防重复不生成" % (
+                    name,"、".join("S%02d"%x for x in sorted(_seasons)))
+                set_cache(u,"stay",detail2,info,len(videos),entries_fp)
+                lines.append(detail2)
+                led["records"].append({"time":now_str(),"name":path,"action":"已集齐跳过","detail":detail2})
+                continue
+            _items,_perr=_partial_move_items(entries,_seasons)
+            if _perr:
+                set_cache(u,"stay",_perr,info,len(videos),entries_fp)
+                stats["stay"]+=1
+                lines.append("《%s》%s"%(path,_perr))
+                led["records"].append({"time":now_str(),"name":path,"action":"留监控目录","detail":_perr})
+                continue
+            try:
+                _cr=ctx.api115("POST","https://webapi.115.com/files/add",
+                               {"pid":target,"cname":name})
+            except Exception as e:
+                detail2="中转壳夹创建结果未知：%s，下一轮重试" % e
+                lines.append(detail2)
+                led["records"].append({"time":now_str(),"name":path,"action":"移动未知","detail":detail2})
+                continue
+            _wrapper=str(_cr.get("cid") or (_cr.get("data") or {}).get("cid") or "")
+            if not _cr.get("state") or not _wrapper:
+                detail2="中转壳夹创建失败：%s，下一轮重试" % (_cr.get("error") or _cr)
+                lines.append(detail2)
+                led["records"].append({"time":now_str(),"name":path,"action":"移动失败","detail":detail2})
+                release_queued.append(u); continue
+            led.setdefault("pending_moves",{})[_wrapper]={
+                "name":name,"path":path,"time":now_str(),"info":info,
+                "share_before":_before,"share_snapshot_ok":_snap_ok,
+                "unit_fid":fid,"partial_seasons":sorted(_seasons)}
+            save()
+            try:
+                r=ctx.api115("POST","https://webapi.115.com/files/move",
+                             {"fid[]":_items,"pid":_wrapper})
+            except Exception as e:
+                detail2="按季移动结果未知：%s（%s），保留意图下一轮对账，不重复移动" % (path, e)
+                lines.append(detail2)
+                led["records"].append({"time":now_str(),"name":path,"action":"移动未知","detail":detail2})
+                continue
+            if not r.get("state"):
+                # 移动明确失败：删空壳夹防中转账本外/空扫描，删不掉保留意图
+                try:
+                    _dr=ctx.api115("POST","https://webapi.115.com/rb/delete",
+                                   {"pid":target,"fid[]":_wrapper})
+                    if _dr.get("state"):
+                        led["pending_moves"].pop(_wrapper,None)
+                except Exception:
+                    pass
+                detail2="按季移动失败：%s（%s），下一轮重试" % (path, r.get("error") or r)
+                lines.append(detail2)
+                led["records"].append({"time":now_str(),"name":path,"action":"移动失败","detail":detail2})
+                release_queued.append(u); continue
+            moved+=1; stats["released"]+=1; moved_fids.append(_wrapper)
+            led.setdefault("released",{})[_wrapper]={
+                "name":name,"path":path,"time":now_str(),"detail":detail,
+                "stage":"moved","info":info,"ts":int(time.time()),
+                "share_before":_before,"share_snapshot_ok":_snap_ok,
+                "unit_fid":fid,"partial_seasons":sorted(_seasons)}
+            led["pending_moves"].pop(_wrapper,None)
+            _rs=led.setdefault("released_seasons",{}).setdefault(
+                fid,{"name":name,"tmdb_id":info.get("tmdb_id") or "",
+                     "seasons":[],"eps":[]})
+            _rs["seasons"]=sorted(set(_rs.get("seasons") or []) | _seasons)
+            _rs["eps"]=sorted({tuple(x) for x in (_rs.get("eps") or [])}
+                              | {tuple(x) for x in info.get("eps") or []})
+            _rs["eps"]=[list(x) for x in _rs["eps"]]
+            _rs["time"]=now_str()
+            pend=led.setdefault("emby_pending",[])
+            if not any(e.get("share_name")==name for e in pend):
+                pend.append({"share_name":name,"type":"Created","time":now_str()})
+            set_cache(u,"stay",detail+"（放行季已移中转，未集齐季留监控）",
+                      info,len(videos),entries_fp)
+            lines.append("%s（%s），放行季已移入中转壳夹，未集齐季留监控"%(detail,path))
+            led["records"].append({"time":now_str(),"name":path,"action":"按季放行","detail":detail})
+            save()
+            continue
         led.setdefault("pending_moves",{})[fid]={"name":name,"path":path,"time":now_str(),"info":info,"share_before":_before,"share_snapshot_ok":_snap_ok}
         save()
         try:
