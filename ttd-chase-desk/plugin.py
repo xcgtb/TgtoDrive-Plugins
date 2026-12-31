@@ -8521,7 +8521,7 @@ def _ledger_episode(ent, movie):
                 ranges.append([num, num])
         if ranges:
             parts.append(('S%02d' % sn if sn is not None else '') +
-                         '、'.join('E%02d' % a + ('-E%02d' % b if b != a else '')
+                         '、'.join('E%02d' % a + ('–%02d' % b if b != a else '')
                                   for a, b in ranges))
     return ' / '.join(parts)[:96] or (_ep_text(season, ep) if ep else '集数未知')
 
@@ -8720,14 +8720,14 @@ def _body_details(batch, run, movie_ids, sid):
     """本体一轮候选明细：只认本轮转存。候选行状态会被后轮
     更新（发现轮与转存轮不是同一轮时 run_id 不变），转存时间
     明显在本轮窗口外的标「已转存（其他轮次）」，不叠进本轮
-    计数/标题；完全相同的明细行去重，不重复叠三条。"""
+    计数/标题。候选条数照实保留，不因显示字段相同而合并。"""
     start = _parse_at((run or {}).get('started_at'))
     end = (_parse_at((run or {}).get('finished_at'))
            or _parse_at((run or {}).get('updated_at'))
            or _parse_at((run or {}).get('completed_at')))
     if start and (not end or end < start):
         end = start + 600
-    out, seen = [], set()
+    out = []
     for c in sorted(batch or [],
                     key=lambda c: (c.get('status') != 'transferred',
                                    c.get('status') != 'failed')):
@@ -8738,12 +8738,6 @@ def _body_details(batch, run, movie_ids, sid):
                 and not (start - 120 <= d['at'] <= end + 120):
             d = {**d, 'status': '已转存（其他轮次）',
                  'status_raw': 'transferred_other'}
-        key = (d['source'], d['episode'], d['status'], d['target'],
-               d['title'], d['sharer'], d['listed_points'],
-               d['actual_points'])
-        if key in seen:
-            continue
-        seen.add(key)
         out.append(d)
     return out
 

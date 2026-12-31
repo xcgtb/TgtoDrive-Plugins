@@ -93,10 +93,10 @@ class BodyDetailsRound(unittest.TestCase):
             [d['status'] for d in details],
             ['已转存', '已转存（其他轮次）', '已转存（其他轮次）'])
 
-    def test_identical_details_deduped(self):
+    def test_identical_details_count_preserved(self):
         run = {'started_at': 1767000000}
         batch = [cand(2, 3, 10, at=1767000060) for _ in range(3)]
-        self.assertEqual(len(plugin._body_details(batch, run, {}, 7)), 1)
+        self.assertEqual(len(plugin._body_details(batch, run, {}, 7)), 3)
 
 
 class HistoryOrder(unittest.TestCase):

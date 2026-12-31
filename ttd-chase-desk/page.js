@@ -581,14 +581,7 @@ function histDetail(it, titles, types, histKey) {
   const candBlocks = [];
   const addBody = (b) => {
     const bst = b.stats || {};
-    const seenDetail = new Set();
-    const details = (b.details || []).filter((d) => {
-      const k = [d.source, d.episode, d.status, d.target, d.title,
-        d.sharer, d.listed_points, d.actual_points].join('|');
-      if (seenDetail.has(k)) return false;
-      seenDetail.add(k);
-      return true;
-    }).sort((a, c) =>
+    const details = (b.details || []).slice().sort((a, c) =>
       ({ '已转存': 0, '转存失败': 1, '已转存（其他轮次）': 2,
          '已跳过': 3 }[a.status] ?? 4) -
       ({ '已转存': 0, '转存失败': 1, '已转存（其他轮次）': 2,
@@ -694,8 +687,11 @@ function resourceLedgerHtml(h) {
     (row.subscription_id != null ? String(row.subscription_id) === String(histSub.id)
       : row.title === histSub.title));
   const sources = ['全部', 'Re0', '栖影', '聚影', '盘搜'];
+  const atNum = (row) => typeof row.at === 'number'
+    ? (row.at < 1e12 ? row.at : row.at / 1000)
+    : (Date.parse(row.at) / 1000 || 0);
   const selected = rows.filter((row) => ledgerSource === '全部' || row.source === ledgerSource)
-    .sort((a, b) => histAt(b) - histAt(a));
+    .sort((a, b) => atNum(b) - atNum(a));
   let html = '<div class="cd-ledger-nav" role="group" aria-label="资源来源">' +
     sources.map((name) => {
       const count = name === '全部' ? rows.length : rows.filter((r) => r.source === name).length;
