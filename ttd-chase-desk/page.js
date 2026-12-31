@@ -195,8 +195,8 @@ function cardHtml(x) {
       '<span class="cd-badge">' + esc(DISKS[t.provider] || t.provider) + ' · ' +
       (t.have_ep > 0
         ? (x.media_type === 'movie' ? '正片 · 全集'
-          : '已到 ' + (t.have_season ? 'S' + String(t.have_season).padStart(2, '0') + 'E' + t.have_ep : '第 ' + t.have_ep + ' 集')) +
-          (x.media_type === 'movie' ? '' : t.have_complete_unknown ? ' · 全集（集数未知）' : t.have_complete ? ' · 全集' : '')
+          : '已到 ' + (t.have_season ? 'S' + String(t.have_season).padStart(2, '0') + 'E' + t.have_ep + (t.season_total ? '/' + t.season_total : '') : '第 ' + t.have_ep + ' 集')) +
+          (x.media_type === 'movie' ? '' : t.have_complete_unknown && !t.season_total ? ' · 全集（集数未知）' : t.have_complete ? ' · 全集' : '')
           + ((t.missing_eps || []).length ? ' · 缺 E' + t.missing_eps.join('、E') : '')
           + ((t.waiting_eps || []).length ? ' · 等待落地 E' + t.waiting_eps.join('、E') : '')
         : t.have_complete_unknown ? '全集（集数未知）'
@@ -1722,6 +1722,12 @@ function mergeProgress(prev, next) {
           || (!t.have_complete && o.have_complete
               && (t.have_ep || 0) <= (o.have_ep || 0))))) {
         return { ...o, max_points: t.max_points };
+      }
+      if (oldSeason === season && o.season_total && !t.season_total) {
+        return { ...t, season_total: o.season_total,
+          have_complete: o.have_complete,
+          have_complete_ep: o.have_complete_ep,
+          have_complete_unknown: false };
       }
       return t;
     });

@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.98"
+__version__ = "1.10.99"
 import contextlib
 import fcntl
 import logging
@@ -3038,8 +3038,10 @@ def _tmdb_detail(context, sub, fetch):
     # season_final_episode 显式空值=已尝试直连未拿到末集：
     # 1 小时内认缓存不反复打本体，超 1 小时重试、直连恢复
     # 能补全；有末集的完整缓存仍用 6 小时。
-    _cache_ttl = 21600 if (ent.get('detail') or {}).get(
-        'season_final_episode') else 3600
+    _cached_detail = ent.get('detail') or {}
+    _cache_ttl = 21600 if (_cached_detail.get(
+        'season_final_episode')
+        and _tmdb_season_counts(_cached_detail)) else 3600
     if ent.get('detail') and ent['detail'].get('status') \
             and 'upcoming' in ent['detail'] \
             and 'last_episode' in ent['detail'] \
@@ -7534,6 +7536,16 @@ def _display_target(current, previous, season):
             position(previous) == position(current)
             and (not current.get('have_ep') or previous.get('have_complete'))):
         return {**previous, 'max_points': current.get('max_points')}
+    if position(previous) == position(current) \
+            and previous.get('season_total') \
+            and not current.get('season_total'):
+        # 轻量列表不查 TMDB：继承已核对的季总集数，
+        # 不让「全集（集数未知）」盖掉已知的 E9/10。
+        return {**current,
+                'season_total': previous.get('season_total'),
+                'have_complete': previous.get('have_complete'),
+                'have_complete_ep': previous.get('have_complete_ep'),
+                'have_complete_unknown': False}
     return current
 
 
@@ -7860,7 +7872,21 @@ def _list_subs(params, context, light=False):
             else:
                 have_season, have_ep = None, 0
             comp_ep = cmap.get(have_season, False)
+            _detail = tmdb_details.get(s['id']) or {}
+            season_total = _tmdb_season_counts(_detail).get(
+                have_season) if have_season else None
+            _complete = _card_complete(
+                comp_ep, s, stopped, have_season,
+                _complete_auto_stop(params))
+            if season_total:
+                # TMDB 季总集数是权威：未集齐（如 S02E9/10）
+                # 不显示全集/集数未知，包的全集标记压不过它；
+                # 集齐覆盖 1..总集数才显示全集。
+                _complete = _tmdb_covered(
+                    episodes, s['id'], have_season, season_total,
+                    [t], context=context)
             targets.append({'provider': t, 'have_ep': have_ep,
+                            'season_total': season_total,
                             'missing_eps': sorted(_gap_eps(
                                 episodes, s['id'], t, have_season,
                                 have_ep))[:20],
@@ -7870,11 +7896,11 @@ def _list_subs(params, context, light=False):
                             'have_season': have_season,
                             'have_seasons': {str(k): v for k, v
                                              in seasons.items()},
-                            'have_complete': _card_complete(
-                                comp_ep, s, stopped, have_season,
-                                _complete_auto_stop(params)),
-                            'have_complete_ep': comp_ep or None,
-                            'have_complete_unknown': comp_ep is None,
+                            'have_complete': _complete,
+                            'have_complete_ep': comp_ep
+                            or season_total or None,
+                            'have_complete_unknown': comp_ep is None
+                            and not season_total,
                             'max_points': mp})
         poster = posters.get(s['id'], '')
         _next_at, _next_due = _next_check_display(s, _last_check)
