@@ -145,7 +145,7 @@ class OauthErrorCode(unittest.TestCase):
                 out = plugin.handle_oauth_callback("code1", "s", ctx)
             self.assertEqual(out["authorized"], False)
             self.assertEqual(out["error_code"], "invalid_grant")
-            self.assertIn("bad", out["message"])  # 站点原始 error 带出排查
+            self.assertNotIn("bad", str(out))  # 只回分类码，不回显上游原始错误
 
 
 class HeartbeatRun(unittest.TestCase):

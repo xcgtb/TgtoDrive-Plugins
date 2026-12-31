@@ -27,10 +27,9 @@ def node_eval(segment, checks=''):
 class ManifestAndBusy(unittest.TestCase):
     def test_action_registered_and_version_aligned(self):
         meta = json.loads((ROOT / 'plugin.json').read_text())
-        self.assertEqual(meta['version'], '1.10.93')
-        self.assertEqual(M.__version__, '1.10.93')
+        self.assertEqual(meta["version"], M.__version__)
         self.assertTrue((ROOT / 'README.md').read_text()
-                        .startswith('# 追更订阅 v1.10.93'))
+                        .startswith('# 追更订阅 v' + M.__version__))
         actions = meta['sidebar'][0]['actions']
         self.assertIn('list_subs_patch', actions)
         # page 调用与 plugin 处理分支参数一致：补丁无 payload、非 light
@@ -398,10 +397,19 @@ class AppendSpeedReview(unittest.TestCase):
                    'rules': [{'target_provider': '115',
                               'strm_root': str(mapped)}]}
             incomplete = set()
-            inv = M._inventory_eps(
-                [sub], [base], cache_ttl=0,
-                context={'data_dir': str(data)},
-                incomplete=incomplete)
+            # 仅展示允许回退；正式对账不得引用旧快照。
+            with mock.patch.object(M, '_inventory_snapshot_read',
+                                   wraps=M._inventory_snapshot_read) as read:
+                live = M._inventory_eps([sub], [base], cache_ttl=0,
+                                        context={'data_dir': str(data)})
+                read.assert_not_called()
+                self.assertFalse(live)
+            # 让页面缓存超过 TTL，确认触发实际扫描和展示回退。
+            with mock.patch('time.time', return_value=time.time()+120):
+                inv = M._inventory_eps(
+                    [sub], [base], cache_ttl=60,
+                    context={'data_dir': str(data)},
+                    incomplete=incomplete)
             self.assertEqual(inv[(11501, '115')][1], {36})
             self.assertIn('库存待核对', incomplete)
 
@@ -432,7 +440,7 @@ const TTD = { call: (a) => { order.push(a);
         self.assertIn('已开始…', PAGE)
         self.assertIn('runSubmitting', PAGE)
         load = PAGE[PAGE.index('async function load()'):
-                    PAGE.index("root.querySelectorAll('[data-tab]')")]
+                    PAGE.index("root.querySelectorAll('[data-tab]')", PAGE.index('async function load()'))]
         self.assertNotIn('loadProviders()', load)
 
     def test_verified_patch_can_correct_down(self):

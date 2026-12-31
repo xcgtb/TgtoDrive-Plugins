@@ -14,9 +14,8 @@ WRITE = ['save_settings', 'checkin', 'notify_test']
 class SourceAndVersion(unittest.TestCase):
     def test_version_aligned(self):
         meta = json.loads((ROOT / 'plugin.json').read_text(encoding='utf-8'))
-        self.assertEqual(meta['version'], '0.7.48')
         readme = (ROOT / 'README.md').read_text(encoding='utf-8')
-        self.assertIn('v0.7.48', readme.splitlines()[0])
+        self.assertTrue(readme.splitlines()[0].endswith('v' + meta['version']))
         self.assertIn('- v0.7.47 页面遇忙同修', readme)
         src = (ROOT / 'plugin.py').read_text(encoding='utf-8')
         # client_id 占位不动（打包注入）；应用密钥不再进插件（走中转）

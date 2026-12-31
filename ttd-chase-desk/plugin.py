@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.93"
+__version__ = "1.10.94"
 import contextlib
 import fcntl
 import logging
@@ -2419,7 +2419,8 @@ def _inventory_eps(subs, bases=None, *, params=None, incomplete=None,
                   tuple(sorted(str(b) for b in bases)))
     _map_version = hashlib.sha256(
         repr(_cache_key).encode()).hexdigest()[:16]
-    _snap = _inventory_snapshot_read(context) if context else None
+    # 即便目录离线，正式对账也绝不能把上次展示结果当作本轮落地。
+    _snap = _inventory_snapshot_read(context) if context and cache_ttl else None
     if _snap and _snap.get('version') != _map_version:
         _snap = None  # 映射变了，旧快照不复用
     if cache_ttl:
@@ -2639,7 +2640,8 @@ def _inventory_eps(subs, bases=None, *, params=None, incomplete=None,
 
 
 def _merge_inventory(context, subs, have, episodes, progress=None,
-                     now=None, persist=True, params=None, cache_ttl=0):
+                     now=None, persist=True, params=None, cache_ttl=0,
+                     scan_issues=None):
     """库存同步：真实库存集数并入 have/episodes（及 progress 落盘），
     进度与下次更新以库存为准；集数集合最大值也并入 have，防卡片
     进度只认进度桶、漏了集数集合里已有的集（如已到E33显30）。"""
@@ -2655,11 +2657,14 @@ def _merge_inventory(context, subs, have, episodes, progress=None,
         incomplete = set()
         inventory = _inventory_eps(subs, params=params,
                                    incomplete=incomplete,
-                                   cache_ttl=cache_ttl,
+                                   cache_ttl=0 if persist else cache_ttl,
                                    context=context)
     except Exception as exc:
         _inventory_log.warning('库存对账异常，跳过本轮（%s）', type(exc).__name__)
+        incomplete.add(type(exc).__name__)
         inventory = {}
+    if scan_issues is not None:
+        scan_issues.update(incomplete)
     if not inventory:
         return inventory
     dirty = False
@@ -5663,9 +5668,10 @@ def chase_fix(params, context=None):
                 _t = _rule['target_provider']
                 _seasons = _have_map(have, _sid, _t)
                 _cmap = _complete_map(complete, _sid, _t)
-                _hs = max(_seasons, key=lambda x: (
-                    -1 if x is None else x, _seasons[x])) \
-                    if _seasons else None
+                _hs = _season_key((_sub.get('metadata') or {}).get('season'))
+                if not _hs and _seasons:
+                    _hs = max(_seasons, key=lambda x: (
+                        -1 if x is None else x, _seasons[x]))
                 _tgts.append({
                     'provider': _t,
                     'have_ep': _seasons.get(_hs, 0) if _hs is not None
@@ -5673,7 +5679,7 @@ def chase_fix(params, context=None):
                     'have_season': _hs,
                     'have_seasons': {str(k): v
                                      for k, v in _seasons.items()},
-                    'have_complete': bool(_cmap),
+                    'have_complete': _hs in _cmap,
                     'have_complete_ep': _cmap.get(_hs),
                     'missing_eps': sorted(_gap_eps(
                         episodes, _sid, _t, _hs,
@@ -6055,10 +6061,10 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             HDHAVEN_API + path, method=method,
             data=json.dumps(body).encode() if body is not None else None,
             headers={'Content-Type': 'application/json',
-                     'Authorization': 'Bearer ' + token,
                      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
                                    'AppleWebKit/537.36 (KHTML, like Gecko) '
                                    'Chrome/131.0 Safari/537.36'})
+        r.add_unredirected_header('Authorization', 'Bearer ' + token)
         try:
             with urllib.request.urlopen(r, timeout=20) as resp:
                 payload = json.loads(resp.read().decode('utf-8', 'replace'))
@@ -6989,6 +6995,24 @@ _VERIFIED_FIELDS = ('targets', 'next_episode', 'pending',
                     'finished_seasons', 'next_check_at', 'status')
 
 
+def _display_target(current, previous, season):
+    """轻量列表按季、集顺序保留已核对进度，积分限制始终用新配置。"""
+    if not previous:
+        return current
+    old_season = _season_key(previous.get('have_season'))
+    wanted = _season_key(season)
+    if wanted and old_season != wanted:
+        return current
+    def position(t):
+        return (_season_key(t.get('have_season')) or 0,
+                _ep_int(t.get('have_ep')) or 0)
+    if position(previous) > position(current) or (
+            position(previous) == position(current)
+            and (not current.get('have_ep') or previous.get('have_complete'))):
+        return {**previous, 'max_points': current.get('max_points')}
+    return current
+
+
 def _verified_snapshot_read(context):
     import json
     try:
@@ -7203,10 +7227,11 @@ def _list_subs(params, context, light=False):
                                       ent.get('season')) else set()),
                         stock_floor=_progress0.get(key, 0),
                         transferred_at=ent.get('at'), persist=False)
+    scan_issues = set()
     if not light:
         _merge_inventory(context, subs, have, episodes, persist=False,
-                         params=params, cache_ttl=60)
-    if not light and _complete_auto_stop(params):
+                         params=params, cache_ttl=60, scan_issues=scan_issues)
+    if not light and not scan_issues and _complete_auto_stop(params):
         # 存量已转全集从严派生（缺口未补齐不停止）；
         # 本体漏标完结的包再用 TMDB 权威状态交叉验证
         _derive_stopped(
@@ -7379,20 +7404,15 @@ def _list_subs(params, context, light=False):
                         old_t = {t.get('provider'): t
                                  for t in ent.get('targets') or []}
                         sub['targets'] = [
-                            {**old_t[t['provider']],
-                             'max_points': t.get('max_points')}
-                            if t['provider'] in old_t and (
-                                (old_t[t['provider']].get('have_ep')
-                                 or 0) > (t.get('have_ep') or 0)
-                                or not t.get('have_ep'))
-                            else t for t in sub['targets']]
+                            _display_target(t, old_t.get(t['provider']), sub.get('season'))
+                            for t in sub['targets']]
                     elif k == 'status':
                         continue  # 状态以本体当前值为准
                     elif ent.get(k) not in (None, '', [], False):
                         sub[k] = ent.get(k)
                 sub['progress_pending'] = False
                 sub['verified_at'] = checked_at
-    else:
+    elif not scan_issues:
         checked_at = int(_time.time())
         for sub in out:
             sub['progress_pending'] = False
@@ -7407,7 +7427,8 @@ def _list_subs(params, context, light=False):
         'settings': _settings_dict(params, context),
         'light': bool(light),
         'patch_pending': bool(light),
-        'verified': not light,
+        'verified': not light and not scan_issues,
+        'inventory_incomplete': bool(scan_issues),
         'checked_at': checked_at,
     }
 

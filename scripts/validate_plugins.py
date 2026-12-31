@@ -103,6 +103,11 @@ def check_page_help_consistency(root, pid, manifest):
             report("FAIL", pid, "page.js 与 plugin.json 字段说明不一致：%s" % f["name"])
 
 
+# 中转启用后，手动包仅可填入公开的 UUID，所有附件禁止夹带应用密钥。
+PUBLIC_ID = rb"[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}"
+HAVEN_SECRET = re.compile(rb"hda_[A-Za-z0-9_-]{12,}|X-HDHaven-App-Key", re.I)
+
+
 def matches_source(pid, name, source, packed):
     if name.endswith((".py", ".js", ".md", ".html", ".json", ".css", ".svg")):
         source = source.replace(b"\r\n", b"\n")
@@ -114,7 +119,7 @@ def matches_source(pid, name, source, packed):
     if pid in MANUAL_PLUGINS and name in ("plugin.py", "plugin.json"):
         parts = re.split(rb"__HDHAVEN_CLIENT_ID__", source)
         if len(parts) > 1:
-            return bool(re.fullmatch(rb'[^"\r\n&]+'.join(map(re.escape, parts)), packed))
+            return bool(re.fullmatch(PUBLIC_ID.join(map(re.escape, parts)), packed))
     return False
 
 
@@ -194,6 +199,8 @@ def check_toolbox(root, pid, root_readme, prepackage=False):
                         report(level, name, "zip 内 %s 与源码不一致%s" % (
                             n, "（待重新打包）" if level == "WARN" else ""))
                 for n in names:
+                    if pid in MANUAL_PLUGINS and HAVEN_SECRET.search(z.read(n)):
+                        report("FAIL", name, "完整包疑似包含栖影应用凭证，禁止发布")
                     if n.endswith((".py", ".js", ".json", ".md", ".html")):
                         if PLACEHOLDER.search(z.read(n).decode("utf-8", "ignore")):
                             report("FAIL", name, "zip 内含占位符：%s" % n)

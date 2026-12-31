@@ -17,7 +17,7 @@ spec.loader.exec_module(plugin)
 class RelayTest(unittest.TestCase):
     def test_version_and_endpoints(self):
         meta = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(meta["version"], "0.7.48")
+        self.assertEqual(meta["id"], "ttd-hdhaven")
         self.assertEqual(plugin.RELAY_BASE, "https://relay.xclogc.top")
         self.assertEqual(plugin.API,
                          "https://relay.xclogc.top/api/openapi/v1")

@@ -64,7 +64,12 @@ function call(action, payload, onStart) {
       try { return await TTD.call(action, payload); }
       catch (e) {
         const msg = String((e && e.message) || e || '');
-        if (isBusyRetry(action, e, msg) && i < 24) {
+        const busy = isBusyRetry(action, e, msg);
+        // 列表长时间遇忙时让出串行队列，由页面择时重试。
+        if (busy && action === 'list_subs' && i >= 2) {
+          throw Object.assign(new Error('后台任务运行中，请稍后刷新'), {code: 'PLUGIN_BUSY'});
+        }
+        if (busy && i < 24) {
           // busy 重试缩短：500ms 起步，骨架期提示检查运行中
           if (!data) {
             const el = $('#cd-summary');
@@ -151,7 +156,8 @@ function updateSummary() {
   const checked = data && data.checked_at
     ? ' · 最近核对 ' + fmtTime(data.checked_at) : '';
   const failed = data && data.patch_failed
-    ? ' · 更新失败，显示最近核对信息' : '';
+    ? ' · 更新失败，显示最近核对信息'
+    : data && data.inventory_incomplete ? ' · 库存待核对' : '';
   $('#cd-summary').textContent = subs.length
     ? on + ' 部追更中' + (stopped ? ' · ' + stopped + ' 部已完结停止' : '') +
       (paused ? ' · ' + paused + ' 部已暂停' : '') + checked + failed
@@ -1678,6 +1684,7 @@ function mergeProgress(prev, next) {
     next.checked_at = prev.checked_at;
   }
   if (prev.patch_failed) next.patch_failed = true;
+  if (prev.inventory_incomplete) next.inventory_incomplete = true;
   const byId = new Map((prev.subs || []).map((x) => [x.id, x]));
   for (const sub of next.subs || []) {
     const old = byId.get(sub.id);
@@ -1701,9 +1708,14 @@ function mergeProgress(prev, next) {
     sub.targets = (sub.targets || []).map((t) => {
       const o = oldT.get(t.provider);
       if (!o) return t;
-      if ((t.have_ep || 0) < (o.have_ep || 0)
+      const season = Number(t.have_season) || 0;
+      const oldSeason = Number(o.have_season) || 0;
+      if (Number(sub.season) && Number(sub.season) !== oldSeason) return t;
+      // 全季进度先比季号，避免 S01E24 压过 S02E01。
+      if (oldSeason > season || (oldSeason === season && (
+          (t.have_ep || 0) < (o.have_ep || 0)
           || (!t.have_complete && o.have_complete
-              && (t.have_ep || 0) <= (o.have_ep || 0))) {
+              && (t.have_ep || 0) <= (o.have_ep || 0))))) {
         return { ...o, max_points: t.max_points };
       }
       return t;
@@ -1728,10 +1740,14 @@ function applyListPatch(patch, seq, mseq) {
     const cur = byId.get(p.id);
     if (!cur) continue;
     if (p.rule_version) cur.rule_version = p.rule_version;
-    if (cur.progress_pending) changed = true;
-    cur.progress_pending = false;
+    if (cur.progress_pending && !patch.inventory_incomplete) {
+      cur.progress_pending = false;
+      changed = true;
+    }
     cur.verified_at = patch.checked_at || cur.verified_at;
     for (const k of PATCH_FIELDS) {
+      if (patch.inventory_incomplete &&
+          ['finished_stopped', 'finished_seasons', 'pending_finish'].includes(k)) continue;
       // 完整新核对以补丁为准，可修正集数（不永久取最大）；
       // 未标 verified 的旧补丁才用弱进度保留上次有效值。
       if (k === 'targets' && !patch.verified
@@ -1754,6 +1770,7 @@ function applyListPatch(patch, seq, mseq) {
   }
   data.patch_pending = false;
   data.patch_failed = false;
+  data.inventory_incomplete = !!patch.inventory_incomplete;
   if (patch.checked_at) data.checked_at = patch.checked_at;
   updateSummary();
   if (changed && tab === 'subs' && !isEditing()) {
@@ -1845,8 +1862,14 @@ async function loadSettings() {
   banner((data && data.settings) || settingsData);
   renderSettings();
 }
+let firstLoading = false, firstRetry = null;
 async function load() {
-  if (!data) { // 首次加载骨架屏；已有数据时保留现画面只刷局部
+  if (firstLoading || data) return;
+  firstLoading = true;
+  const waiting = firstRetry !== null;
+  clearTimeout(firstRetry);
+  firstRetry = null;
+  if (!waiting || !$('#cd-main').querySelector('.cd-empty')) {
     $('#cd-main').innerHTML = skeletonHtml(tab === 'history' ? 'logs' : 'cards');
   }
   try {
@@ -1864,11 +1887,21 @@ async function load() {
     }
     takePendingAdd();
   } catch (e) {
-    if (tab === 'settings') { await loadSettings(); return; }
+    if (tab !== 'subs' || data || root.isConnected === false) return;
+    if (e && e.code === 'PLUGIN_BUSY') {
+      $('#cd-summary').textContent = '后台任务运行中';
+      $('#cd-main').innerHTML = '<div class="cd-empty" role="status"><strong>正在等待后台任务</strong>' +
+        '列表会自动刷新，也可以点上方「刷新」重试。</div>';
+      firstRetry = setTimeout(() => {
+        if (root.isConnected !== false && tab === 'subs' && !data &&
+            !document.hidden && !isEditing()) load();
+      }, 10000);
+      return;
+    }
     $('#cd-summary').textContent = '加载失败';
     $('#cd-main').innerHTML = '<div class="cd-empty"><strong>加载失败</strong>' +
       esc(e.message || '请检查令牌设置后刷新。') + '</div>';
-  }
+  } finally { firstLoading = false; }
 }
 
 root.querySelectorAll('[data-tab]').forEach((b) =>
@@ -1898,7 +1931,8 @@ $('#cd-refresh').addEventListener('click', async () => {
   btn.disabled = true;
   btn.textContent = '刷新中…';
   try {
-    if (tab === 'subs') await refreshSubs({ force: true, manual: true });
+    if (tab === 'subs' && !data) await load();
+    else if (tab === 'subs') await refreshSubs({ force: true, manual: true });
     else if (tab === 'history') await refreshHistory({ force: true, manual: true });
     else await loadSettings();
   } finally {
@@ -1937,7 +1971,9 @@ $('#cd-run').addEventListener('click', async () => {
 // 自动刷新：每 45 秒只刷订阅列表局部；编辑弹窗/输入中/菜单开着/页面隐藏时跳过
 const autoTimer = setInterval(() => {
   if (root.isConnected === false) { clearInterval(autoTimer); return; }
-  if (tab === 'subs') refreshSubs();
+  if (tab !== 'subs' || document.hidden || isEditing()) return;
+  if (data) refreshSubs();
+  else load();
 }, AUTO_REFRESH_MS);
 // 记录页有「检查中」时 5 秒自动刷，结束原地更新不重复；展开着不打扰
 const histTimer = setInterval(() => {

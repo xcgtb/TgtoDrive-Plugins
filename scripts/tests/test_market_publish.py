@@ -49,7 +49,12 @@ class MarketPublishTests(unittest.TestCase):
 
     def test_only_build_fields_can_differ(self):
         source = b'key="__HDHAVEN_CLIENT_ID__"\nrun()'
-        packed = b'key="example"\r\nrun()'
+        packed = b'key="12345678-1234-1234-1234-123456789abc"\r\nrun()'
+        self.assertFalse(validate.matches_source(
+            "ttd-hdhaven", "plugin.py", source, source.replace(b"__HDHAVEN_CLIENT_ID__", b"other")))
+        self.assertTrue(validate.HAVEN_SECRET.search(b"hda_" + b"x" * 20))
+        self.assertTrue(validate.HAVEN_SECRET.search(b"x-hdhaven-app-key"))
+        self.assertFalse(validate.HAVEN_SECRET.search(packed))
         self.assertTrue(validate.matches_source("ttd-hdhaven", "plugin.py", source, packed))
         self.assertFalse(validate.matches_source("ttd-hdhaven", "plugin.py", source, packed + b"x"))
         self.assertFalse(validate.matches_source("ttd-wheel", "plugin.py", source, packed))

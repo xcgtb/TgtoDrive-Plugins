@@ -47,7 +47,7 @@ class EditFastOpen(unittest.TestCase):
     def test_providers_loaded_on_edit_not_prefetched(self):
         # v1.10.91：providers 不预取，编辑/添加时再取走串行队列
         load = PAGE[PAGE.index('async function load()'):
-                    PAGE.index("root.querySelectorAll('[data-tab]')")]
+                    PAGE.index("root.querySelectorAll('[data-tab]')", PAGE.index('async function load()'))]
         self.assertNotIn('loadProviders', load)
         self.assertIn('loadProviders()',
                       PAGE[PAGE.index('function openEdit'):])

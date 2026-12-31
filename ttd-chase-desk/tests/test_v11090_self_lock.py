@@ -16,7 +16,7 @@ class SelfLock(unittest.TestCase):
     def test_no_providers_prefetch_on_load(self):
         # v1.10.91：providers 不预取，编辑/添加时再取（仍走串行队列）
         load = PAGE[PAGE.index('async function load()'):
-                    PAGE.index("root.querySelectorAll('[data-tab]')")]
+                    PAGE.index("root.querySelectorAll('[data-tab]')", PAGE.index('async function load()'))]
         self.assertNotIn('loadProviders()', load)
         self.assertIn('loadProviders()', PAGE[PAGE.index('function openEdit'):])
 

@@ -14,8 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class RelayTest(unittest.TestCase):
     def test_version_and_endpoint(self):
         meta = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(meta["version"], "1.10.93")
-        self.assertEqual(M.__version__, "1.10.93")
+        self.assertEqual(meta["version"], M.__version__)
         self.assertEqual(M.HDHAVEN_RELAY_BASE, "https://relay.xclogc.top")
         self.assertEqual(M.HDHAVEN_API,
                          "https://relay.xclogc.top/api/openapi/v1")

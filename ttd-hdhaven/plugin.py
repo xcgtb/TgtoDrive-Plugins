@@ -94,13 +94,13 @@ class HavenError(RuntimeError):
 
 def _request(method, url, token=None, body=None, timeout=10):
     headers = {"User-Agent": UA, "Accept": "application/json"}
-    if token:
-        headers["Authorization"] = "Bearer " + token
     data = None
     if body is not None:
         data = json.dumps(body).encode()
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    if token:
+        req.add_unredirected_header("Authorization", "Bearer " + token)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8", "replace"))
@@ -475,13 +475,14 @@ def _authorize_link(context, redirect_uri=None, state=None):
     verifier = base64.urlsafe_b64encode(secrets.token_bytes(48)).decode().rstrip("=")
     challenge = base64.urlsafe_b64encode(
         hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
-    state = state or secrets.token_hex(8)
+    host_state = bool(state)
+    state = state or secrets.token_hex(16)
     if not redirect_uri:
         raise RuntimeError(
             "无 OAuth 回调地址：请升级本体后在基础配置登录授权。")
     # 按 state 存多份 pending：连点两次/开两个标签时后一次不能覆盖前一次的
     # verifier 与 redirect_uri，否则前一个授权码换令牌必被站点拒绝。
-    # 只留 30 分钟内最近 5 次；顶层字段保留最新一份兼容旧版读取。
+    # 只留 10 分钟内最近 5 次；顶层字段保留最新一份兼容旧版读取。
     def _add(old):
         attempts = {}
         if isinstance(old, dict):
@@ -494,8 +495,9 @@ def _authorize_link(context, redirect_uri=None, state=None):
                     ("code_verifier", "state", "redirect_uri", "at")}
         now = int(time.time())
         attempts = {k: v for k, v in attempts.items()
-                    if now - int(v.get("at") or 0) < 1800}
+                    if now - int(v.get("at") or 0) < 600}
         attempts[str(state)] = {"code_verifier": verifier, "state": state,
+                                "host_state": host_state,
                                 "redirect_uri": redirect_uri, "at": now}
         for k in sorted(attempts, key=lambda k: attempts[k].get("at") or 0)[:-5]:
             attempts.pop(k, None)
@@ -510,31 +512,29 @@ def _authorize_link(context, redirect_uri=None, state=None):
     return AUTHORIZE_URL + "?" + qs
 
 
-def _pending_attempt(context, state=None):
-    """按回调 state 取发起授权时存下的 pending（verifier+redirect_uri）。
-
-    state 对不上（本体改写 state 等）时退回最近一次；一份都没有返回 {}。
-    """
+def _pending_attempt(context, state=None, redirect_uri=None):
+    """优先精确匹配，不能把其他窗口的 verifier 借给当前回调。"""
     saved = _load_json(_data_dir(context) / "oauth_pending.json", {})
-    if not isinstance(saved, dict):
+    if not state or not isinstance(saved, dict):
         return {}
-    attempts = saved.get("attempts") if isinstance(
-        saved.get("attempts"), dict) else {}
-    attempts = {k: v for k, v in attempts.items() if isinstance(v, dict)}
-    if state and str(state) in attempts:
-        return attempts[str(state)]
-    if not attempts and saved.get("code_verifier"):
-        return saved
-    if attempts:
-        return max(attempts.values(), key=lambda v: v.get("at") or 0)
+    attempts = saved.get("attempts")
+    if not isinstance(attempts, dict):
+        attempts = {str(saved.get("state")): saved} if saved.get("code_verifier") else {}
+    now = int(time.time())
+    active = {k: v for k, v in attempts.items() if isinstance(v, dict)
+              and isinstance(v.get("at"), int) and 0 <= now - v["at"] < 600}
+    if str(state) in active:
+        return active[str(state)]
+    # 旧本体可能在生成链接后才写 state；只兼容唯一且回调完全一致的本地尝试。
+    if len(active) == 1 and redirect_uri:
+        attempt = next(iter(active.values()))
+        if attempt.get("host_state") is False and attempt.get("redirect_uri") == redirect_uri:
+            return attempt
     return {}
 
 
 def _exchange_code(code, context, redirect_uri=None, state=None):
-    pending = _pending_attempt(context, state)
-    # 换 Token 的 redirect_uri 必须与授权请求时完全一致：用生成授权链接时
-    # 按 state 存下的 pending 值原样复用。回调 context 里的地址经反代/frp
-    # 后 host 可能不同，用它换 Token 会被栖影拒绝。
+    pending = _pending_attempt(context, state, redirect_uri)
     # pending 已丢（重启/重装/重复回调）时 verifier 也没了，拿回调地址硬换
     # 只会吃掉一次性授权码并报通用错误，直接提示重新授权。
     if not pending.get("code_verifier") or not pending.get("redirect_uri"):
@@ -551,29 +551,19 @@ def _exchange_code(code, context, redirect_uri=None, state=None):
         return _request("POST", TOKEN_URL, body=body, timeout=15)
 
     try:
-        try:
-            payload = _try(redirect_uri)
-        except Exception as first:
-            # 本体在授权 URL 上始终写入 redirect_uri，可能与 build 时
-            # context 里的 host 不同（反代/域名与 IP 混用）。发起地址被
-            # 站点拒绝且回调 context 地址不同时，用回调地址再试一次；
-            # redirect 校验失败通常不消耗一次性授权码。
-            code_l = str(getattr(first, "code", "") or "").lower()
-            if callback_uri and callback_uri != redirect_uri and (
-                    code_l in ("invalid_grant", "redirect_uri_mismatch")
-                    or "redirect" in str(first).lower()):
-                payload = _try(callback_uri)
-            else:
-                raise
-    except Exception as e:
-        try:
-            host = urllib.parse.urlparse(redirect_uri).netloc
-            with open(_data_dir(context) / "oauth_debug.log", "a", encoding="utf-8") as f:
-                f.write("%s exchange failed redirect_host=%s err=%s\n" % (
-                    datetime.now(CST).isoformat(timespec="seconds"), host, e))
-        except OSError:
-            pass
-        raise
+        payload = _try(redirect_uri)
+    except Exception as first:
+        # 本体在授权 URL 上始终写入 redirect_uri，可能与 build 时
+        # context 里的 host 不同（反代/域名与 IP 混用）。发起地址被
+        # 站点拒绝且回调 context 地址不同时，用回调地址再试一次；
+        # redirect 校验失败通常不消耗一次性授权码。
+        code_l = str(getattr(first, "code", "") or "").lower()
+        if callback_uri and callback_uri != redirect_uri and (
+                code_l in ("invalid_grant", "redirect_uri_mismatch")
+                or "redirect" in str(first).lower()):
+            payload = _try(callback_uri)
+        else:
+            raise
     token = payload.get("access_token") or (payload.get("data") or {}).get("access_token")
     if not token:
         raise RuntimeError("换 Token 失败：栖影没有返回 access_token。")
@@ -749,19 +739,10 @@ def handle_oauth_callback(code, state, context):
         _exchange_code(str(code or "").strip(), context,
                        redirect_uri=context.get("redirect_uri"), state=state)
     except Exception as e:
-        # 重复回调（刷新回调页/双击）：令牌已存下就按已授权回，不拿已用过的
-        # 一次性授权码再换一次报「授权未完成」。
-        if _token(_ctx_params(None, context), context) and not \
-                _pending_attempt(context, state):
-            try:
-                return _account_status(
-                    _token(_ctx_params(None, context), context), context)
-            except Exception:
-                return {"authorized": True}
-        # 带出站点原始 error（如 invalid_grant+说明）方便排查，不含授权码/令牌。
-        detail = str(e or "")[:200]
-        return {"authorized": False, "error_code": _oauth_error_code(e),
-                "message": detail, "detail": detail}
+        # 中转错误体可能包含请求上下文。只回传本体支持的分类码。
+        reason = _oauth_error_code(e)
+        return {"authorized": False, "error_code": reason,
+                "message": "栖影授权未完成，请重新登录（%s）" % reason}
     token = _require_token(None, context)
     try:
         return _account_status(token, context)
