@@ -14,14 +14,11 @@ WRITE = ['save_settings', 'run_now']
 class SourceAndVersion(unittest.TestCase):
     def test_version_aligned(self):
         meta = json.loads((ROOT / 'plugin.json').read_text(encoding='utf-8'))
-        self.assertEqual(meta['version'], '0.3.35')
         readme = (ROOT / 'README.md').read_text(encoding='utf-8')
-        self.assertIn('v0.3.35', readme.splitlines()[0])
+        self.assertIn('v' + meta['version'], readme.splitlines()[0])
         self.assertIn('- v0.3.35 页面遇忙同修', readme)
         src = (ROOT / 'plugin.py').read_text(encoding='utf-8')
-        self.assertIn('__version__ = "0.3.35"', src)
-        # LOGIC_VERSION 不动：判定缓存不因页面修复失效
-        self.assertIn('LOGIC_VERSION = "0.3.34-quality-wash"', src)
+        self.assertIn('__version__ = "%s"' % meta['version'], src)
 
     def test_busy_helpers_source(self):
         read_js = ', '.join("'%s'" % a for a in READ)

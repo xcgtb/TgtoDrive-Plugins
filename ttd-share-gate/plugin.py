@@ -1,6 +1,6 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.35"
-LOGIC_VERSION = "0.3.34-quality-wash"  # 同名无摘要文件需重判，旧跳过缓存立即失效
+__version__ = "0.3.36"
+LOGIC_VERSION = "0.3.36-lagging-next-finish"  # 滞后next集齐兜底，旧stay缓存立即失效
 import copy, fcntl, glob, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -21,6 +21,7 @@ RELEASE_PER_ROUND = 20   # 每轮最多放行（移动/演练放行）片目数
 MAX_VIDEOS = 1000        # 单片目视频数超过此值疑似分类层/合集，护栏跳过
 CACHE_TTL = 24*3600      # 指纹未变且留监控的判定缓存有效期（秒）
 OK_CACHE_TTL = 24*3600   # 已判可放行缓存有效期（秒），过期重新判定；未过期放行前也复核
+STAY_COMPLETE_CACHE_TTL = 3600  # 已集齐却留监控（多为TMDB滞后）只缓存1小时，guard仍24小时
 
 class List115Error(RuntimeError):
     """115 目录读取结果不可信（失败/格式异常/分页不完整）：本次未知，禁止移动删除。"""
@@ -748,6 +749,101 @@ def tmdb_tv_seasons(tmdb_id):
     _TMDB_CACHE[tmdb_id] = out
     return out
 
+_TMDB_SEASON_CACHE = {}
+def tmdb_season_final_episode(tmdb_id, season):
+    """直连 TMDB 季集表取该季末集 {season,episode,air_date}；拿不到返回 None。
+    Key 读本体 user.env，不写进插件包；错误体可能含 Key，绝不外带。"""
+    if not tmdb_id or not season:
+        return None
+    cache_key = (str(tmdb_id), int(season))
+    if cache_key in _TMDB_SEASON_CACHE:
+        return _TMDB_SEASON_CACHE[cache_key]
+    key = _env_value("ENV_TMDB_API_KEY")
+    if not key:
+        return None
+    base = (_env_value("ENV_TMDB_API_BASE_URL") or "https://api.themoviedb.org/3").rstrip("/")
+    url = "%s/tv/%s/season/%d?api_key=%s&language=zh-CN" % (
+        base, tmdb_id, int(season), urllib.parse.quote(key))
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent":"Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            d = json.load(r)
+    except Exception:
+        return None
+    final = None
+    for e in (d or {}).get("episodes") or []:
+        if not isinstance(e, dict):
+            continue
+        try: ep = int(e.get("episode_number"))
+        except (TypeError, ValueError): continue
+        if final is None or ep > final["episode"]:
+            final = {"season": int(season), "episode": ep,
+                     "air_date": str(e.get("air_date") or "")[:10]}
+    _TMDB_SEASON_CACHE[cache_key] = final
+    return final
+
+def _air_date_over_24h(air_date, today=None):
+    """末集播出是否已过 24 小时。TMDB 只有日期时保守判：与今天（CST）
+    差 >=2 天才算过（差 1 天可能不足 24 小时）；带时刻的按时刻差判。"""
+    raw = str(air_date or "").strip()
+    if not raw:
+        return False
+    if "T" in raw:
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=TZ)
+            return datetime.now(TZ) - dt >= timedelta(hours=24)
+        except ValueError:
+            return False
+    try:
+        aired = datetime.strptime(raw[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return False
+    if today is None:
+        today = datetime.now(TZ).date()
+    elif isinstance(today, str):
+        try: today = datetime.strptime(today[:10], "%Y-%m-%d").date()
+        except ValueError: return False
+    return (today - aired).days >= 2
+
+def _lagging_next_finished(tmdb_id, season, want, last_episode=None, today=None):
+    """季已集齐但 next_episode_to_air 仍指本季内集号（滞后数据）时，
+    以季集表末集 air_date 为准：末集恰为该季总集数且播出过 24 小时
+    才算季完结。季集表拿不到/无日期时 fallback last_episode_to_air
+    （集号==总集数且日期过 24 小时）；其余一律不放行。"""
+    final = None
+    try:
+        final = tmdb_season_final_episode(tmdb_id, season)
+    except Exception:
+        final = None
+    if final and final.get("episode") == want and final.get("air_date"):
+        return _air_date_over_24h(final.get("air_date"), today)
+    if final and final.get("episode") and final.get("episode") != want:
+        # 季集表末集与总集数对不上（元数据不一致），不猜、不 fallback
+        return False
+    last = last_episode or {}
+    try:
+        last_season = int(last.get("season_number"))
+        last_ep = int(last.get("episode_number"))
+    except (TypeError, ValueError, AttributeError):
+        return False
+    if last_season == season and last_ep == want:
+        return _air_date_over_24h(last.get("air_date"), today)
+    return False
+
+def _stay_cache_ttl(info):
+    """留监控缓存时长：已集齐（have==total>0 或已入库季全集齐）多为
+    TMDB 滞后，只压 1 小时尽快重判；其余 stay 仍 24 小时。"""
+    info = info or {}
+    try:
+        have = int(info.get("have") or 0); total = int(info.get("total") or 0)
+    except (TypeError, ValueError):
+        have = total = 0
+    if (have > 0 and have == total) or info.get("season_complete"):
+        return STAY_COMPLETE_CACHE_TTL
+    return CACHE_TTL
+
 def _judge_tv(title, tmdb_id, d, eps):
     """剧集按季核对：已入库每一季集号集合必须恰为 1..该季总集数，
     缺号/越界/季号不明/无每季集数元数据一律留监控。单季完整可放行，不要求整部完结。"""
@@ -758,11 +854,13 @@ def _judge_tv(title, tmdb_id, d, eps):
         try: seasons[int(sd.get("season_number"))] = int(sd.get("episode_count") or 0)
         except (TypeError,ValueError): pass
     nxt = d.get("next_episode_to_air")
+    last = d.get("last_episode_to_air")
     if not seasons:
         # 本体详情接口不给季数据：直连TMDB拿季数据（Key读本体user.env，不写进插件包）
         td = tmdb_tv_seasons(tmdb_id)
         if td:
             seasons = td["seasons"]; nxt = td.get("next_episode_to_air")
+            last = td.get("last_episode_to_air") or last
             if not status: status = td.get("status") or ""
             if not total: total = int(td.get("number_of_episodes") or 0)
     info = {"title":d.get("title") or d.get("name") or title,"tmdb_id":tmdb_id,"type":"剧集",
@@ -800,12 +898,23 @@ def _judge_tv(title, tmdb_id, d, eps):
         if extra:
             return False, "《%s》S%02d集号越界：%s超出该季%d集，留监控待复核" % (
                 info["title"],s,",".join(str(x) for x in extra[:20]),want), info
+    # 已入库每一季都集齐（走到这里缺号/越界已拦）：stay 缓存只压 1 小时
+    info["season_complete"] = True
     nxt = nxt or {}
     try: nxt_season = int(nxt.get("season_number")) if nxt else None
     except (TypeError,ValueError): nxt_season = None
+    try: nxt_ep = int(nxt.get("episode_number")) if nxt else None
+    except (TypeError,ValueError): nxt_ep = None
     if nxt_season is not None and nxt_season in present:
-        return False, "《%s》S%02d还在播（下一集E%s），季未完结留监控目录" % (
-            info["title"],nxt_season,nxt.get("episode_number") or "?"), info
+        want = seasons.get(nxt_season) or 0
+        # next 指本季内已集齐的集号多为 TMDB 滞后（如36集齐仍指E31）：
+        # 季集表末集播出过24小时则不被滞后 next 拦；next 集号超出
+        # 该季总集数是真未完结，air_date 拿不到/未过24小时仍留监控。
+        lagging_ok = (nxt_ep is not None and 1 <= nxt_ep <= want
+                      and _lagging_next_finished(tmdb_id, nxt_season, want, last))
+        if not lagging_ok:
+            return False, "《%s》S%02d还在播（下一集E%s），季未完结留监控目录" % (
+                info["title"],nxt_season,nxt.get("episode_number") or "?"), info
     return True, "《%s》已入库季集齐（%s，共%d集），按季放行" % (
         info["title"],
         "、".join("S%02d %d/%d集" % (s,len(by_season[s]),seasons[s]) for s in present),
@@ -3793,7 +3902,10 @@ def _run_check(params, context, ctx):
         result=c.get("result")
         if result=="ok" and now_ts-(c.get("judged_at") or 0) < OK_CACHE_TTL:
             release_queue.append((c.get("judged_at") or 0,u,c.get("detail") or ""))
-        elif result in ("stay","guard") and now_ts-(c.get("judged_at") or 0) < CACHE_TTL:
+        elif result=="guard" and now_ts-(c.get("judged_at") or 0) < CACHE_TTL:
+            cache_skipped+=1
+        elif result=="stay" and now_ts-(c.get("judged_at") or 0) < _stay_cache_ttl(c.get("info")):
+            # 已集齐 stay 只缓存1小时（TMDB滞后尽快重判），其余24小时
             cache_skipped+=1
         else:
             # ok过期、novideo（清理计时逐轮跟）、transient（失败重试）、旧dup：重新判定
