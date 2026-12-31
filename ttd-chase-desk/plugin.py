@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.97"
+__version__ = "1.10.98"
 import contextlib
 import fcntl
 import logging
@@ -115,6 +115,9 @@ LANDING_GRACE_SECONDS = 2 * 3600
 # 缺集立即补查冷却：同订阅同缺口集集合 30 分钟内只触发
 # 一次（心跳 5 分钟不反复检索同一缺口），缺口变化可再触发。
 GAP_TRIGGER_COOLDOWN_SECONDS = 30 * 60
+# 同批转存判定窗：同包一次转存各集记账时间戳相同/相近，
+# 同批其他集已落地销等待、唯独中间集缺失时提前结束宽限。
+LANDING_BATCH_WINDOW_SECONDS = 120
 
 
 def _is_complete_unknown(info):
@@ -2725,6 +2728,49 @@ def _inventory_eps(subs, bases=None, *, params=None, incomplete=None,
     return found
 
 
+def _landing_evidence_missing(inv_eps, pending_before, now):
+    """等待落地提前挂缺口的实证：同包/同季其他集已整理入库
+    （库存有该季更高集、同批 pending 其他集已落地），唯独
+    中间集缺失——如 E05 pending 未超 2 小时宽限，但同批
+    E06-E11 已落地销等待、库存只缺 E05，此时不再等宽限
+    到期，提前认定缺口立即补。无此证据（整批未落地、库存
+    无更高集、无同批已落地集、或库存还有其他说不清的空洞）
+    仍走宽限防重复转。pending_before 是落地销等待前的
+    {集: 转存时间戳} 快照。"""
+    inv = {e for e in (inv_eps or set())
+           if e and e != COMPLETE_UNKNOWN_EP}
+    if not inv or not pending_before:
+        return set()
+    top, low = max(inv), min(inv)
+    holes = {e for e in range(low, top) if e not in inv}
+    if not holes:
+        return set()
+    candidates = set()
+    for ep in holes:
+        try:
+            ts = float(pending_before.get(ep))
+        except (TypeError, ValueError):
+            continue
+        if now - ts > LANDING_GRACE_SECONDS:
+            continue  # 已超宽限走原撤销逻辑，不靠实证
+        # 同批须整批已落地（除缺失集外同批 pending 全在
+        # 库存）：只落地一集、其余同批还在整理（如转
+        # 31-36 只先落地 33）是物化进行中，不算实证。
+        batch = set()
+        for other, other_ts in pending_before.items():
+            try:
+                if abs(float(other_ts) - ts) \
+                        <= LANDING_BATCH_WINDOW_SECONDS:
+                    batch.add(other)
+            except (TypeError, ValueError):
+                continue
+        if len(batch) >= 2 and batch - {ep} <= inv:
+            candidates.add(ep)
+    # 唯独中间集缺失：库存空洞必须全部有同批落地实证，
+    # 还有说不清的空洞说明整理可能未完，仍宽限不提前。
+    return candidates if holes <= candidates else set()
+
+
 def _merge_inventory(context, subs, have, episodes, progress=None,
                      now=None, persist=True, params=None, cache_ttl=0,
                      scan_issues=None):
@@ -2778,6 +2824,22 @@ def _merge_inventory(context, subs, have, episodes, progress=None,
             for season, eps in seasons.items():
                 if not eps:
                     continue
+                # 落地销等待前先快照 pending 并判实证：同批
+                # 其他集已落地、唯独中间集缺失靠它判定，
+                # 记账销掉后就分不清同批已落地集
+                import time as _time
+                _now = _time.time() if now is None else now
+                _buckets = [season] + ([None] if season == 1 else [])
+                _pending_before = {}
+                for _bk in _buckets:
+                    _be = episodes.get(
+                        _have_key(sub.get('id'), t, _bk))
+                    if isinstance(_be, dict):
+                        _pending_before.update(
+                            _be.get('pending') or {})
+                _evidence = set() if incomplete else \
+                    _landing_evidence_missing(
+                        eps, _pending_before, _now)
                 key = _have_key(sub.get('id'), t, season)
                 before = have.get(key, 0)
                 have[key] = max(before, max(eps))
@@ -2792,12 +2854,12 @@ def _merge_inventory(context, subs, have, episodes, progress=None,
                 # 宽限（2小时）仍未落地才撤销记账挂回缺口优先补
                 # （如标题写31-36集实际只落地E33），不许静默漏
                 # 集；宽限内是115异步物化等待中，不撤销不挂缺口
-                # 不重复转。旧账无时间戳按超宽限处理。高于库存
+                # 不重复转——除非同批其他集已落地销等待、库存
+                # 有更高集且唯独中间集缺失（实证提前挂缺口，
+                # 见 _landing_evidence_missing）。旧账无时间戳
+                # 按超宽限处理。高于库存
                 # 最新集的记账保留（可能还在整理/未播，不误杀）。
-                import time as _time
-                _now = _time.time() if now is None else now
                 _top = max(eps)
-                _buckets = [season] + ([None] if season == 1 else [])
                 _reconciled = False
                 # 落地销等待：跨桶（季未知桶记的集库存认到也销）
                 for _bk in _buckets:
@@ -2815,9 +2877,10 @@ def _merge_inventory(context, subs, have, episodes, progress=None,
                     _false = {e for e in _ent.get('eps') or []
                               if e and e != COMPLETE_UNKNOWN_EP
                               and e < _top and e not in eps
-                              and not (_pend.get(e) and
-                                       _now - float(_pend[e])
-                                       <= LANDING_GRACE_SECONDS)}
+                              and (e in _evidence
+                                   or not (_pend.get(e) and
+                                           _now - float(_pend[e])
+                                           <= LANDING_GRACE_SECONDS))}
                     if _false:
                         _ent['eps'] = set(_ent.get('eps') or []) - _false
                         for e in _false:

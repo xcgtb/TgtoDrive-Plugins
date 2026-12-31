@@ -110,6 +110,63 @@ class GapTrigger(T.Case):
                 Path(td, 'chase_state.json').read_text())
             self.assertNotIn('gap_trigger', state)
 
+    def _setup_batch(self, td, pending_eps, inv_eps, ledger_eps):
+        ctx = {'data_dir': td}
+        s = T.sub()
+        ts = time.time() - 3600  # pending 1 小时，未超 2 小时宽限
+        T.plugin._save_progress(
+            ctx, {(17, '115', 1): max(ledger_eps)})
+        T.plugin._save_episodes(ctx, {(17, '115', 1): {
+            'eps': set(ledger_eps), 'floor': 0, 'baseline': True,
+            'pending': {e: ts for e in pending_eps}}})
+        Path(td, 'chase_state.json').write_text(json.dumps(
+            {'last_check': {'17': int(time.time()) - 3600}}))
+        return ctx, s, {(1, '115'): {1: set(inv_eps)}}
+
+    def test_same_batch_landed_only_middle_missing_triggers(self):
+        # 实证形态：E05 pending 未超宽限，但同批 E06-E11 已
+        # 整理入库销等待、库存有更高集且只缺中间集 E05，
+        # 提前结束宽限认定缺口，未到期也立即补查补转。
+        with tempfile.TemporaryDirectory() as td:
+            ctx, s, inv = self._setup_batch(
+                td, pending_eps=range(5, 12),
+                inv_eps=FULL - {5}, ledger_eps=FULL)
+            cand = [T.re0(1, 5, price=0, episode_start=5)]
+            msg, transfers, _s2, runs, _inv = self._run(
+                td, s, cands=cand, inventory=inv)
+            self.assertIn('发现缺集', msg)
+            self.assertIn('S01E5', msg)
+            self.assertEqual(len(runs), 1, msg)
+            self.assertEqual(len(transfers), 1, msg)
+
+    def test_whole_batch_not_landed_no_higher_no_trigger(self):
+        # pending 整批未落地、库存无更高集：仍宽限不触发，
+        # 不撤账（防重复转）。
+        with tempfile.TemporaryDirectory() as td:
+            ctx, s, inv = self._setup_batch(
+                td, pending_eps=range(5, 12),
+                inv_eps={1, 2, 3, 4}, ledger_eps=set(range(1, 12)))
+            msg, transfers, _s2, runs, _inv = self._run(
+                td, s, inventory=inv)
+            self.assertEqual(runs, [], msg)
+            self.assertEqual(transfers, [], msg)
+            self.assertIn('未到检查间隔', msg)
+            eps = T.plugin._load_episodes(ctx)[(17, '115', 1)]['eps']
+            self.assertTrue(set(range(1, 12)) <= eps, eps)
+
+    def test_middle_missing_without_batch_evidence_no_trigger(self):
+        # 库存只缺中间集但 pending 只有该集、无同批已落地
+        # 实证：仍走宽限，不提前触发。
+        with tempfile.TemporaryDirectory() as td:
+            ctx, s, inv = self._setup_batch(
+                td, pending_eps=[5],
+                inv_eps=FULL - {5}, ledger_eps=FULL)
+            msg, transfers, _s2, runs, _inv = self._run(
+                td, s, inventory=inv)
+            self.assertEqual(runs, [], msg)
+            self.assertEqual(transfers, [], msg)
+            self.assertIn('未到检查间隔', msg)
+
     def test_manual_pause_no_trigger(self):
         with tempfile.TemporaryDirectory() as td:
             ctx, s = self._setup(td, enabled=False)
