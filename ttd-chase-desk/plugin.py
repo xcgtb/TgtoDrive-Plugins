@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "1.10.92"
+__version__ = "1.10.93"
 import contextlib
 import fcntl
 import logging
@@ -11,10 +11,19 @@ import stat
 import tempfile
 from pathlib import Path
 
-# 打包时由构建脚本注入真实值；源码仓库里保持占位。
+# HDHAVEN_CLIENT_ID 是公开标识，打包时由构建脚本注入；源码仓库里保持占位。
+# 真实密钥只存中转服务端，插件不持有、不注入，请求不再带密钥头。
 HDHAVEN_CLIENT_ID = "__HDHAVEN_CLIENT_ID__"
-HDHAVEN_APP_KEY = "__HDHAVEN_APP_KEY__"
-HDHAVEN_API = "https://hdhaven.com/api/openapi/v1"
+# 中转域名暂定，改域名只改这一处；HDHAVEN_API 由它派生。
+HDHAVEN_RELAY_BASE = "https://relay.xclogc.top"
+HDHAVEN_API = HDHAVEN_RELAY_BASE + "/api/openapi/v1"
+
+
+def _hdhaven_relay_available():
+    """中转可用判断：中转地址已配置即视为可用，不再因插件无凭证跳过
+    栖影联动（真实密钥在中转服务端注入）。地址被清空/改坏时才跳过。"""
+    return HDHAVEN_RELAY_BASE.startswith("https://") and bool(
+        HDHAVEN_API)
 
 REMOVE = False
 NAME = "ttd-chase-desk.js"
@@ -4269,7 +4278,7 @@ def _hdhaven_prefetch(params, context, subs, req, manual):
     from concurrent.futures import ThreadPoolExecutor
     if not _source_enabled(params, 'hdhaven_enabled', True):
         return {}
-    if HDHAVEN_APP_KEY.startswith('__'):
+    if not _hdhaven_relay_available():
         return {}
     token = _hdhaven_token(params, context)
     if not token:
@@ -5986,8 +5995,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                           'segments': _ent.get('segments') or [],
                           'siblings': sorted(_pend_eps)},
                     text='', sub=_sub)
-    if HDHAVEN_APP_KEY.startswith('__'):
-        return lines + ['栖影联动跳过：源码包无凭证，请用完整包']
+    if not _hdhaven_relay_available():
+        return lines + ['栖影联动跳过：中转未配置']
     if not token:
         return lines + ['栖影联动跳过：未找到栖影授权，请先在栖影插件授权']
     if _sibling_quota_exceeded(context, scope=scope):
@@ -6047,7 +6056,6 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             data=json.dumps(body).encode() if body is not None else None,
             headers={'Content-Type': 'application/json',
                      'Authorization': 'Bearer ' + token,
-                     'X-HDHaven-App-Key': HDHAVEN_APP_KEY,
                      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
                                    'AppleWebKit/537.36 (KHTML, like Gecko) '
                                    'Chrome/131.0 Safari/537.36'})

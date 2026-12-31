@@ -48,7 +48,7 @@ class MarketPublishTests(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
 
     def test_only_build_fields_can_differ(self):
-        source = b'key="__HDHAVEN_APP_KEY__"\nrun()'
+        source = b'key="__HDHAVEN_CLIENT_ID__"\nrun()'
         packed = b'key="example"\r\nrun()'
         self.assertTrue(validate.matches_source("ttd-hdhaven", "plugin.py", source, packed))
         self.assertFalse(validate.matches_source("ttd-hdhaven", "plugin.py", source, packed + b"x"))

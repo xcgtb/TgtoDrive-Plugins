@@ -16,12 +16,15 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-# 打包时由构建脚本注入真实值；源码仓库里保持占位。
+# CLIENT_ID 是公开标识，打包时由构建脚本注入；源码仓库里保持占位。
+# 真实密钥只存中转服务端，插件不持有、不注入，请求不再带密钥头。
 CLIENT_ID = "__HDHAVEN_CLIENT_ID__"
-APP_KEY = "__HDHAVEN_APP_KEY__"
 
-API = "https://hdhaven.com/api/openapi/v1"
-TOKEN_URL = "https://hdhaven.com/api/openapi/oauth/token"
+# 中转域名暂定，改域名只改这一处；API/TOKEN_URL 由它派生。
+# 授权页仍走原站，用户在原站登录授权。
+RELAY_BASE = "https://relay.xclogc.top"
+API = RELAY_BASE + "/api/openapi/v1"
+TOKEN_URL = RELAY_BASE + "/api/openapi/oauth/token"
 AUTHORIZE_URL = "https://hdhaven.com/oauth/authorize"
 SCOPES = "account:read checkin:write resources:read resources:unlock"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -90,8 +93,7 @@ class HavenError(RuntimeError):
 
 
 def _request(method, url, token=None, body=None, timeout=10):
-    headers = {"User-Agent": UA, "Accept": "application/json",
-               "X-HDHaven-App-Key": APP_KEY}
+    headers = {"User-Agent": UA, "Accept": "application/json"}
     if token:
         headers["Authorization"] = "Bearer " + token
     data = None

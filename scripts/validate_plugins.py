@@ -109,9 +109,10 @@ def matches_source(pid, name, source, packed):
         packed = packed.replace(b"\r\n", b"\n")
     if source == packed:
         return True
-    # 完整包允许替换栖影的两个构建字段，除此之外逐字节校验。
+    # 完整包只允许替换栖影公开标识 client_id（密钥走中转、不进包），
+    # 除此之外逐字节校验。
     if pid in MANUAL_PLUGINS and name in ("plugin.py", "plugin.json"):
-        parts = re.split(rb"__HDHAVEN_(?:CLIENT_ID|APP_KEY)__", source)
+        parts = re.split(rb"__HDHAVEN_CLIENT_ID__", source)
         if len(parts) > 1:
             return bool(re.fullmatch(rb'[^"\r\n&]+'.join(map(re.escape, parts)), packed))
     return False

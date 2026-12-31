@@ -27,10 +27,10 @@ def node_eval(segment, checks=''):
 class ManifestAndBusy(unittest.TestCase):
     def test_action_registered_and_version_aligned(self):
         meta = json.loads((ROOT / 'plugin.json').read_text())
-        self.assertEqual(meta['version'], '1.10.92')
-        self.assertEqual(M.__version__, '1.10.92')
+        self.assertEqual(meta['version'], '1.10.93')
+        self.assertEqual(M.__version__, '1.10.93')
         self.assertTrue((ROOT / 'README.md').read_text()
-                        .startswith('# 追更订阅 v1.10.92'))
+                        .startswith('# 追更订阅 v1.10.93'))
         actions = meta['sidebar'][0]['actions']
         self.assertIn('list_subs_patch', actions)
         # page 调用与 plugin 处理分支参数一致：补丁无 payload、非 light

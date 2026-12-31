@@ -316,9 +316,9 @@ class HavenHarness:
 
 class HavenCase(unittest.TestCase):
     def setUp(self):
-        self._old_key = plugin.HDHAVEN_APP_KEY
-        plugin.HDHAVEN_APP_KEY = 'test-key'
-        self.addCleanup(setattr, plugin, 'HDHAVEN_APP_KEY', self._old_key)
+        self._old_relay = plugin.HDHAVEN_RELAY_BASE
+        self.addCleanup(setattr, plugin, 'HDHAVEN_RELAY_BASE',
+                        self._old_relay)
         self._td = tempfile.TemporaryDirectory()
         self.addCleanup(self._td.cleanup)
         self.data_dir = Path(self._td.name)

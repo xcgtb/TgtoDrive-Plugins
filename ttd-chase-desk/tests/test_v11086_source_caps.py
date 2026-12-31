@@ -194,9 +194,8 @@ class TestCrossSource(ChaseCase):
 
 class TestHdhaven(unittest.TestCase):
     def setUp(self):
-        self._old = plugin.HDHAVEN_APP_KEY
-        plugin.HDHAVEN_APP_KEY = 'test-key'
-        self.addCleanup(setattr, plugin, 'HDHAVEN_APP_KEY', self._old)
+        self._old = plugin.HDHAVEN_RELAY_BASE
+        self.addCleanup(setattr, plugin, 'HDHAVEN_RELAY_BASE', self._old)
 
     def run_haven(self, params, price=5, **row_kw):
         unlocks, transfers = [], []

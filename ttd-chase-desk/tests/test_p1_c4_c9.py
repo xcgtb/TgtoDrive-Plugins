@@ -197,9 +197,8 @@ class HavenHarness:
 
 class HavenCase(unittest.TestCase):
     def setUp(self):
-        self._old = plugin.HDHAVEN_APP_KEY
-        plugin.HDHAVEN_APP_KEY = 'test-key'
-        self.addCleanup(setattr, plugin, 'HDHAVEN_APP_KEY', self._old)
+        self._old = plugin.HDHAVEN_RELAY_BASE
+        self.addCleanup(setattr, plugin, 'HDHAVEN_RELAY_BASE', self._old)
         self._td = tempfile.TemporaryDirectory()
         self.addCleanup(self._td.cleanup)
         self.data_dir = Path(self._td.name)
@@ -308,10 +307,10 @@ class TestC5PendingRetry(HavenCase):
         self.assertTrue(ent['transferred'])
 
     def test_retry_without_credential_but_known_account(self):
-        # 待转存只走本体：无应用凭证也能重试，但须有 Token 确认
+        # 待转存只走本体：中转未配置也能重试，但须有 Token 确认
         # 账本归属当前账号（归属不明暂停，见 R6 回归）
         self.seed_pending()
-        plugin.HDHAVEN_APP_KEY = '__placeholder__'
+        plugin.HDHAVEN_RELAY_BASE = ''
         harness = HavenHarness({101: []})
         text = self.run_haven(harness, {1: sub()})
         self.assertEqual(1, len(harness.transfer_calls), text)

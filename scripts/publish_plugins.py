@@ -1,6 +1,6 @@
 import hashlib, json, os, re, subprocess, sys, zipfile, pathlib, time
-# ttd-chase-desk 源码不内置栖影应用凭证（占位符），完整包只在 tgto 群分发，Actions 不打包它。
-# ttd-hdhaven 源码同样占位，完整包 zip 手动传 releases/，Actions 不打包，避免占位包覆盖完整包。
+# ttd-chase-desk / ttd-hdhaven 源码只留栖影公开标识 client_id 占位（应用密钥走中转、不进包），
+# 完整包 zip 手动传 releases/，Actions 不打包，避免占位包覆盖完整包。
 PLUGINS=["ttd-juying","ttd-wheel","ttd-share-gate","strm-incremental-sync","ttd-pansou"]
 
 # 市场走 plugins.json 索引（删索引后本体缓存报错不走扫描，2026-12-30 恢复）。
