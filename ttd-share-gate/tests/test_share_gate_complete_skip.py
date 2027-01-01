@@ -35,8 +35,8 @@ class TestCompleteSkip(GateG6G7Test):
         self.assertIn("已集齐", out["message"])
         led = self.ledger()
         actions = [r["action"] for r in led["records"]]
-        self.assertIn("已集齐跳过", actions)
-        self.assertIn("101", led.get("skipped_complete", {}))
+        self.assertIn("同档冗余清理", actions)
+        self.assertIn("101", led.get("cleaned_115", {}))
 
     def test_tv_share_partial_still_releases_to_fill(self):
         self.tv_item()

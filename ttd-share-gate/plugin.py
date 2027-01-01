@@ -1,7 +1,7 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.40"
-LOGIC_VERSION = __version__ + "-transit-nonblocking"  # 中转不卡整轮+单轮预算，旧判定缓存失效重判
-# v0.3.40 仅调整页面，保留上一版未过期且指纹、开关仍匹配的判定。
+__version__ = "0.3.41"
+LOGIC_VERSION = __version__ + "-redundant-cleanup"  # 同档冗余清理，旧判定缓存失效重判
+# v0.3.41 洗版同档/更差冗余版清理，判定口径变，旧缓存不兼容。
 COMPATIBLE_JUDGMENTS = (LOGIC_VERSION, "0.3.39-transit-nonblocking") if __version__ == "0.3.40" else (LOGIC_VERSION,)
 import copy, fcntl, glob, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
@@ -2981,7 +2981,7 @@ def _q_best(items):
                                      x["q"]["src"] or 0, x["q"]["size"] or 0))
 
 def _wash_decision(name, info, entry, own_codes, videos, cand_eps, is_movie):
-    """自有已集齐时的洗版判定。返回 (release/skip/review, 说明)。
+    """自有已集齐时的洗版判定。返回 (release/redundant/review, 说明)。
     电影按个判；剧集按原子季判：每季整季比，任一季有集更差/规格
     看不准/集号与旧版不一致，整部不放行记待复核，不拆集替换。"""
     conflict, main_videos, specials, _extras, _tags = _attribution(videos, name)
@@ -3033,9 +3033,9 @@ def _wash_decision(name, info, entry, own_codes, videos, cand_eps, is_movie):
             return "release", "画质洗版放行（电影）：%s" % desc
         if verdict == "unknown":
             return "review", "画质洗版待复核（电影）：%s" % desc
-        return "skip", "画质未升级（电影）：%s" % desc
+        return "redundant", "画质未升级（电影）：%s" % desc
     seasons = sorted({s for s, _e in cand_eps})
-    season_descs, any_better = [], False
+    season_descs, any_better, any_worse = [], False, False
     for season in seasons:
         eps = sorted(e for s, e in cand_eps if s == season)
         old_eps = {e for o in old for (s, e) in (o["eps"] or set())
@@ -3051,14 +3051,14 @@ def _wash_decision(name, info, entry, own_codes, videos, cand_eps, is_movie):
                 return "review", ("画质洗版待复核：S%02dE%02d新旧文件"
                                   "对应不上" % (season, e))
             verdicts.append((e,) + pair_verdict(_q_best(cs), _q_best(os_)))
-        bad = [v for v in verdicts if v[1] in ("worse", "unknown")]
-        if bad:
-            e, verdict, desc = bad[0]
+        unknown = [v for v in verdicts if v[1] == "unknown"]
+        if unknown:
+            e, verdict, desc = unknown[0]
             return "review", ("画质洗版待复核：S%02d整季不放行，"
-                              "E%02d%s（%s），不拆集替换"
-                              % (season, e,
-                                 "更差" if verdict == "worse" else "规格看不准",
-                                 desc))
+                              "E%02d规格看不准（%s），不拆集替换"
+                              % (season, e, desc))
+        if any(v[1] == "worse" for v in verdicts):
+            any_worse = True
         better = [v for v in verdicts if v[1] == "better"]
         if better:
             any_better = True
@@ -3067,9 +3067,12 @@ def _wash_decision(name, info, entry, own_codes, videos, cand_eps, is_movie):
         else:
             season_descs.append("S%02d整季%d集未升级（%s）"
                                 % (season, len(eps), verdicts[0][2]))
+    if any_better and any_worse:
+        return "review", ("画质洗版待复核：整季有集升级也有集更差，"
+                          "不拆集替换、不清理：" + "；".join(season_descs))
     if any_better:
         return "release", "画质洗版放行：" + "；".join(season_descs)
-    return "skip", "画质未升级：" + "；".join(season_descs)
+    return "redundant", "画质未升级：" + "；".join(season_descs)
 
 
 def _partial_move_items(entries, release_seasons):
@@ -3111,6 +3114,72 @@ def _partial_move_items(entries, release_seasons):
     if not move:
         return [], "放行季无可移动的季目录/文件，整部留监控待复核"
     return move, ""
+
+def _redundant_cleanup_guard(name, info, entries, videos, roots, index,
+                             protected_names, protected_tags):
+    """同档冗余清理护栏：候选全部视频必须恰为已被自有覆盖的集数/电影，
+    无未知文件、无拆分季残留；本地普通 strm 只能含候选集数且规格不优于
+    候选（本地可能是另一更好版本时不删），且 clean_local 演练能整删。
+    返回 (可清理bool, 说明)。分享侧永不碰。"""
+    cand_eps = {(int(a), int(b)) for a, b in (info.get("eps") or []) if a}
+    if info.get("partial"):
+        return False, "按季拆分片目还有未集齐季，整部保留不清理"
+    all_eps = {(int(a), int(b)) for a, b in (info.get("all_eps") or []) if a}
+    if cand_eps and all_eps and all_eps != cand_eps:
+        return False, "候选含自有未覆盖集数，保留不清理"
+    for f in entries:
+        if f.get("is_dir"):
+            continue
+        ext = f["name"].rsplit(".", 1)[-1].lower() if "." in f["name"] else ""
+        if ext not in VIDEO_EXTS and ext not in AUX_EXTS:
+            return False, "含未知文件（%s），保留不清理" % f["name"]
+    cand_q = {}
+    if cand_eps:
+        seen = set()
+        for v in videos:
+            pf = _parse_main_file(v.get("name") or "", v.get("path") or "")
+            if pf["cat"] != "ep" or not pf["eps"] <= cand_eps:
+                return False, "候选含自有未覆盖视频（%s），保留不清理" % v.get("name")
+            seen |= pf["eps"]
+            q = _parse_quality(v.get("name") or "", _q_size(v.get("size")))
+            for e in pf["eps"]:
+                if e not in cand_q or _quality_compare(q, cand_q[e])[0] == "better":
+                    cand_q[e] = q
+        if seen != cand_eps:
+            return False, "候选集数与判定不一致，保留不清理"
+    else:
+        for v in videos:
+            pf = _parse_main_file(v.get("name") or "", v.get("path") or "")
+            if pf["cat"] != "movie":
+                return False, "候选含非电影视频（%s），保留不清理" % v.get("name")
+            q = _parse_quality(v.get("name") or "", _q_size(v.get("size")))
+            if None not in cand_q or _quality_compare(q, cand_q[None])[0] == "better":
+                cand_q[None] = q
+    if roots:
+        hits = find_local_dirs(roots, name, index)
+        if len(hits) == 1 and not _is_share_path(hits[0]):
+            for dp, _dn, fn in os.walk(hits[0]):
+                for fn_ in fn:
+                    if not fn_.lower().endswith(".strm"):
+                        continue
+                    ep = ep_of(fn_)
+                    key = ep if cand_eps else None
+                    if cand_eps and (not ep or ep not in cand_eps):
+                        return False, "本地 strm 含候选外集数（%s），保留不清理" % fn_
+                    if not cand_eps and ep:
+                        return False, "本地 strm 含剧集文件（%s），保留不清理" % fn_
+                    lq = _parse_quality(fn_)
+                    verdict = _quality_compare(lq, cand_q.get(key) or lq)[0] \
+                        if cand_q.get(key) else "unknown"
+                    if verdict in ("better", "unknown"):
+                        return False, ("本地 strm 规格优于候选或看不准（%s），"
+                                       "保留不清理" % fn_)
+    desc = clean_local(roots, name, True, index, None,
+                       protected_names, protected_tags)
+    if desc is not None and not desc.startswith("[演练] 将删"):
+        return False, "本地普通 strm 不能整删（%s），保留不清理" % desc
+    return True, desc or "无本地普通strm目录"
+
 
 def complete_skip_reason(name, info, state, led, fid, self_priority=True,
                          quality_wash=True, videos=None):
@@ -3163,6 +3232,12 @@ def complete_skip_reason(name, info, state, led, fid, self_priority=True,
                 if verdict == "release":
                     info["quality_wash"] = desc
                     # 不直接放行：落到下方生成中/账本防重复护栏再判
+                elif verdict == "redundant":
+                    # 同档/更差且无一集更好、无规格看不准：网盘侧这版
+                    # 已被自有分享覆盖，标记冗余待清理（主流程护栏后删）。
+                    info["redundant_cleanup"] = desc
+                    return ("自有分享已集齐（%s），%s，不再生成新分享"
+                            % (scope, desc))
                 else:
                     return ("自有分享已集齐（%s），%s，不再生成新分享"
                             % (scope, desc))
@@ -4356,6 +4431,64 @@ def _run_check(params, context, ctx):
                                        "detail":detail2})
                 continue
             stats["dup_complete"]+=1
+            # 同档/更差冗余版清理：自有已覆盖且无一集更好、无规格看
+            # 不准时，网盘侧这版只会造成双版本，护栏全过才删进115
+            # 回收站并清本地普通 strm；更好版照常洗版（上方 release），
+            # 后来最优版仍可洗。演练/关清理只报告保留。
+            if info.get("redundant_cleanup") and not u.get("is_root"):
+                if dry or not cleanup:
+                    detail2 += "；同档冗余版%s保留" % (
+                        "[演练] 将清理，" if dry else "清理已关，")
+                else:
+                    _ok_clean, _why = _redundant_cleanup_guard(
+                        name, info, entries, videos, roots, local_index(),
+                        *protected_excluding(fid))
+                    if not _ok_clean:
+                        detail2 += "；同档冗余版未清理：" + _why
+                    else:
+                        _local_desc = clean_local(
+                            roots, name, False, local_index(), changed,
+                            *protected_excluding(fid))
+                        if _local_desc is not None and not _local_desc.startswith("已删"):
+                            detail2 += "；同档冗余版未清理：本地清理未完成（%s）" % _local_desc
+                        else:
+                            led.setdefault("pending_deletes",{})[fid]={
+                                "name":name,"path":path,"time":now_str()}
+                            save()
+                            try:
+                                _dr=ctx.api115("POST","https://webapi.115.com/rb/delete",
+                                               {"pid":u["parent_id"],"fid[]":fid})
+                            except Exception as e:
+                                _dr={"state":False,"error":"结果未知：%s" % e}
+                            if _dr.get("state"):
+                                led["pending_deletes"].pop(fid,None)
+                                led.setdefault("cleaned_115",{})[fid]={
+                                    "name":name,"path":path,"time":now_str(),
+                                    "detail":"同档冗余版已删进115回收站"}
+                                if _local_desc:
+                                    led.setdefault("cleaned_local",{})[fid]={
+                                        "name":name,"time":now_str(),
+                                        "detail":_local_desc}
+                                cache.pop(fid,None)
+                                led.get("skipped_complete",{}).pop(fid,None)
+                                if params.get("self_share_priority") is not False:
+                                    try:
+                                        _dup2 = cleanup_own_complete_dupes(
+                                            ctx, name, info, state, led, dry,
+                                            cleanup_enabled=cleanup, changed=changed)
+                                    except Exception as e:
+                                        _dup2 = "第三方旧引用清理失败：%s，下轮重试" % e
+                                    if _dup2:
+                                        detail2 += "；" + _dup2
+                                        _share_state[0]=None; _share_state_err[0]=None
+                                detail2 += "；同档冗余版已清理（115回收站+本地普通strm），分享侧未碰"
+                                lines.append(detail2)
+                                led["records"].append({"time":now_str(),"name":path,
+                                                        "action":"同档冗余清理","detail":detail2})
+                                save()
+                                continue
+                            detail2 += "；同档冗余版115删除失败（%s），下轮重试" % (
+                                _dr.get("error") or _dr)
             # 自有全集跳过生成时，顺带清理并存的第三方旧引用
             # （备份移出，零移动零生成）；演练只报告、关清理不删。
             if params.get("self_share_priority") is not False:

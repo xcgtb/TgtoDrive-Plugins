@@ -155,12 +155,12 @@ class QualityWashTest(GateG6G7Test):
         self.movie_item(name, 12 * GB)
         self.share_movie(name, 12 * GB)
         self.seed_own()
-        self.run_gate()
+        self.run_gate(cleanup_enabled=False)
         ledger = self.ledger()
         entry = ledger["judge_cache"]["101"]
         self.assertIn(entry["result"], ("stay", "guard"))
         self.share_movie(name, 7 * GB)
-        self.run_gate()
+        self.run_gate(cleanup_enabled=False)
         self.assertEqual(FakeCtx.moves, [])  # 相同版本命中缓存
         entry["logic_version"] = "0.3.32-quality-wash"
         self.seed_ledger(ledger)
@@ -210,7 +210,7 @@ class QualityWashTest(GateG6G7Test):
         self.seed_own()
         out = self.run_gate()
         self.assertEqual(FakeCtx.moves, [])
-        self.assertIn("整季不放行", out["message"])
+        self.assertIn("不拆集替换", out["message"])
         self.assertIn("待复核", out["message"])
 
     def test_season_one_better_rest_equal_releases(self):
@@ -237,6 +237,59 @@ class QualityWashTest(GateG6G7Test):
         self.assertIn("待复核", out["message"])
 
 
+    # ---- 同档冗余清理 v0.3.41 ----
+    def test_same_quality_movie_redundant_cleaned(self):
+        self.movie_item("Movie.2026.1080p.WEB-DL.SDR.H.265.mkv", 7 * GB,
+                        "a" * 40)
+        self.share_movie("Movie.2026.1080p.WEB-DL.SDR.H.264.mkv", 7 * GB)
+        self.seed_own()
+        out = self.run_gate()
+        self.assertEqual(FakeCtx.moves, [])
+        self.assertEqual([d["fid[]"] for d in FakeCtx.deletes], ["101"])
+        self.assertIn("同档冗余版已清理", out["message"])
+
+    def test_worse_season_redundant_cleaned(self):
+        self.tv_files({
+            1: ("Show.S01E01.720p.WEB-DL.SDR.mkv", 1 * GB, "a" * 40),
+            2: ("Show.S01E02.720p.WEB-DL.SDR.mkv", 1 * GB, "d" * 40)})
+        self.share_eps({
+            1: ("Show.S01E01.1080p.WEB-DL.SDR.mkv", 3 * GB, "b" * 40),
+            2: ("Show.S01E02.1080p.WEB-DL.SDR.mkv", 3 * GB, "e" * 40)})
+        self.seed_own()
+        out = self.run_gate()
+        self.assertEqual([d["fid[]"] for d in FakeCtx.deletes], ["101"])
+        self.assertIn("同档冗余版已清理", out["message"])
+
+    def test_mixed_better_worse_not_cleaned(self):
+        self.tv_files({
+            1: ("Show.S01E01.2160p.WEB-DL.HDR10.mkv", 8 * GB, "a" * 40),
+            2: ("Show.S01E02.720p.WEB-DL.SDR.mkv", 1 * GB, "d" * 40)})
+        self.share_eps({
+            1: ("Show.S01E01.1080p.WEB-DL.SDR.mkv", 3 * GB, "b" * 40),
+            2: ("Show.S01E02.1080p.WEB-DL.SDR.mkv", 3 * GB, "e" * 40)})
+        self.seed_own()
+        self.run_gate()
+        self.assertEqual(FakeCtx.deletes, [])
+        self.assertEqual(FakeCtx.moves, [])
+
+    def test_redundant_cleanup_off_keeps(self):
+        self.movie_item("Movie.2026.1080p.WEB-DL.SDR.mkv", 7 * GB, "a" * 40)
+        self.share_movie("Movie.2026.1080p.WEB-DL.SDR.mkv", 7 * GB)
+        self.seed_own()
+        self.run_gate(cleanup_enabled=False)
+        self.assertEqual(FakeCtx.deletes, [])
+
+    def test_best_version_still_washes_after_medium(self):
+        # 第二版中等已是自有，第三版最优来了仍洗版放行、不清理
+        self.movie_item("Movie.2026.2160p.WEB-DL.DoVi.P7.mkv", 30 * GB,
+                        "a" * 40)
+        self.share_movie("Movie.2026.2160p.WEB-DL.DoVi.P5.mkv", 25 * GB)
+        self.seed_own()
+        out = self.run_gate()
+        self.assertEqual([m["fid[]"] for m in FakeCtx.moves], ["101"])
+        self.assertEqual(FakeCtx.deletes, [])
+        self.assertIn("画质洗版放行", out["message"])
+
 class QualityParseUnit(unittest.TestCase):
     def cmp(self, new, old):
         return plugin._quality_compare(
@@ -262,3 +315,4 @@ class QualityParseUnit(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
