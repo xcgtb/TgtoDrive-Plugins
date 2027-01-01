@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "2.0.5"
+__version__ = "2.0.6"
 import contextlib
 import fcntl
 import logging
@@ -1775,13 +1775,30 @@ def _stop_segments(context, stopped, sid, sub, info, text,
                 continue
         if season is None and want:
             season = want  # 指定季订阅：停该季，不整停
-        elif season is None and fetch is not None and sub is not None:
+        if fetch is not None and sub is not None:
+            # 全集标记压不过 TMDB：带明确季号也把关。假全集包
+            # （如标全集实际只到 E115、TMDB 该季共 125 集且
+            # E116 已排期）不记停止；TMDB 读不到保持原行为，
+            # 已 Ended 时 TMDB 集数可能多记，不拦真全集包。
             detail = _tmdb_detail(context, sub, fetch)
             total = _ep_int(detail.get('number_of_seasons')) or 0
             ended = str(detail.get('status') or '').strip(
-            ).lower() == 'ended'
-            if total > 1 and not ended:
+            ).lower() in ('ended', 'canceled', 'cancelled')
+            if season is None and total > 1 and not ended:
                 continue
+            if season is not None and not ended:
+                count = _tmdb_season_counts(detail).get(season) or 0
+                nxt = _next_episode(detail)
+                if nxt and nxt.get('season') == season \
+                        and nxt['air_date'] >= _today_cst():
+                    continue
+                if count and known and known < count:
+                    continue
+                if count and not known and episodes is not None \
+                        and not _tmdb_covered(
+                            episodes, sid, season, count,
+                            _enabled, context=context):
+                    continue
         if _mark_stopped(stopped, sid, season, known or None):
             changed = True
     if persist and changed:
@@ -2217,6 +2234,17 @@ def _reactivate_stopped(sub, stopped, detail):
         season = key[1]
         recorded = _ep_int((stopped.get(key) or {}).get('ep'))
         if not recorded:
+            # 存量自愈：终点未知记的停止（假全集包 ep=null）
+            # 若 TMDB 显示未完结且该季还有下一集排期，撤销；
+            # 读不到/已 Ended 不乱撤销。
+            ended = str((detail or {}).get('status') or '').strip(
+            ).lower() in ('ended', 'canceled', 'cancelled')
+            nxt = _next_episode(detail)
+            if not ended and nxt and (
+                    season is None or nxt.get('season') == season) \
+                    and nxt['air_date'] >= _today_cst():
+                stopped.pop(key, None)
+                changed = True
             continue
         now_total = total if season is None else counts.get(season, 0)
         if now_total and now_total > recorded:
