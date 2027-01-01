@@ -1,7 +1,7 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.42"
-LOGIC_VERSION = __version__ + "-perf"  # 性能修复：判定口径不变，兼容上一版判定缓存
-COMPATIBLE_JUDGMENTS = (LOGIC_VERSION, "0.3.41-redundant-cleanup")
+__version__ = "0.3.43"
+LOGIC_VERSION = __version__ + "-merged-share"  # 合并分享串剧修复：判定口径不变，兼容上一版判定缓存
+COMPATIBLE_JUDGMENTS = (LOGIC_VERSION, "0.3.42-perf", "0.3.41-redundant-cleanup")
 import copy, fcntl, glob, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -2249,7 +2249,7 @@ def _share_snap_files(ctx, code, receive):
         if not isinstance(lst, list):
             raise RuntimeError("分享清单格式异常")
         return lst, int(data.get("count") or len(lst))
-    def walk(cid, depth):
+    def walk(cid, depth, prefix=""):
         if depth > 6 or str(cid) in seen_dirs or len(files) > 5000:
             return
         seen_dirs.add(str(cid))
@@ -2258,9 +2258,16 @@ def _share_snap_files(ctx, code, receive):
             lst, count = snap(cid, offset)
             for it in lst:
                 if it.get("fid"):
-                    files.append(it)
+                    # 保留所在目录路径：同轮多部合并成一个自有分享时，
+                    # 靠目录里的片名/tmdb 编号区分各剧，丢了就会串剧。
+                    item = dict(it)
+                    item["_dir"] = prefix
+                    item["_path"] = (prefix + "/" if prefix else "") + (it.get("n") or "")
+                    files.append(item)
                 elif it.get("cid"):
-                    walk(it["cid"], depth + 1)
+                    name = (it.get("n") or "").strip()
+                    walk(it["cid"], depth + 1,
+                         (prefix + "/" + name) if prefix else name)
             offset += len(lst)
             if not lst or offset >= count:
                 break
@@ -2460,6 +2467,59 @@ def _backup_combined_waiting(ctx, name, files, target_eps, own_codes,
     return "；".join(details)
 
 
+_SNAP_CATEGORY_DIRS = {"剧集", "电影", "动漫", "综艺", "短剧", "电视剧",
+                       "纪录片", "动画", "tv", "movie", "movies", "film",
+                       "films", "影视媒体库", "分享影视库", "115网盘"}
+
+def _snap_belongs(it, own_tmdb, own_prefixes):
+    """自有分享清单文件是否属于本片目：True 属于 / False 明确别部 /
+    None 认不出。同轮多部被本体合并成一个自有分享时，清单里混着
+    多部剧同季同集文件，必须按目录片名/tmdb 编号过滤，认不出或
+    明确别部的一律不拿来换本剧旧引用（防串剧）。"""
+    fname = it.get("n") or ""
+    if it.get("_dir") is not None:
+        dirs = [d for d in re.split(r"[/\\]", it.get("_dir") or "") if d]
+    else:
+        segs = [d for d in re.split(r"[/\\]",
+                it.get("_path") or it.get("path") or "") if d]
+        dirs = segs[:-1] if segs else []
+    tags = set()
+    for seg in dirs + [fname]:
+        tags.update(TMDB_ID_RE.findall(seg))
+    if own_tmdb and tags:
+        return own_tmdb in tags
+    # 目录片名：跳过季目录与分类层，任一层对上本剧即属于；
+    # 最深的片名层对不上即明确别部。
+    title_dirs = [d for d in dirs if not SEASON_RE.match(d.strip())
+                  and d.strip().lower() not in _SNAP_CATEGORY_DIRS
+                  and not d.strip().endswith(("剧集", "电影"))]
+    dir_prefixes = [_prefix_of(d) for d in title_dirs]
+    if own_prefixes and any(dp and dp in own_prefixes for dp in dir_prefixes):
+        return True
+    if dir_prefixes and dir_prefixes[-1] and own_prefixes:
+        return False
+    fp = _prefix_of(fname)
+    if fp and own_prefixes:
+        return fp in own_prefixes
+    return None
+
+def _snap_pick(cands, has_other):
+    """同集候选 [(归属, 文件)] 选一：只用明确属于本剧的；认不出的
+    仅在清单里没有任何别部文件、且该集只有一个候选时才用（单部
+    分享通用名兼容）；其余返回 None，调用方留待重试不换。"""
+    matched = [it for belongs, it in cands if belongs is True]
+    if matched:
+        return matched[0]
+    unknown = []
+    seen = set()
+    for belongs, it in cands:
+        if belongs is None and str(it.get("fid")) not in seen:
+            seen.add(str(it.get("fid")))
+            unknown.append(it)
+    if unknown and not has_other and len(unknown) == 1:
+        return unknown[0]
+    return None
+
 def apply_self_share_priority(ctx, name, info, before, state, local, dry,
                               changed=None, own_out=None, release=None,
                               save=None, known_own=None):
@@ -2562,22 +2622,48 @@ def apply_self_share_priority(ctx, name, info, before, state, local, dry,
         detail = "自有优先分享清单读取失败（%s），下轮重试" % e
         bk = _waiting_backup()
         return False, detail + ("；" + bk if bk else "")
-    snap_by_ep, snap_movie = {}, []
+    # 本片目身份：tmdb 编号 + 片名归一化集合（目录名/标题/新旧引用
+    # 文件名）。合并分享里同集多文件按身份过滤，对不上不换、留重试。
+    _m = TMDB_ID_RE.search(name or "")
+    own_tmdb = str((info or {}).get("tmdb_id") or (_m.group(1) if _m else ""))
+    own_prefixes = set()
+    for _t in (name, (info or {}).get("title")):
+        if _t:
+            own_prefixes.add(_prefix_of(TMDB_ID_RE.sub("", str(_t))))
+    for _f in new_files + [f for f, _h in olds]:
+        if _f.get("path"):
+            own_prefixes.add(_prefix_of(Path(_f["path"]).name))
+            for _seg in Path(_f["path"]).parts:
+                if TMDB_ID_RE.search(_seg):
+                    own_prefixes.add(_prefix_of(TMDB_ID_RE.sub("", _seg)))
+    own_prefixes.discard("")
+    cand_by_ep, cand_movie, has_other = {}, [], False
     seasons = {s for s, _e in target_eps}
     for it in snap_files:
         fname = it.get("n") or ""
         if fname.rsplit(".", 1)[-1].lower() not in VIDEO_EXTS:
             continue
-        pf = _parse_main_file(fname, fname)
+        belongs = _snap_belongs(it, own_tmdb, own_prefixes)
+        if belongs is False:
+            has_other = True
+        # 带目录路径解析：季目录可补文件名缺失的季号
+        pf = _parse_main_file(fname, it.get("_path") or it.get("path") or fname)
         if pf["cat"] == "ep":
             for ep in pf["eps"]:
-                snap_by_ep.setdefault(ep, it)
+                cand_by_ep.setdefault(ep, []).append((belongs, it))
         elif pf["cat"] == "ep_unknown" and len(seasons) == 1:
             s = next(iter(seasons))
             for n in pf["unknown"]:
-                snap_by_ep.setdefault((s, n), it)
+                cand_by_ep.setdefault((s, n), []).append((belongs, it))
         elif pf["cat"] == "movie":
-            snap_movie.append(it)
+            cand_movie.append((belongs, it))
+    snap_by_ep = {}
+    for ep, cands in cand_by_ep.items():
+        picked = _snap_pick(cands, has_other)
+        if picked is not None:
+            snap_by_ep[ep] = picked
+    _picked_movie = _snap_pick(cand_movie, has_other)
+    snap_movie = [_picked_movie] if _picked_movie is not None else []
     local_aux = _local_aux_by_ep((local or {}).get("dir"))
     backup_root = (ctx.data_dir / "backup-self-share" /
                    (datetime.now(TZ).strftime("%Y%m%d%H%M%S") + "-" +
