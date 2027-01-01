@@ -154,13 +154,14 @@ function updateSummary() {
   const stopped = subs.filter((x) => x.finished_stopped).length;
   const on = subs.filter((x) => x.enabled && !x.finished_stopped).length;
   const paused = subs.length - on - stopped;
+  const waiting = subs.filter((x) => x.enabled && !x.finished_stopped && x.pending_sources?.length).length;
   const checked = data && data.checked_at
     ? ' · 最近核对 ' + fmtTime(data.checked_at) : '';
   const failed = data && data.patch_failed
     ? ' · 更新失败，显示最近核对信息'
     : data && data.inventory_incomplete ? ' · 库存待核对' : '';
   $('#cd-summary').textContent = subs.length
-    ? on + ' 部追更中' + (stopped ? ' · ' + stopped + ' 部已完结停止' : '') +
+    ? on + ' 部追更中' + (waiting ? ' · ' + waiting + ' 部待续查' : '') + (stopped ? ' · ' + stopped + ' 部已完结停止' : '') +
       (paused ? ' · ' + paused + ' 部已暂停' : '') + checked + failed
     : '还没有订阅' + checked + failed;
 }
@@ -204,7 +205,9 @@ function cardHtml(x) {
         : t.have_complete ? '全集' : '暂无转存') + '</span>').join('');
   const meta = (x.progress_pending
       ? '<div class="cd-meta">进度核对中</div>' : '')
-    + (x.enabled && !x.finished_stopped && x.next_check_due
+    + (x.enabled && !x.finished_stopped && x.pending_sources?.length
+      ? '<div class="cd-meta">待续查 · ' + esc(x.pending_sources.join('、')) + '</div>'
+      : x.enabled && !x.finished_stopped && x.next_check_due
       ? '<div class="cd-meta">已到期，等待心跳检查</div>'
       : x.enabled && !x.finished_stopped && x.next_check_at
       ? '<div class="cd-meta">下次检查 ' + esc(fmtTime(x.next_check_at)) + '</div>' : '');
@@ -343,6 +346,7 @@ function groupConsecutive(list, pred) {
 }
 
 let histFilter = 'all';
+let histLimit = 100;
 let ledgerSource = '全部';
 let ledgerLimit = 20;
 const ledgerExpanded = new Set();
@@ -852,6 +856,7 @@ function historyStamp(at, year) {
 
 function renderHistory(h) {
   updateSummary();
+  const details = new Map();
   const year = new Date().getFullYear();
   let items = h.items || [];
   if (!items.length && (h.runs || h.body || h.ledger)) {
@@ -907,7 +912,8 @@ function renderHistory(h) {
     if (h.body_history_unavailable) html += '<p class="cd-notes">部分候选明细暂不可用</p>';
     const marks = { success: 'M5 10l3 3 7-7', warn: 'M10 5v6m0 3v.2',
       running: 'M10 5v5l3 2' };
-    const logHtml = (view, stamp, detailHtml, histKey) => {
+    const logHtml = (view, stamp, buildDetail, histKey) => {
+      details.set(histKey, buildDetail);
       const open = histExpanded.has(histKey);
       const mark = marks[view.tone];
       const status = view.issue ? '<span class="cd-round-issue">' + esc(view.issue) + '</span>' : '';
@@ -922,7 +928,7 @@ function renderHistory(h) {
         '</span><span class="cd-chev" aria-hidden="true"></span>' +
         (view.meta ? '<span class="cd-log-one">' + esc(view.meta) + '</span>' : '') +
         '</button><div class="cd-log-detail"' + (open ? '' : ' hidden') + '>' +
-        detailHtml + '</div></div>';
+        (open ? buildDetail() : '') + '</div></div>';
     };
     const itemHtml = (it, stamp) => {
       const histKey = [it.kind || '', it.id || it.at || '',
@@ -930,7 +936,7 @@ function renderHistory(h) {
       const view = views.get(it);
       const sid = it.subscription_id || it.ledger?.subscription_id;
       if (!it._onlyTitle && sid) view.meta = ['订阅 #' + sid, view.meta].filter(Boolean).join(' · ');
-      return logHtml(view, stamp, histDetail(it, titles, types, histKey), histKey);
+      return logHtml(view, stamp, () => histDetail(it, titles, types, histKey), histKey);
     };
     const byTitle = new Map();
     for (const it of expanded) {
@@ -939,6 +945,8 @@ function renderHistory(h) {
     }
     for (const list of byTitle.values())
       list.sort((a, b) => histAt(b) - histAt(a));
+    let remaining = histLimit;
+    let hidden = 0;
     for (const [title, list] of [...byTitle].sort(([a, la], [b, lb]) =>
       Number(!a) - Number(!b) || histAt(lb[0]) - histAt(la[0]))) {
       // 在筛选之前折叠，避免把两次转存之间的独立检查串到一起。
@@ -947,14 +955,17 @@ function renderHistory(h) {
         return view.quiet ? 'quiet' : view.interrupted ? 'interrupted' : '';
       }).filter((g) => accepts(g.items[0]));
       const total = groups.reduce((n, g) => n + g.items.length, 0);
-      if (!groups.length) continue;
+      const visible = groups.slice(0, remaining);
+      hidden += groups.length - visible.length;
+      remaining -= visible.length;
+      if (!visible.length) continue;
       if (!title) {
         html += '<details class="cd-unassigned"><summary>未关联剧名 · ' +
           total + ' 条</summary>';
       } else if (!histSub) html += '<div class="cd-hist-group"><span>' +
         esc(title) + '</span><small>' + total + ' 条</small></div>';
       let day = '';
-      html += '<div class="cd-logs">' + groups.map((g) => {
+      html += '<div class="cd-logs">' + visible.map((g) => {
         const stamp = historyStamp(g.items[0].at, year);
         const heading = stamp.day === day ? '' :
           '<div class="cd-log-day">' + esc(stamp.day) + '</div>';
@@ -964,7 +975,7 @@ function renderHistory(h) {
           const view = { ...views.get(latest),
             hint: '连续 ' + g.items.length + ' 次', meta: '自 ' + fmtTime(earliest.at) + ' 起，连续 ' + g.items.length + ' 次' };
           return heading + logHtml(view, stamp,
-            histTable(['时间', '概览'], g.items.map((it) => [
+            () => histTable(['时间', '概览'], g.items.map((it) => [
               esc(fmtTime(it.at)), esc(views.get(it).meta || histSummary(it))])),
             'group|' + title + '|' + (earliest.at || ''));
         }
@@ -972,6 +983,8 @@ function renderHistory(h) {
       }).join('') + '</div>';
       if (!title) html += '</details>';
     }
+    if (hidden) html += '<button type="button" class="cd-chip cd-ledger-more" data-history-more>继续查看 · 还有 ' +
+      hidden + ' 组记录</button>';
   }
   $('#cd-main').innerHTML = html;
   root.querySelectorAll('[data-resource-key]').forEach((el) => {
@@ -987,6 +1000,10 @@ function renderHistory(h) {
       renderHistory(h);
     });
   });
+  root.querySelector('[data-history-more]')?.addEventListener('click', () => {
+    histLimit += 100;
+    renderHistory(h);
+  });
   const more = root.querySelector('[data-ledger-more]');
   if (more) more.addEventListener('click', () => {
     ledgerLimit += 20;
@@ -1000,38 +1017,46 @@ function renderHistory(h) {
   root.querySelectorAll('[data-hist-filter]').forEach((btn) => {
     btn.addEventListener('click', () => {
       histFilter = btn.dataset.histFilter;
+      histLimit = 100;
       ledgerSource = '全部';
       ledgerLimit = 20;
       if (historyData) renderHistory(historyData);
     });
   });
-  root.querySelectorAll('.cd-cands').forEach((el) => {
-    el.addEventListener('click', (e) => e.stopPropagation());
-    el.addEventListener('toggle', () => {
-      if (el.open && el.dataset.candKey) histCandExpanded.add(el.dataset.candKey);
-      else if (el.dataset.candKey) histCandExpanded.delete(el.dataset.candKey);
+  function bindDetails(container) {
+    container.querySelectorAll('.cd-cands').forEach((el) => {
+      el.addEventListener('click', (e) => e.stopPropagation());
+      el.addEventListener('toggle', () => {
+        if (el.open && el.dataset.candKey) histCandExpanded.add(el.dataset.candKey);
+        else if (el.dataset.candKey) histCandExpanded.delete(el.dataset.candKey);
+      });
     });
-  });
-  root.querySelectorAll('.cd-pager').forEach((nav) => {
-    const rows = nav.previousElementSibling.querySelectorAll('tbody tr');
-    const buttons = nav.querySelectorAll('button');
-    const pages = Math.ceil(rows.length / 5);
-    let page = 0;
-    buttons.forEach((button, i) => button.addEventListener('click', () => {
-      page = Math.max(0, Math.min(pages - 1, page + (i ? 1 : -1)));
-      rows.forEach((tr, j) => { tr.hidden = Math.floor(j / 5) !== page; });
-      buttons[0].disabled = !page;
-      buttons[1].disabled = page === pages - 1;
-      nav.querySelector('output').textContent = (page + 1) + ' / ' + pages;
-      nav.closest('details').scrollIntoView({ block: 'start' });
-    }));
-  });
+    container.querySelectorAll('.cd-pager').forEach((nav) => {
+      const rows = nav.previousElementSibling.querySelectorAll('tbody tr');
+      const buttons = nav.querySelectorAll('button');
+      const pages = Math.ceil(rows.length / 5);
+      let page = 0;
+      buttons.forEach((button, i) => button.addEventListener('click', () => {
+        page = Math.max(0, Math.min(pages - 1, page + (i ? 1 : -1)));
+        rows.forEach((tr, j) => { tr.hidden = Math.floor(j / 5) !== page; });
+        buttons[0].disabled = !page;
+        buttons[1].disabled = page === pages - 1;
+        nav.querySelector('output').textContent = (page + 1) + ' / ' + pages;
+        nav.closest('details').scrollIntoView({ block: 'start' });
+      }));
+    });
+  }
+  bindDetails(root);
   root.querySelectorAll('.cd-log[data-expand]').forEach((el) => {
     const toggle = el.querySelector('.cd-round-toggle');
     toggle.addEventListener('click', () => {
       const d = el.querySelector('.cd-log-detail');
       const open = el.classList.toggle('open');
       toggle.setAttribute('aria-expanded', String(open));
+      if (d && open && !d.hasChildNodes()) {
+        d.innerHTML = details.get(el.dataset.histKey)?.() || '';
+        bindDetails(d);
+      }
       if (d) d.hidden = !open;
       if (open) histExpanded.add(el.dataset.histKey);
       else histExpanded.delete(el.dataset.histKey);

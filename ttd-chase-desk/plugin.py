@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "2.0.3"
+__version__ = "2.0.4"
 import contextlib
 import fcntl
 import logging
@@ -3043,6 +3043,29 @@ def _tmdb_direct(tmdb):
 _TMDB_MEMO = {}
 
 
+def _merge_tmdb_cache(path, updates):
+    """仅在提交时锁定，避免并行详情查询写回各自的过期副本。"""
+    import json
+    if not updates:
+        return
+    try:
+        with _file_lock(path):
+            try:
+                current = json.loads(path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                current = {}
+            if not isinstance(current, dict):
+                current = {}
+            for key, entry in updates.items():
+                old = current.get(key)
+                if not isinstance(old, dict) or (old.get('at') or 0) <= entry['at']:
+                    current[key] = entry
+            atomic(path, json.dumps(current, ensure_ascii=False).encode(), 0o600)
+    except OSError:
+        pass  # 详情缓存写失败不影响本轮使用
+
+
+
 def _tmdb_detail(context, sub, fetch):
     """经本体详情接口读 TMDB 状态/总季/总集，缓存 6 小时到
     data_dir（列表页/心跳不反复打接口）；读不到用旧缓存，
@@ -3059,20 +3082,34 @@ def _tmdb_detail(context, sub, fetch):
         return {}
     path = Path((context or {}).get('data_dir') or '.') \
         / 'chase_tmdb.json'
-    try:
-        cache = json.loads(path.read_text(encoding='utf-8'))
-    except Exception:
-        cache = {}
-    if not isinstance(cache, dict):
-        cache = {}
     key = 'tv:%d' % tmdb
-    ent = cache.get(key) if isinstance(cache.get(key), dict) else {}
-    # 缓存放宽：derive 与 next 共用同一份 6 小时缓存，不因缺
-    # direct/next 字段在同一轮里反复打接口（旧口径列表页每开
-    # 一次 derive+next 各打一遍）。进程内 memo 再挡同轮重复读盘。
-    _memo = _TMDB_MEMO.get((str(path), key))
-    if _memo and time.time() - _memo[0] < 600:
-        return _memo[1]
+    memo = _TMDB_MEMO.get((str(path), key))
+    if memo and time.time() - memo[0] < 600:
+        return memo[1]
+    batch = (context or {}).get('_tmdb_batch')
+    if batch is not None and key in batch['misses']:
+        return {}
+    if batch is None:
+        try:
+            cache = json.loads(path.read_text(encoding='utf-8'))
+        except (ValueError, OSError):
+            cache = {}
+    else:
+        cache = batch['cache']
+    ent = cache.get(key) if isinstance(cache, dict) else None
+    if not isinstance(ent, dict):
+        ent = {}
+
+    def remember(value):
+        stamp = time.time()
+        _TMDB_MEMO[(str(path), key)] = (stamp, value)
+        update = {'at': int(stamp), 'detail': value}
+        if batch is None:
+            _merge_tmdb_cache(path, {key: update})
+        else:
+            batch['updates'][key] = update
+        return value
+
     # season_final_episode 显式空值=已尝试直连未拿到末集：
     # 1 小时内认缓存不反复打本体，超 1 小时重试、直连恢复
     # 能补全；有末集的完整缓存仍用 6 小时。
@@ -3096,14 +3133,9 @@ def _tmdb_detail(context, sub, fetch):
     if not isinstance(detail, dict) or not detail.get('status'):
         direct = _tmdb_direct(tmdb)
         if direct:
-            cache[key] = {'at': int(time.time()), 'detail': direct}
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                _save_json_locked(path, cache)
-            except Exception:
-                pass
-            _TMDB_MEMO[(str(path), key)] = (time.time(), direct)
-            return direct
+            return remember(direct)
+        if batch is not None and not ent.get('detail'):
+            batch['misses'].add(key)
         return ent.get('detail') or {}
     keep = {k: detail.get(k) for k in (
         'status', 'number_of_seasons', 'number_of_episodes')}
@@ -3131,14 +3163,7 @@ def _tmdb_detail(context, sub, fetch):
         # 仅本体取数：末集显式记空值进缓存，跨进程不再每开
         # 一次页面就重打本体详情（1 小时后重试直连补全）。
         keep['season_final_episode'] = None
-    cache[key] = {'at': int(time.time()), 'detail': keep}
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _save_json_locked(path, cache)
-    except Exception:
-        pass
-    _TMDB_MEMO[(str(path), key)] = (time.time(), keep)
-    return keep
+    return remember(keep)
 
 
 def _derive_stopped_tmdb(context, subs_by_id, stopped, episodes,
@@ -4470,7 +4495,7 @@ def _run_impl(params, context):
                             status='failed')
         raise
     if params.get('_source_timeouts'):
-        msg += '\n' + '、'.join('%s查询超时，已跳过该路' % x for x in params['_source_timeouts'])
+        msg += '\n' + '、'.join('%s部分查询超时' % x for x in params['_source_timeouts'])
     if changed and note:
         msg = msg + '\n' + note
     if not manual and not params.get('_due_check'):
@@ -4610,13 +4635,49 @@ def _juying_identity_ok(sub, row):
     return False, '剧名不符'
 
 
+def _search_timeout():
+    return {'rows': [], 'skipped': '查询超时，等待续查', 'resume': True}
+
+
+def _search_error(exc, params):
+    if isinstance(exc, TimeoutError) or isinstance(getattr(exc, 'reason', None), TimeoutError):
+        if (_search_left(params) or 0) <= 1:
+            return dict(_search_timeout(), sent=True)
+    return {'rows': [], 'error': str(exc)}
+
+
+def _collect_search(parts, ids, deadline, labels):
+    """慢路只跳过还没交付的订阅。快照之后的迟到结果不能修改本轮。"""
+    import time
+    from concurrent.futures import TimeoutError
+    result = {}
+    for key, (future, partial, closed) in parts.items():
+        try:
+            rows = future.result(timeout=max(0.1, deadline - time.time()))
+        except Exception as exc:
+            closed.set()
+            rows = partial.copy()
+            for sid in ids[key]:
+                rows.setdefault(sid, _search_timeout() if isinstance(exc, TimeoutError)
+                                else {'rows': [], 'error': '检索任务异常'})
+        if any(v.get('resume') for v in rows.values()):
+            labels.append(SOURCE_LABELS[key])
+        result[key] = rows
+    return result
+
+
+def _search_closed(params):
+    event = params.get('_closed')
+    return event is not None and event.is_set()
+
+
 def _pansou_fetch(params, context, subs, req, manual):
     """盘搜检索（与 Re0/栖影同轮并行）：经本体 resources/search
     查 plugin:ttd-pansou:pansou，集数由本体结构化返回。
     按订阅间隔到期才查、30 分钟缓存，手动强制；报错只记
     该部失败，不影响其他来源。返回 {sid: {rows,error,skipped}}。"""
     import json, time
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import ThreadPoolExecutor, as_completed
     if not _source_enabled(params, 'pansou_enabled', True):
         return {}
     data_dir = Path((context or {}).get('data_dir') or '.')
@@ -4632,9 +4693,9 @@ def _pansou_fetch(params, context, subs, req, manual):
     cache = state.get('cache') if isinstance(
         state.get('cache'), dict) else {}
     now = int(time.time())
-    out = {}
+    out = params.get('_partial', {})
     todo = []
-    for sid in sorted(subs):
+    for sid in subs:
         sub = subs[sid]
         if not sub.get('enabled'):
             continue
@@ -4648,12 +4709,13 @@ def _pansou_fetch(params, context, subs, req, manual):
                 sub.get('interval_minutes') or 360), 10080))
         except (TypeError, ValueError):
             interval = 360
-        hit = cache.get(str(sid)) or {}
+        resuming = sid in params.get('_resume', ())
+        hit = {} if resuming else cache.get(str(sid)) or {}
         if not manual and hit.get('rows') is not None and now - int(
                 hit.get('at') or 0) < 1800:
             out[sid] = {'rows': hit['rows']}
             continue
-        if not manual and now - int(last_check.get(str(sid)) or 0) \
+        if not manual and not resuming and now - int(last_check.get(str(sid)) or 0) \
                 < interval * 60:
             out[sid] = {'rows': [], 'skipped':
                         '未到检查间隔（每%d分钟查），本轮未查' % interval}
@@ -4664,7 +4726,7 @@ def _pansou_fetch(params, context, subs, req, manual):
         sub = subs[sid]
         _left = _search_left(params)
         if _left is not None and _left <= 0:
-            return sid, {'rows': [], 'skipped': '查询超时，已跳过该路'}
+            return sid, _search_timeout()
         body = {'title': sub.get('title') or '',
                 'media_type': sub.get('media_type') or 'tv',
                 'sources': ['plugin:ttd-pansou:pansou']}
@@ -4676,7 +4738,7 @@ def _pansou_fetch(params, context, subs, req, manual):
         try:
             resp = req('/api/media/resources/search', 'POST', body)
         except Exception as exc:
-            return sid, {'rows': [], 'error': str(exc)}
+            return sid, _search_error(exc, params)
         data = resp.get('data') if isinstance(resp, dict) else None
         if not isinstance(data, dict):
             return sid, {'rows': [], 'error': '盘搜返回格式异常'}
@@ -4689,11 +4751,15 @@ def _pansou_fetch(params, context, subs, req, manual):
 
     if todo:
         with ThreadPoolExecutor(max_workers=min(4, len(todo))) as ex:
-            for sid, res in ex.map(fetch, todo):
+            futures = [ex.submit(fetch, sid) for sid in todo]
+            for future in as_completed(futures):
+                sid, res = future.result()
                 out[sid] = res
-                if not res.get('error'):
+                if not res.get('error') and not res.get('skipped'):
                     last_check[str(sid)] = now
                     cache[str(sid)] = {'at': now, 'rows': res['rows']}
+        if _search_closed(params):
+            return out
         if len(cache) > 30:
             for k in sorted(cache, key=lambda k: cache[k].get(
                     'at', 0))[:-30]:
@@ -4754,8 +4820,8 @@ def _juying_fetch(params, context, subs, req, manual):
     cache = state.get('cache') if isinstance(
         state.get('cache'), dict) else {}
     now = int(time.time())
-    out, todo = {}, []
-    for sid in sorted(subs):
+    out, todo = params.get('_partial', {}), []
+    for sid in subs:
         sub = subs[sid]
         if not sub.get('enabled'):
             continue
@@ -4769,12 +4835,13 @@ def _juying_fetch(params, context, subs, req, manual):
                 sub.get('interval_minutes') or 360), 10080))
         except (TypeError, ValueError):
             interval = 360
-        hit = cache.get(str(sid)) or {}
+        resuming = sid in params.get('_resume', ())
+        hit = {} if resuming else cache.get(str(sid)) or {}
         if not manual and hit.get('rows') is not None and now - int(
                 hit.get('at') or 0) < 1800:
             out[sid] = {'rows': hit['rows']}
             continue
-        if not manual and now - int(last_check.get(str(sid)) or 0) \
+        if not manual and not resuming and now - int(last_check.get(str(sid)) or 0) \
                 < interval * 60:
             out[sid] = {'rows': [], 'skipped':
                         '未到检查间隔（每%d分钟查），本轮未查' % interval}
@@ -4782,12 +4849,14 @@ def _juying_fetch(params, context, subs, req, manual):
         todo.append(sid)
     # 串行逐部查，绝不并发（聚影单并发规范）；整轮检索时限
     # 到期就停，剩余部记超时跳过，不串行拖过时限
+    started = time.monotonic()
     for _i, sid in enumerate(todo):
         _left = _search_left(params)
-        if _left is not None and _left <= 0:
+        # 根据已经完成的串行请求估时，不在最后半个请求时强行发起。
+        mean = (time.monotonic() - started) / _i if _i else 0
+        if _search_closed(params) or (_left is not None and _left <= mean):
             for _sid in todo[_i:]:
-                out[_sid] = {'rows': [],
-                             'skipped': '查询超时，已跳过该路'}
+                out[_sid] = _search_timeout()
             break
         sub = subs[sid]
         body = {'title': sub.get('title') or '',
@@ -4807,7 +4876,7 @@ def _juying_fetch(params, context, subs, req, manual):
         try:
             resp = req('/api/media/resources/search', 'POST', body)
         except Exception as exc:
-            out[sid] = {'rows': [], 'error': str(exc)}
+            out[sid] = _search_error(exc, params)
             continue
         data = resp.get('data') if isinstance(resp, dict) else None
         if not isinstance(data, dict):
@@ -4838,6 +4907,8 @@ def _juying_fetch(params, context, subs, req, manual):
         last_check[str(sid)] = now
         cache[str(sid)] = {'at': now, 'rows': rows}
     if todo:
+        if _search_closed(params):
+            return out
         if len(cache) > 30:
             for k in sorted(cache, key=lambda k: cache[k].get(
                     'at', 0))[:-30]:
@@ -4857,7 +4928,7 @@ def _hdhaven_prefetch(params, context, subs, req, manual):
     只预取到期订阅，子预算/额度口径与 hdhaven_chase 一致并
     先行计数；预取不到返回 {}，由 hdhaven_chase 原路报告。"""
     import json, time
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import ThreadPoolExecutor, as_completed
     if not _source_enabled(params, 'hdhaven_enabled', True):
         return {}
     if not _hdhaven_relay_available():
@@ -4900,7 +4971,7 @@ def _hdhaven_prefetch(params, context, subs, req, manual):
     now = int(time.time())
     todo = []
     _cached = {}
-    for sid in sorted(subs):
+    for sid in subs:
         sub = subs[sid]
         if not sub.get('enabled'):
             continue
@@ -4914,7 +4985,8 @@ def _hdhaven_prefetch(params, context, subs, req, manual):
                 sub.get('interval_minutes') or 360), 10080))
         except (TypeError, ValueError):
             interval = 360
-        if not manual and now - int(
+        force = manual or sid in params.get('_resume', ())
+        if not force and now - int(
                 state['last_check'].get(str(sid)) or 0) < interval * 60:
             continue
         _ck = 'v2:%s:%s' % (sub.get('tmdb_id') or sub.get('external_id'),
@@ -4937,7 +5009,7 @@ def _hdhaven_prefetch(params, context, subs, req, manual):
         sub = subs[sid]
         _left = _search_left(params)
         if _left is not None and _left <= 0:
-            return sid, {'rows': [], 'skipped': '查询超时，已跳过该路'}
+            return sid, _search_timeout()
         try:
             resp = req('/api/media/resources/search', 'POST', {
                 'title': sub.get('title') or '',
@@ -4946,7 +5018,7 @@ def _hdhaven_prefetch(params, context, subs, req, manual):
                                or sub.get('external_id')),
                 'sources': ['plugin:ttd-hdhaven:hdhaven']})
         except Exception as exc:
-            return sid, {'rows': [], 'error': str(exc)}
+            return sid, _search_error(exc, params)
         data = resp.get('data') if isinstance(resp, dict) else None
         if not isinstance(data, dict):
             return sid, {'rows': [], 'error': '栖影返回格式异常'}
@@ -4960,13 +5032,18 @@ def _hdhaven_prefetch(params, context, subs, req, manual):
                 err.get('error') or err.get('code') or errs)}
         return sid, {'rows': data.get('items') or []}
 
-    out = dict(_cached)
+    out = params.get('_partial', {})
+    out.update(_cached)
     with ThreadPoolExecutor(max_workers=min(4, len(todo))) as ex:
-        for sid, res in ex.map(fetch, todo):
+        futures = [ex.submit(fetch, sid) for sid in todo]
+        for future in as_completed(futures):
+            sid, res = future.result()
             out[sid] = res
+    if _search_closed(params):
+        return out
     # 时限内没发出的查询退回子预算计数，不白扣额度
     _refund = sum(1 for sid in todo
-                  if (out.get(sid) or {}).get('skipped'))
+                  if (out.get(sid) or {}).get('skipped') and not out[sid].get('sent'))
     if _refund:
         state['quota_used'] = max(0, state.get('quota_used', 0) - _refund)
         try:
@@ -5115,6 +5192,8 @@ def chase_fix(params, context=None):
             headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token, 'X-Toolbox-Request': '1'})
         _timeout = 15 if ('/resources/search' in path
                           or path.endswith('/run')) else 20
+        if path.startswith(_CANDIDATES):
+            _timeout = 4
         # 检索类请求受整轮时限约束：在途请求也不拖过时限
         if '/resources/search' in path or path.endswith('/run'):
             _left = _search_left(params)
@@ -5165,6 +5244,24 @@ def chase_fix(params, context=None):
             req, manual, only_sub, search_started)
         not_due_lines += _verify_lines
     params['_stop_verify_missing'] = _verify_missing
+    # 排队只保存订阅 ID 和待查来源，不保存解锁、转存操作或付费参数。
+    _enabled = {k for k, label in SOURCE_LABELS.items() if label in _enabled_sources(params)}
+    _queue = _state.get('pending_checks')
+    if not isinstance(_queue, dict):
+        _queue = {}
+    pending = {}
+    for s in guarded:
+        key = str(s['id'])
+        if not s.get('enabled') or (auto_stop and _stop_whole(s, stopped)):
+            continue
+        kinds = _queue.get(key)
+        if isinstance(kinds, list):
+            valid = sorted(k for k in _enabled if k in kinds)
+            if valid:
+                pending[key] = valid
+    _queue = pending
+    _resume = {sid: set(_queue[str(sid)]) for sid in subs
+               if str(sid) in _queue and only_sub is None}
     _active = {}
     _not_due_subs = []
     _not_due_line_by_sid = {}
@@ -5177,6 +5274,8 @@ def chase_fix(params, context=None):
                 '（关掉完结自动停止或手动恢复才继续）'
                 % _sub.get('title'))
             continue
+        if manual and _resume and _sid not in _resume:
+            continue  # 再次全部检查先接完上轮，已查完的部不重新 run
         if not _sub.get('enabled') or manual or only_sub is not None:
             _active[_sid] = _sub
             continue
@@ -5188,7 +5287,10 @@ def chase_fix(params, context=None):
         _own = int(_last.get(str(_sid)) or 0)
         _due = (search_started - _own >= _iv * 60) if _own \
             else _sub_due(_sub, search_started)
-        if _due:
+        if _due or _sid in _resume:
+            # 已到下一正常周期时重新查所有来源，慢路不能长期挤掉其它来源。
+            if _due and _own and 're0' not in _resume.get(_sid, ()):
+                _resume.pop(_sid, None)
             _active[_sid] = _sub
         else:
             _left = max(1, int((_iv * 60 - (
@@ -5226,7 +5328,8 @@ def chase_fix(params, context=None):
     _prev_last = {str(_sid): _last.get(str(_sid)) for _sid in _ran}
     if _ran:
         for _sid in _ran:
-            _last[str(_sid)] = int(search_started)
+            if _sid not in _resume or 're0' in _resume[_sid]:
+                _last[str(_sid)] = int(search_started)
         _state['last_check'] = _last
         try:
             _state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -5248,7 +5351,10 @@ def chase_fix(params, context=None):
     # 产候选且上限0挡付费转存）：手动/单部全查，定时只查到期。
     # 盘搜/栖影与 Re0 同轮并行检索，不串行等一路没新集才查
     # 下一路；结果汇总后统一排序，来源先后不决定谁先转。
-    # 整轮检索时限30秒（从整轮开始算，含Re0逐部串行检索）：
+    # 护栏/库存核对有独立耗时。检索窗口从实际开始检索起算，
+    # 避免大量订阅每轮都在前置核对中耗光窗口，连第一部也无法启动。
+    search_started = _time.time()
+    # 整轮检索时限30秒（含Re0逐部串行检索）：
     # 到期停发新检索、在途请求超时截断，慢路跳过先返回
     _deadline = search_started + 30
     params['_search_deadline'] = _deadline
@@ -5257,16 +5363,28 @@ def chase_fix(params, context=None):
         _params_in['_source_timeouts'] = params['_source_timeouts']
     from concurrent.futures import ThreadPoolExecutor as _Pool
     _bg = _Pool(max_workers=3)
-    _pansou_fut = _bg.submit(_pansou_fetch, params, context, subs,
-                             req, manual)
-    _juying_fut = _bg.submit(_juying_fetch, params, context, subs,
-                             req, manual)
-    _haven_fut = _bg.submit(_hdhaven_prefetch, params, context, subs,
-                            req, manual)
+    import threading
+    _order = sorted(_ran, key=lambda sid: (sid not in _resume, sid))
+    _targets = {kind: {sid: subs[sid] for sid in _order
+                       if kind in _resume.get(sid, _enabled)}
+                for kind in SOURCE_LABELS}
+    _parts = {}
+    for kind, fetch in (('pansou', _pansou_fetch), ('juying', _juying_fetch),
+                        ('hdhaven', _hdhaven_prefetch)):
+        if not _targets[kind]:
+            continue
+        partial, closed = {}, threading.Event()
+        worker = dict(params, _partial=partial, _closed=closed, _resume=_resume)
+        future = _bg.submit(fetch, worker, context, _targets[kind], req, manual)
+        _parts[kind] = future, partial, closed
     run_due_err = None
     _re0_skipped = []
     _re0_timeout = []  # run 已发出但超时：本体后台可能还在转
-    for _sid in sorted(subs):
+    # 候选池跨订阅滚动，按实际返回密度调整取样间隔。先少量试读，
+    # 边跑边保存候选，统一选片和转存仍在所有检索结束后进行。
+    _batch, _captured, _previous = [], {}, []
+    _step = 4 if len(_targets['re0']) >= 8 else len(_targets['re0']) + 1
+    for _sid in _targets['re0']:
         _sub = subs[_sid]
         if not _sub.get('enabled'):
             continue
@@ -5285,6 +5403,30 @@ def chase_fix(params, context=None):
         except Exception as exc:
             # 检索失败不吞：下面只是已有候选，不冒充本轮已检索
             run_due_err = exc
+        _batch.append(_sid)
+        if len(_batch) >= _step and _sid != _order[-1] and _search_left(params) > 0:
+            try:
+                window = req(_CANDIDATES)
+                page = _rows(window)
+            except Exception:
+                continue  # 最后统一补查，不复发 run
+            counts = {}
+            for c in page:
+                sid = c.get('subscription_id')
+                if sid in _batch:
+                    counts[sid] = counts.get(sid, 0) + 1
+            batch_keys = [_candidate_key(c) for c in page]
+            if _previous and len(page) >= 300:
+                # 全局窗口前插的新条目与上一页连续衔接，保留本批已读结果。
+                covered = _overlapping_titles(_previous, batch_keys)
+            else:
+                covered = set() if _window_full(window, page) else set(counts)
+            for c in page:
+                if c.get('subscription_id') in covered and c.get('subscription_id') in counts:
+                    _captured[_candidate_key(c)] = c
+            _previous = batch_keys
+            _step = max(1, min(20, 180 // max(counts.values(), default=1)))
+            _batch.clear()
     if _re0_skipped:
         # 没查到的部恢复上次检查时间，下轮心跳继续查，
         # 不因时限跳过被记成已查而漏新集一整个间隔
@@ -5299,32 +5441,45 @@ def chase_fix(params, context=None):
             _save_json_locked(_state_path, _state)
         except Exception:
             pass
+    _results = _collect_search(_parts, _targets, _deadline, params['_source_timeouts'])
+    _bg.shutdown(wait=False)
+    pansou_rows = _results.get('pansou', {})
+    juying_rows = _results.get('juying', {})
+    haven_prefetch = _results.get('hdhaven', {})
     _body_pending = set()
+    _incomplete = set()
     if _re0_timeout:
-        # 等本体 run 落定再汇总：落定后 body_done 覆盖本轮已转，
-        # 同集无更好版本 skip 生效，不再插件+本体各转一份重复
         cands, _settled, _body_pending = _wait_body_settle(
             req, _re0_timeout, search_started,
             wait_seconds=params.get('_body_settle_seconds', 90))
+        if len(cands) >= 300:
+            more, _incomplete = _round_candidates(req, _ran, _captured, _previous)
+            seen = {_candidate_key(c) for c in more}
+            cands = more + [c for c in cands if _candidate_key(c) not in seen]
     else:
-        cands = _rows(req(
-            '/api/media/subscriptions/candidates?limit=300')) if any(
-                s.get('enabled') for s in subs.values()) else []
-    import time as _t2
-    def _fut_result(fut, label):
-        try:
-            return fut.result(timeout=max(0.1, _deadline - _t2.time()))
-        except Exception:
-            if label not in params['_source_timeouts']:
-                params['_source_timeouts'].append(label)
-            # 超时给每部哨兵：下游记跳过，不再串行重查一遍拖过时限
-            return {_sid: {'rows': [],
-                           'skipped': '查询超时，已跳过该路'}
-                    for _sid in subs}
-    pansou_rows = _fut_result(_pansou_fut, '盘搜')
-    juying_rows = _fut_result(_juying_fut, '聚影')
-    haven_prefetch = _fut_result(_haven_fut, '栖影')
-    _bg.shutdown(wait=False)
+        cands, _incomplete = _round_candidates(req, _ran, _captured, _previous)
+    # 早期明确转存的回执优先保留，即使最后窗口已滚走。
+    if _re0_timeout and _captured:
+        seen = {_candidate_key(c) for c in cands}
+        cands += [c for k, c in _captured.items() if k not in seen and c.get('status') == 'transferred']
+    # 不完整回执不等于没有转存。保留已收到的成功回执，本轮不再付费/转存。
+    _body_pending.update(_incomplete)
+    for sid in _ran:
+        todo = {key for key, rows in _results.items()
+                if (rows.get(sid) or {}).get('resume')}
+        if sid in _re0_skipped:
+            todo.add('re0')
+        if todo and sid not in _re0_timeout:
+            _queue[str(sid)] = sorted(todo)
+        else:
+            _queue.pop(str(sid), None)
+    if _queue or _state.get('pending_checks'):
+        _state['pending_checks'] = _queue
+        _save_json_locked(_state_path, _state)
+    # 续查只重取缺少的来源。已完成的本体候选只用于核对回执，不重放。
+    _re0_checked = set(_targets['re0']).difference(_re0_skipped)
+    cands = [c for c in cands if c.get('status') != 'skipped'
+             or c.get('subscription_id') in _re0_checked]
     # 本体本轮已转的（已解锁免费包上限0也可能被本体转）同部同
     # 网盘本轮不再转第二份，防整包重复
     body_done = set()
@@ -5925,6 +6080,12 @@ def chase_fix(params, context=None):
             defer.add(bkey)
 
     lines = list(not_due_lines)
+    if _queue and _ran:
+        _left_count = sum(str(sid) in _queue for sid in _ran)
+        lines.append('本轮 %d 部，%d 部待续查' % (len(_ran), _left_count))
+    for sid in sorted(_incomplete.difference(_re0_skipped)):
+        lines.append('Re0·《%s》→本体：查询失败，候选未查全，本轮未重复转'
+                     % subs[sid].get('title'))
     if not subs and only_sub is None:
         # 无订阅/全未到期/全完结停止：各路都没查，明说原因，
         # 不只剩「栖影联动已关闭」一行让人以为只查栖影不查聚影
@@ -6163,6 +6324,8 @@ def chase_fix(params, context=None):
             lines.append('《%s》已暂停，跳过（未查 Re0、栖影、盘搜、聚影）'
                          % sub.get('title'))
             continue
+        if sid not in _re0_checked or sid in _incomplete:
+            continue
         if not _rules_of(sub):
             lines.append('Re0·《%s》跳过：网盘规则全部停用，未转存'
                          % sub.get('title'))
@@ -6243,7 +6406,14 @@ def chase_fix(params, context=None):
                         disk_label.get(target, target),
                         st['count'], latest, st['have'], _jpts, result))
     lines += juying_lines
-    lines += hdhaven_chase(params, context, subs, have, _rules_of,
+    # 不让栖影的兜底检索或旧待转存队列在其他来源的续查中重新执行。
+    params['_not_due_sids'] += list(_body_pending)
+    _haven_subs = subs
+    if _resume:
+        _haven_subs = {sid: sub for sid, sub in subs.items()
+                       if sid not in _resume or 'hdhaven' in _resume[sid]}
+        params['_not_due_sids'] += list(set(subs) - set(_haven_subs))
+    lines += hdhaven_chase(params, context, _haven_subs, have, _rules_of,
                            disk_label, req, ledger, ledger_path,
                            complete, quality=quality,
                            prefetched=haven_prefetch,
@@ -7409,6 +7579,8 @@ def _record_history(context, message, run_id=None, status=None):
         path.parent.mkdir(parents=True, exist_ok=True)
         rid = run_id or uuid.uuid4().hex[:16]
         final = status or _history_status(message)
+        text = str(message)
+        stats = _run_stats(text) if len(text) > 8000 else None
         with _file_lock(path):
             rows = _read_history_rows(path)
             _expire_stale_running(
@@ -7417,7 +7589,11 @@ def _record_history(context, message, run_id=None, status=None):
             now = int(time.time())
             for row in rows:
                 if isinstance(row, dict) and row.get('id') == rid:
-                    row['message'] = str(message)[:8000]
+                    row['message'] = text[:8000]
+                    if stats is not None:
+                        row['stats'] = stats
+                    else:
+                        row.pop('stats', None)
                     row['status'] = final
                     row['updated_at'] = now
                     if final != 'running':
@@ -7426,7 +7602,9 @@ def _record_history(context, message, run_id=None, status=None):
                     return rid
             rows.insert(0, {'id': rid, 'at': now, 'updated_at': now,
                             'drill': False, 'status': final,
-                            'message': str(message)[:8000]})
+                            'message': text[:8000]})
+            if stats is not None:
+                rows[0]['stats'] = stats
             _write_history_rows(path, rows)
             return rid
     except Exception:
@@ -7712,8 +7890,82 @@ def _guard_restore_readonly(subs, context):
     return out
 
 
+_CANDIDATES = '/api/media/subscriptions/candidates?limit=300'
+
+
+def _window_full(payload, rows):
+    inner = payload.get('data') if isinstance(payload, dict) else None
+    for doc in (inner, payload):
+        if isinstance(doc, dict):
+            total = _nonneg_int(doc.get('total'))
+            if doc.get('has_more') or (total is not None and total > len(rows)):
+                return True
+    return len(rows) >= 300
+
+
+def _overlapping_titles(previous, current):
+    # 只认新前缀 + 上一页前段的精确衔接。顺序变更、混排或窗口断开时定向查。
+    if not previous or previous[0] not in current:
+        return set()
+    start = current.index(previous[0])
+    if current[start:] != previous[:len(current)-start]:
+        return set()
+    return {k[0] for k in current[:start]}
+
+
+def _round_candidates(req, ids, captured=None, previous=None):
+    """全局窗口触顶时按订阅重新取。数据可能混排，出现过不等于查全。"""
+    from concurrent.futures import ThreadPoolExecutor
+    if not ids:
+        return [], set()
+    payload = req(_CANDIDATES)
+    rows = _rows(payload)
+    if not _window_full(payload, rows):
+        if captured:
+            # 即使最终快照缩小，也保留先前观察到的成功回执。
+            seen = {_candidate_key(c) for c in rows}
+            rows = rows + [c for k, c in captured.items()
+                           if c.get('status') == 'transferred' and k not in seen]
+        return rows, set()
+    merged = dict(captured or {})
+    covered = {k[0] for k in merged}
+    page = {_candidate_key(c): c for c in rows if isinstance(c, dict)}
+    if len(page) == len(rows) and len(rows) >= 300:
+        covered.update(_overlapping_titles(previous, list(page)))
+    merged.update(page)
+    missing = set(ids) - covered
+    if not missing:
+        return list(merged.values()), set()
+
+    # 不能让大量定向补读串成数分钟。超出预算的只标记未核实。
+    import time
+    deadline = time.monotonic() + 10
+
+    def one(sid):
+        if time.monotonic() >= deadline:
+            return sid, None
+        try:
+            doc = req(_CANDIDATES + '&subscription_id=%d' % sid)
+            part = _rows(doc)
+            if any(not isinstance(c, dict) or c.get('subscription_id') != sid
+                   for c in part) or _window_full(doc, part):
+                return sid, None
+            return sid, part
+        except Exception:
+            return sid, None
+
+    incomplete = set()
+    with ThreadPoolExecutor(max_workers=min(4, len(missing))) as pool:
+        for sid, part in pool.map(one, sorted(missing)):
+            if part is None:
+                incomplete.add(sid)
+            else:
+                merged.update((_candidate_key(c), c) for c in part)
+    return list(merged.values()), incomplete
+
+
 def _candidates_for_subs(params, subs):
-    """候选按订阅过滤拉：每部 limit=50 并行，不拉 300 全量再
+    """小列表按订阅并行读取，大列表先试一次全量再
     本地筛。本体忽略 subscription_id（回他人候选）、子查询
     失败、或某部未被覆盖（零条）时，补拉一次全量合并去重，
     不只剩第一部（准确性优先）。补拉失败保留已拉到的。"""
@@ -7721,6 +7973,19 @@ def _candidates_for_subs(params, subs):
     ids = [s.get('id') for s in subs or [] if s.get('id') is not None]
     if not ids:
         return []
+
+    # 大列表先读一页，完整时不再为每部空候选发请求。仅用于页面。
+    full = None
+    wanted = set(ids)
+    if len(ids) >= 8:
+        try:
+            doc = _page_req(params, _CANDIDATES)
+            full = _rows(doc)
+            if not _window_full(doc, full):
+                return list({_candidate_key(c): c for c in full
+                             if isinstance(c, dict) and c.get('subscription_id') in wanted}.values())
+        except Exception:
+            pass
 
     def one(sid):
         try:
@@ -7749,14 +8014,12 @@ def _candidates_for_subs(params, subs):
     covered = {c.get('subscription_id') for c in out}
     need_full = any(bad for _sid, _rows_, bad in results) \
         or any(sid not in covered for sid in ids)
-    if need_full:
+    if need_full or full is not None:
         try:
-            rows = _rows(_page_req(
-                params,
-                '/api/media/subscriptions/candidates?limit=300'))
+            rows = full if full is not None else _rows(_page_req(params, _CANDIDATES))
             for c in rows:
                 if isinstance(c, dict) \
-                        and c.get('subscription_id') in set(ids) \
+                        and c.get('subscription_id') in wanted \
                         and _candidate_key(c) not in seen:
                     seen.add(_candidate_key(c))
                     out.append(c)
@@ -7865,6 +8128,23 @@ def _list_subs(params, context, light=False):
         _merge_inventory(context, subs, have, episodes, persist=False,
                          params=params, cache_ttl=60, scan_issues=scan_issues,
                          landed=landed)
+    if not light:
+        path = data_dir / 'chase_tmdb.json'
+        try:
+            cached = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            cached = {}
+        batch = {'cache': cached, 'updates': {}, 'misses': set()}
+        context = dict(context or {}, _tmdb_batch=batch)
+        # 后续派生完结和排期共用结果，不让有库存时逐部串行取详情。
+        def warm(sub):
+            try:
+                _tmdb_detail(context, sub, lambda p: _page_req(params, p, timeout=3))
+            except Exception:
+                pass  # 单部详情异常不应阻断其它订阅的展示
+        if not scan_issues and _complete_auto_stop(params):
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                list(pool.map(warm, subs))
     if not light and not scan_issues and _complete_auto_stop(params):
         gaps = _refresh_gaps(context, sub_by_id, episodes, landed, {},
                              lambda path: _page_req(params, path, timeout=3))
@@ -7937,6 +8217,8 @@ def _list_subs(params, context, light=False):
         return s['id'], (None, {})
     with _TPE(max_workers=4) as ex:
         _next_map = dict(ex.map(_next_of, subs))
+    if not light:
+        _merge_tmdb_cache(path, batch['updates'])
     next_eps = {k: v[0] for k, v in _next_map.items()}
     tmdb_details = {k: v[1] for k, v in _next_map.items()}
     try:
@@ -7944,6 +8226,11 @@ def _list_subs(params, context, light=False):
             (data_dir / 'chase_state.json').read_text(encoding='utf-8'))
     except Exception:
         _state_doc = {}
+    if not isinstance(_state_doc, dict):
+        _state_doc = {}
+    _pending = _state_doc.get('pending_checks')
+    if not isinstance(_pending, dict):
+        _pending = {}
     _last_check = _state_doc.get('last_check') if isinstance(
         _state_doc.get('last_check'), dict) else {}
     out = []
@@ -8014,6 +8301,9 @@ def _list_subs(params, context, light=False):
             'interval_minutes': s.get('interval_minutes'),
             'next_check_at': _next_at,
             'next_check_due': _next_due,
+            'pending_sources': [v for k, v in SOURCE_LABELS.items()
+                                if isinstance(_pending.get(str(s['id'])), list)
+                                and k in _pending[str(s['id'])]],
             'next_episode': next_eps.get(s['id']),
             'poster_url': poster, 'targets': targets,
             'pending': pending.get(s['id'], 0),
@@ -8377,7 +8667,7 @@ def _history_items(rows, ledger_rows, body, titles):
     """本体+追更+栖影账本合并一条倒叙时间线，分类标注。"""
     items = []
     for r in rows or []:
-        st = _run_stats(r.get('message'))
+        st = r.get('stats') or _run_stats(r.get('message'))
         if _heartbeat_only_stats(st):
             continue  # 存量未到期心跳记录折叠隐藏，不刷屏
         # 混合存量：真检查记录里剔掉未到期填充备注
@@ -8975,7 +9265,8 @@ def _history(params, context):
         pass
     body.sort(key=lambda b: _parse_at(b.get('started_at')) or 0,
               reverse=True)
-    return {'runs': rows[:30], 'ledger': ledger_rows[:30],
+    return {'runs': [{k: v for k, v in r.items() if k != 'stats'}
+                     for r in rows[:30]], 'ledger': ledger_rows[:30],
             'resource_ledger': _resource_ledger(
                 data_dir, ledger if isinstance(ledger, dict) else {},
                 candidates, hist, titles, movie_ids),
