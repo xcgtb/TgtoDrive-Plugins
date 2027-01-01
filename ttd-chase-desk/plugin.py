@@ -1,6 +1,6 @@
-"""有新集自动转存到所选网盘。"""
+"""多路检索，自动补集追新并转存到所选网盘。"""
 
-__version__ = "2.0.8"
+__version__ = "2.0.9"
 import contextlib
 import fcntl
 import logging
@@ -817,7 +817,7 @@ def _record_quality(context, quality, key, ep, qual, source,
 
 
 def _pool_key(season, info, pts, qual, pref_rank=0, gap=False, offline=False, movie=False):
-    """三路统一排序：补缺口优先于追新、集数优先于画质（高画质
+    """多路统一排序：补缺口优先于追新、集数优先于画质（高画质
     落后集数不选）；同集数按本体洗版画质阶梯（分辨率→动态
     范围杜比/HDR→帧率→色深→音频→编码→体积），再比积分。
     订阅选了 4K/1080P 优先时 pref_rank 排在洗版阶梯前，同集
@@ -5100,7 +5100,7 @@ def _juying_fetch(params, context, subs, req, manual):
 
 
 def _hdhaven_prefetch(params, context, subs, req, manual):
-    """栖影预取：与 Re0/盘搜同轮并行查栖影候选，供四路统一排序
+    """栖影预取：与 Re0/盘搜同轮并行查栖影候选，供多路统一排序
     （补缺口优先、最新集优先、同集高画质优先），避免串行先转付费/旧集。
     只预取到期订阅，子预算/额度口径与 hdhaven_chase 一致并
     先行计数；预取不到返回 {}，由 hdhaven_chase 原路报告。"""
@@ -5355,7 +5355,7 @@ def _wait_body_settle(req, sids, started_at, wait_seconds=90,
 def chase_fix(params, context=None):
     """追更：集数由本体识别；115/光鸭/123 多网盘分别转存、分别去重。
 
-    四路来源 Re0/栖影/盘搜/聚影同轮检索（聚影串行）、汇总排序：补缺口优先、追新其次
+    多路来源 Re0/栖影/盘搜/聚影同轮检索（聚影串行）、汇总排序：补缺口优先、追新其次
     （最新集优先），同集零分/免费优先、其次积分低，来源先后不
     作为判断依据；完结自动停止默认开（从严判定，全集成功转存
     才停），关掉后集齐继续追更洗版。
@@ -5490,7 +5490,7 @@ def chase_fix(params, context=None):
             _not_due_line_by_sid[_sid] = _line
     if not manual and only_sub is None and _not_due_subs:
         # 心跳缺集立即补查：只扫未到期启用订阅，确认中间
-        # 缺集的本轮纳入四路检索转存（积分上限不变），
+        # 缺集的本轮纳入多路检索转存（积分上限不变），
         # 不等间隔；同缺口 30 分钟冷却防每 5 分钟重查。
         _gap_lines, _gap_missing, _gap_triggered = \
             _verify_not_due_missing(
@@ -5854,7 +5854,7 @@ def chase_fix(params, context=None):
             _save_complete(context, complete)
         except Exception:
             pass
-    pool = {}  # (sid,target) -> [候选条目]，四路统一排序
+    pool = {}  # (sid,target) -> [候选条目]，多路统一排序
     # 追更记录详细明细：每部剧每个网盘查了多少候选、最新集、跳过原因、积分
     detail = {}
     for _sid, _sub in subs.items():
@@ -8706,7 +8706,7 @@ def _list_subs(params, context, light=False):
 
 
 def _history_source_lines(msg):
-    """将四路汇总的同一回执还给实际来源，保留各自候选数和同轮多笔转存。"""
+    """将多路汇总的同一回执还给实际来源，保留各自候选数和同轮多笔转存。"""
     import re
     header = re.compile(r'^(Re0|栖影|盘搜|聚影|顺位兜底)·《(.+?)》\s*→\s*(.+?)：(.*)$')
     success = re.compile(r'^(Re0|栖影|盘搜|聚影)已(?:洗版)?(?:转存|离线提交到)')
