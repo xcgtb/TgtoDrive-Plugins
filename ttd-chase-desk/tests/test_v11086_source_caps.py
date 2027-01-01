@@ -54,7 +54,7 @@ def jy_row(price=None, **kw):
 
 class ChaseCase(unittest.TestCase):
     def run_chase(self, params=None, cands=None, jy_rows=None,
-                  sub_cap=10):
+                  sub_cap=10, receipt=None):
         transfers = []
 
         def fake(req, timeout=None):
@@ -72,7 +72,7 @@ class ChaseCase(unittest.TestCase):
             if url.endswith('/resources/transfer'):
                 transfers.append(body)
                 return FakeResp(json.dumps(
-                    {'message': '已转存'}).encode())
+                    receipt or {'message': '已转存'}).encode())
             if url.endswith('/subscriptions'):
                 return FakeResp(json.dumps(
                     {'data': [sub(sub_cap)]}).encode())
@@ -84,7 +84,42 @@ class ChaseCase(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             with mock.patch.object(urllib.request, 'urlopen', fake):
                 msg = plugin.chase_fix(p, {'data_dir': td})
+            ledger = Path(td) / 'juying_ledger.json'
+            self.jy_entries = (list(json.loads(ledger.read_text(encoding='utf-8')).values())
+                               if ledger.exists() else [])
         return msg, transfers
+
+
+class TestMixedSources(ChaseCase):
+    def test_disabled_source_excluded_even_when_free(self):
+        for kind in ('hdhaven', 'juying', 'pansou'):
+            with self.subTest(source=kind):
+                _, calls = self.run_chase({kind + '_enabled': False}, [
+                    re0_cand(0, source=f'plugin:ttd-{kind}:{kind}')])
+                self.assertEqual(calls, [])
+
+    def test_log_uses_matching_source_cap(self):
+        params = {'hdhaven_enabled': True, 're0_max_points': 0,
+                  'hdhaven_max_points': 10}
+        cands = [re0_cand(5, source='plugin:ttd-hdhaven:hdhaven')]
+        msg, calls = self.run_chase(params, cands)
+        self.assertEqual(len(calls), 1)
+        self.assertIn('栖影上限10分', msg)
+        self.assertNotIn('上限0分', msg)
+        params['hdhaven_max_points'] = 0
+        self.assertEqual(self.run_chase(params, cands)[1], [])
+
+    def test_ledger_records_receipt_before_persisting(self):
+        for fields, charged in (({'points_spent': 0}, 0),
+                                ({'data': {'points_spent': 2}}, 2), ({}, None)):
+            with self.subTest(charged=charged):
+                self.run_chase(jy_rows=[jy_row(5)],
+                               receipt={'message': '已转存', **fields})
+                entry, = self.jy_entries
+                self.assertEqual(entry['points_listed'], 5)
+                self.assertEqual(entry['points_charged'], charged)
+                self.assertEqual(entry['charge_confirmed'], charged is not None)
+                self.assertEqual(entry['points'], charged if charged is not None else 5)
 
 
 class TestCapMath(unittest.TestCase):

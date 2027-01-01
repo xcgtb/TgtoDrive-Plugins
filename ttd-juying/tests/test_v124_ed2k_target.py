@@ -39,6 +39,16 @@ class V124(unittest.TestCase):
         values, _ = M._page_public({"ed2k_target": "123"})
         self.assertEqual(values["ed2k_offline_target"], "115")
 
+    def test_explicit_target_with_offline_provider(self):
+        for url, kind in ((ED2K, "ed2k"), ("magnet:?xt=urn:btih:abc", "magnet")):
+            for provider in ("offline", kind, ""):
+                with self.subTest(kind=kind, provider=provider):
+                    r = M.resolve_resource({"url": url, "provider": provider,
+                                            "target_provider": "guangya"}, "transfer", {})
+                    self.assertEqual(r["provider"], "guangya")
+                    self.assertEqual(r["target_provider"], "guangya")
+                    self.assertEqual(r["resource_type"], kind)
+
     def test_resolve_and_map(self):
         ctx = {"params": {"ed2k_target": "123", "ed2k_offline_target": "guangya"}}
         r = M.resolve_resource({"url": ED2K, "provider": "123"}, "transfer", ctx)

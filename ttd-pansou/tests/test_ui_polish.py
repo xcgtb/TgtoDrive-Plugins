@@ -61,9 +61,19 @@ class PansouSidebarPolish(unittest.TestCase):
         self.assertIn("empty.hidden = shown.length > 0", self.js)  # 空状态在 renderItems 统一判，搜索不闪清
         self.assertIn(".ps-empty", self.css)
 
+    def test_transfer_pending_across_filters(self):
+        self.assertLess(self.js.index("searching = true"), self.js.index("await statusPromise"))
+        self.assertLess(self.js.index("itemState[stateKey] = 'pending'"),
+                        self.js.index("await TTD.call('transfer'"))
+        self.assertIn("itemState[stateKey] === 'pending'", self.js)
+        self.assertIn("current.psKey !== stateKey", self.js)
+        self.assertIn("delete itemState[stateKey]", self.js)
+
     def test_transfer_success_locked(self):
-        self.assertIn("btns[0].textContent = '已提交'", self.js)
-        self.assertIn("btns[0].classList.add('done')", self.js)
+        self.assertIn("button.textContent = done ? '已提交'", self.js)
+        self.assertIn("button.classList.toggle('done', done)", self.js)
+        self.assertIn("button.disabled = done || pending", self.js)
+        self.assertIn("paintTransfer(btns[0], stateKey)", self.js)
         done_branch = self.js.split("else { itemState[stateKey] = 'done'")[1]
         done_branch = done_branch.split("} catch")[0]
         self.assertNotIn("disabled = false", done_branch)  # 成功不可重复点

@@ -13,7 +13,7 @@ PLUGIN_MANIFEST = {
     "schema_version": 1,
     "id": "strm-incremental-sync",
     "name": "STRM 增量同步触发",
-    "version": "1.2.19",
+    "version": "1.2.20",
     "description": "触发已保存的手动增量组同步 STRM。",
     "author": "β",
     "timeout": 600,
@@ -291,6 +291,7 @@ def _trigger(base_url, token, provider, group_id, deadline,
 # R11：首轮与合并补跑共享外层统一截止时间（总预算 RUN_BUDGET_SECONDS，
 # 等待上限同样整轮共用），不再各轮重置；预算不足未触发的组持久化，
 # 下一轮排在最前优先续跑，避免末尾组反复被跳过。
+_MAX_RERUNS = 2
 _run_registry = {}
 _run_registry_lock = threading.Lock()
 _pending_memory = {}          # 无 data_dir 时的进程内兜底
@@ -448,10 +449,13 @@ def run(params, context):
     with _run_registry_lock:
         entry = _run_registry.get(key)
         if entry is not None:
+            if not entry["accepting"]:
+                return {"success": False,
+                        "message": "增量同步正在收尾，本次未合并，请稍后重新触发。"}
             entry["pending"] = True
             return {"success": True,
-                    "message": "同网盘已有增量同步正在运行，本次已合并，结束后补跑一次。"}
-        entry = {"pending": False}
+                    "message": "同网盘已有增量同步正在运行，本次已合并，剩余时间足够时补跑。"}
+        entry = {"pending": False, "accepting": True}
         _run_registry[key] = entry
     # R11：外层统一截止，首轮与补跑共享总预算与等待预算
     started = _monotonic()
@@ -469,15 +473,19 @@ def run(params, context):
         _collect_unknown(out, unknown_records)
         reruns = 0
         extra_note = ""
-        while reruns < 2:
+        while reruns < _MAX_RERUNS:
             with _run_registry_lock:
+                # 决定收尾与关闭合并入口必须在同一锁内，避免回执成功但无人补跑。
                 if not entry["pending"]:
+                    entry["accepting"] = False
+                    break
+                if budget_deadline - _monotonic() < BUDGET_RESERVE_SECONDS:
+                    entry["accepting"] = False
+                    extra_note = "合并补跑因剩余时间不足未执行，请稍后重新触发。"
                     break
                 entry["pending"] = False
-            if budget_deadline - _monotonic() < BUDGET_RESERVE_SECONDS:
-                extra_note = "合并补跑因整轮预算已用完未执行，未完成组已记录，下一轮优先续跑。"
-                break
-            reruns += 1
+                reruns += 1
+                entry["accepting"] = reruns < _MAX_RERUNS
             try:
                 out = _run_once(params, context, budget_deadline,
                                 wait_deadline,

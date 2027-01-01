@@ -8,6 +8,7 @@ import json
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
@@ -15,6 +16,27 @@ PLUGIN_PATH = Path(__file__).resolve().parent.parent / "plugin.py"
 spec = importlib.util.spec_from_file_location("strm_incremental", PLUGIN_PATH)
 plugin = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(plugin)
+
+
+class MergeWindowTests(unittest.TestCase):
+    def test_last_rerun_and_summary_do_not_accept_requests(self):
+        replies = []
+        combine = plugin._combine_rounds
+
+        def simulate(params, context, *args, **kwargs):
+            replies.append(plugin.run(params, context)["success"])
+            return {"success": True, "message": "ok", "结果": [
+                {"组ID": 1, "目录": "A", "状态": "已触发", "结果": "成功"}]}
+
+        def summary(*args):
+            replies.append(plugin.run({}, {})["success"])
+            return combine(*args)
+
+        with mock.patch.object(plugin, "_run_once", simulate), \
+                mock.patch.object(plugin, "_combine_rounds", summary):
+            plugin.run({}, {})
+        self.assertEqual(replies, [True, True, False, False])
+        self.assertFalse(plugin._run_registry)
 
 
 class FakeResp:

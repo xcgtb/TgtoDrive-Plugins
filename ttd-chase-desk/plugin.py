@@ -1,6 +1,6 @@
 """多路检索，自动补集追新并转存到所选网盘。"""
 
-__version__ = "2.0.9"
+__version__ = "2.0.10"
 import contextlib
 import fcntl
 import logging
@@ -5876,6 +5876,10 @@ def chase_fix(params, context=None):
         if sid not in subs or not subs[sid].get('enabled'):
             continue
         cand = c.get('candidate') or {}
+        # 本体候选可能来自其他插件。只过滤待提交条目，不影响已转存回执对账。
+        _src_kind = _candidate_source_kind(cand, c)
+        if _src_kind not in _enabled:
+            continue
         info = _movie_info(_cand_episode(c), subs[sid])
         e = info['end']
         _price, _owned, pts = _price_of(cand)
@@ -5907,8 +5911,10 @@ def chase_fix(params, context=None):
             else:
                 st['latest'] = max(st['latest'],
                                    (-1 if _season is None else _season, e))
-            _src_kind = _candidate_source_kind(cand, c)
-            st['sources'].add(SOURCE_LABELS[_src_kind])
+            cap = _candidate_cap(params, _src_kind, subs[sid], rule)
+            label = SOURCE_LABELS[_src_kind]
+            st['sources'].add(label)
+            st.setdefault('caps', {}).setdefault(label, set()).add(cap)
             if _all_segments_blocked(info, _candidate_text(cand),
                                      subs[sid], stopped, auto_stop):
                 _reason(st, '该季已完结已停止'
@@ -5923,8 +5929,6 @@ def chase_fix(params, context=None):
             if kws and not all(k.lower() in (cand.get('remark') or '').lower() for k in kws):
                 _reason(st, '必含关键词不符')
                 continue
-            cap = _candidate_cap(params, _src_kind, subs[sid], rule)
-            st['cap'] = min(st['cap'], cap)
             _qual = _quality_of(cand, _wash_strategy(params, target))
             _kind, _cand_eps, _gaps = _classify_segments(
                 info, _candidate_text(cand), episodes, sid, target,
@@ -6426,6 +6430,10 @@ def chase_fix(params, context=None):
                              % (ent['source_label'], wash_txt, ep_txt,
                                 ent['pts'], exc))
                 continue
+            _charged = _charged_of(r) if isinstance(r, dict) else None
+            if _charged is None and isinstance(r, dict) and \
+                    isinstance(r.get('data'), dict):
+                _charged = _charged_of(r['data'])
             _txt_ent = _candidate_text(ent.get('cand')
                                        or ent.get('row') or {})
             _record_segments(
@@ -6455,11 +6463,9 @@ def chase_fix(params, context=None):
                     'segments': ent['info'].get('segments') or [],
                     'episode': 0 if ent['comp_unknown'] else ent['e'], 'offline': bool(ent.get('offline')),
                     'points_listed': ent.get('quote_pts', ent['pts']),
-                    'points_charged': ent.get('_charged_pts'),
-                    'charge_confirmed': ent.get('_charged_pts') is not None,
-                    'points': (ent['_charged_pts']
-                               if ent.get('_charged_pts') is not None
-                               else ent['pts'])}
+                    'points_charged': _charged,
+                    'charge_confirmed': _charged is not None,
+                    'points': _charged if _charged is not None else ent['pts']}
                 try:
                     _led_path.parent.mkdir(
                         parents=True, exist_ok=True)
@@ -6472,12 +6478,7 @@ def chase_fix(params, context=None):
                 auto_stop=auto_stop)
             msg = r.get('message', '已转存') if isinstance(r, dict) \
                 else '已转存'
-            _charged = _charged_of(r) if isinstance(r, dict) else None
-            if _charged is None and isinstance(r, dict) and \
-                    isinstance(r.get('data'), dict):
-                _charged = _charged_of(r['data'])
-            ent['_charged_pts'] = _charged
-            if ent['kind'] == 'juying' and ent.get('row'):
+            if ent['kind'] == 'juying':
                 _pts_txt = ('%s分（实扣，报价%s分）' % (_charged, ent['pts'])
                             if _charged is not None else
                             '%s分（报价，实扣未确认）' % ent['pts'])
@@ -6527,10 +6528,12 @@ def chase_fix(params, context=None):
                 'have': _have_text(have, sid, target, complete, sub=sub)}
             latest = _latest_text(st, sub)
             src = '、'.join(sorted(st['sources'])) or 'Re0'
-            pts_txt = ('新集候选最低%s分，上限%s分'
-                       % (st['min_pts'], st['cap'])
-                       if st['min_pts'] is not None
-                       else '上限%s分' % st['cap'])
+            caps = st.get('caps') or {'Re0': {st['cap']}}
+            cap_txt = '、'.join(
+                '%s上限%s分' % (label, '/'.join(map(str, sorted(caps[label]))))
+                for label in sorted(caps))
+            pts_txt = (('新集候选最低%s分，' % st['min_pts'])
+                       if st['min_pts'] is not None else '') + cap_txt
             if (sid, target) in transfer_result:
                 result = transfer_result[(sid, target)]
             elif (sid, target) in defer:

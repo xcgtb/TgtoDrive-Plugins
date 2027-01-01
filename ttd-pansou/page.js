@@ -71,7 +71,7 @@
     return 'unknown';
   }
   var kindBtns = Array.from(root.querySelectorAll('#ps-kind button'));
-  var itemState = {};  // url|type -> 已提交，切筛选重渲染保留
+  var itemState = {};  // url|type -> 提交中或已提交，切筛选重渲染保留
   var lastTypes = [];
   var kindFilter = 'all', lastItems = [], lastQuery = '';  // 筛选不记忆，每次进来默认全部
   kindBtns.forEach(function (x) {
@@ -109,6 +109,20 @@
     ta.remove();
     if (!ok) throw new Error('copy failed');
   }
+  function paintTransfer(button, stateKey) {
+    var done = itemState[stateKey] === 'done';
+    var pending = itemState[stateKey] === 'pending';
+    button.disabled = done || pending;
+    button.textContent = done ? '已提交' : pending ? '提交中…' : '转存';
+    button.classList.toggle('done', done);
+  }
+  function syncTransfer(stateKey) {
+    // 筛选和重搜会重建按钮，按资源标识同步当前列表中的所有副本。
+    list.querySelectorAll('.ps-btns .primary').forEach(function (current) {
+      if (current.psKey !== stateKey) return;
+      paintTransfer(current, stateKey);
+    });
+  }
   function renderItems() {
     var shown = kindFilter === 'all' ? lastItems : lastItems.filter(function (it) { return it._kind === kindFilter; });
     list.innerHTML = '';
@@ -123,28 +137,32 @@
       var tags = [it.type_label].concat((it.source_tags || []).slice(0, 4));
       if (it.size) tags.push(it.size);
       tags = tags.filter(function (x, i) { return x && tags.indexOf(x) === i; });
-      el.innerHTML = '<div class="ps-title" title="' + esc(it.title) + '">' + esc(it.title) + '</div>' +
+      el.innerHTML = '<div class="ps-title">' + esc(it.title) + '</div>' +
         '<div class="ps-tags">' + tags.map(function (t) { return '<span class="ps-tag">' + esc(t) + '</span>'; }).join('') +
         (it.collection ? '<span class="ps-tag warn">合集大包</span>' : '') + '<span class="ps-tag kind">' + KIND_LABEL[it._kind] + '</span>' + '</div>' +
         '<div class="ps-meta">' + esc([it.sharer, (it.published_at || '').slice(0, 10)].filter(Boolean).join(' · ')) + '</div>' +
         '<div class="ps-btns"><button type="button" class="primary">转存</button><button type="button">复制链接</button></div>';
+      el.querySelector('.ps-title').title = it.title || '';
       var btns = el.querySelectorAll('button');
       var stateKey = it.url + '|' + it.type;
-      if (itemState[stateKey] === 'done') {
-        btns[0].textContent = '已提交'; btns[0].disabled = true; btns[0].classList.add('done');
-      }
+      btns[0].psKey = stateKey;
+      paintTransfer(btns[0], stateKey);
       btns[0].addEventListener('click', async function () {
-        if (btns[0].disabled) return;
-        btns[0].disabled = true; btns[0].textContent = '提交中…';
+        if (btns[0].disabled || itemState[stateKey]) return;
+        itemState[stateKey] = 'pending';
+        syncTransfer(stateKey);
         try {
           var rr = await TTD.call('transfer', { url: it.url, type: it.type, password: it.password || '' });
-          TTD.notify(rr.error || rr.message || '已提交转存', rr.error ? 'error' : 'success');
-          if (rr.error) { btns[0].textContent = '转存'; btns[0].disabled = false; }
-          else { itemState[stateKey] = 'done'; btns[0].textContent = '已提交'; btns[0].classList.add('done'); }
+          if (rr.error) { delete itemState[stateKey]; }
+          else { itemState[stateKey] = 'done'; }
         } catch (e) {
+          delete itemState[stateKey];
           TTD.notify(e.message, 'error');
-          btns[0].textContent = '转存'; btns[0].disabled = false;
+          return;
+        } finally {
+          syncTransfer(stateKey);
         }
+        TTD.notify(rr.error || rr.message || '已提交转存', rr.error ? 'error' : 'success');
       });
       var copyTimer = null;
       btns[1].addEventListener('click', function () {
@@ -209,10 +227,10 @@
   async function search() {
     if (searching) return;
     var q = kw.value.trim(); if (!q) { status.textContent = '先输入关键词'; kw.focus(); return; }
+    searching = true;
     await statusPromise;
     var types = shownTypes();
-    if (!types.length) { status.textContent = '来源都关了，到右上角设置打开需要的来源再搜。'; return; }
-    searching = true;
+    if (!types.length) { searching = false; status.textContent = '来源都关了，到右上角设置打开需要的来源再搜。'; return; }
     go.disabled = true; go.classList.add('loading'); go.textContent = '搜索中…';
     status.textContent = '搜索中…（' + typeLabels(types) + '）'; pushRecent(q);
     try {

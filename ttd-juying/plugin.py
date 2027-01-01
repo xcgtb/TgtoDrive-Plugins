@@ -1824,10 +1824,11 @@ def resolve_resource(item, action, context):
             _require_key(params, context)
         raise RuntimeError("资源链接缺失，重新检索再转存。")
     if MAGNET_RE.match(url) or ED2K_RE.match(url):
-        provider = _canonical_provider(
-            item.get("provider") or item.get("target_provider"))
-        if provider not in ("115", "guangya", "123") or (
-                ED2K_RE.match(url) and provider == "123"):
+        targets = ("115", "guangya") if ED2K_RE.match(url) else ("115", "guangya", "123")
+        provider = _canonical_provider(item.get("provider"))
+        if provider not in targets:
+            provider = _canonical_provider(item.get("target_provider"))
+        if provider not in targets:
             provider = _offline_target(
                 params, typ="ed2k" if ED2K_RE.match(url) else "magnet")
         kind = "ed2k" if ED2K_RE.match(url) else "magnet"
