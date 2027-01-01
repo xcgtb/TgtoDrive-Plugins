@@ -28,7 +28,7 @@ class PansouSidebarPolish(unittest.TestCase):
     def test_no_select_all_and_no_prefs_memory(self):
         self.assertNotIn('id="ps-all"', self.html)
         self.assertNotIn('id="ps-invert"', self.html)
-        self.assertNotIn("全选", self.html)
+        self.assertNotIn("全选", self.html.split('id="ps-types"')[1].split("</div>")[0])
         self.assertNotIn("反选", self.html)
         # 来源不再本地记忆/恢复，只清旧版记忆键
         self.assertIn("localStorage.removeItem('ttd-pansou-prefs-v1')", self.js)
@@ -72,11 +72,10 @@ class PansouSidebarPolish(unittest.TestCase):
     def test_transfer_success_locked(self):
         self.assertIn("button.textContent = done ? '已提交'", self.js)
         self.assertIn("button.classList.toggle('done', done)", self.js)
-        self.assertIn("button.disabled = done || pending", self.js)
+        self.assertIn("button.disabled = done || pending || uncertain", self.js)
         self.assertIn("paintTransfer(btns[0], stateKey)", self.js)
-        done_branch = self.js.split("else { itemState[stateKey] = 'done'")[1]
-        done_branch = done_branch.split("} catch")[0]
-        self.assertNotIn("disabled = false", done_branch)  # 成功不可重复点
+        self.assertIn("itemState[stateKey] = 'done'", self.js)
+        self.assertIn("itemState[stateKey] = 'unknown'", self.js)
         self.assertIn(".ps-btns .primary.done", self.css)
 
     def test_copy_short_feedback(self):

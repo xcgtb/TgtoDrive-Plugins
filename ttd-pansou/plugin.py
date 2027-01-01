@@ -1,7 +1,7 @@
 import json, os, re, urllib.error, urllib.parse, urllib.request
 from datetime import datetime
 
-VERSION = "0.2.30"
+VERSION = "0.2.31"
 DEFAULT_BASE = "https://pansou.259952.xyz"
 TYPE_LABEL = {"115": "115", "123": "123", "guangya": "光鸭", "magnet": "磁力", "ed2k": "ED2K"}
 SHARE_TYPES = ("115", "123", "guangya")
@@ -142,13 +142,16 @@ def _dedup_key(url, typ=None):
 
 _FAIL_WORDS = {"error", "fail", "failed", "failure", "denied", "rejected"}
 
+_UNKNOWN_RECEIPT = "转存回执无法确认，请到本体核对后再重试，避免重复提交"
+
+
 def _receipt_error(data):
     """本体转存回执判失败（与增量/聚影明确失败同口径，失败优先）：
     外层与 data 内层的 success/ok/state=false、error 非空、
     code/status 非成功都算失败，哪怕同时带 data/success=true；
     认不出成功标志时返回待核对提示，不误报已提交。成功返回 None。"""
     if not isinstance(data, dict):
-        return "转存回执无法确认，请到本体核对后再重试，避免重复提交"
+        return _UNKNOWN_RECEIPT
     layers = [data]
     if isinstance(data.get("data"), dict):
         layers.append(data["data"])
@@ -193,7 +196,7 @@ def _receipt_error(data):
             if value in ("ok", "success", "succeeded") or (
                     value.isdecimal() and (int(value) == 0 or 200 <= int(value) < 300)):
                 return None
-    return "转存回执无法确认，请到本体核对后再重试，避免重复提交"
+    return _UNKNOWN_RECEIPT
 
 def _fetch(params, kw, wanted=None, context=None):
     types = _types(params, wanted)
@@ -392,6 +395,8 @@ def handle_page_action(action, payload, context):
                     it["password"] = _code
                 else:
                     it.pop("password", None)
+            # 页面重搜沿用后端去重规则，磁力附带不同 tracker 也视为同一资源。
+            it["transfer_key"] = _dedup_key(it.get("url"), it["type"])
         return {"items": items, "kw": kw, "types": effective,
                 "token_saved": bool((params.get("token") or "").strip()),
                 "base": _resolve_base(params, context)}
@@ -434,12 +439,14 @@ def handle_page_action(action, payload, context):
                     msg = raw if isinstance(raw, str) else str(raw)
             except Exception:
                 pass
+            if e.code >= 500 or e.code == 408:
+                return {"error": msg or _UNKNOWN_RECEIPT, "uncertain": True}
             return {"error": msg or "转存失败：本体返回 HTTP %s，请核对令牌后重试" % e.code}
         except Exception:
             # 超时/断连/非 JSON：可能已提交，结果未知，不误报成功也不盲目重试
-            return {"error": "转存回执无法确认，请到本体核对后再重试，避免重复提交"}
+            return {"error": _UNKNOWN_RECEIPT, "uncertain": True}
         err = _receipt_error(data)
         if err:
-            return {"error": err}
+            return {"error": err, "uncertain": err == _UNKNOWN_RECEIPT}
         return {"ok": True, "message": "已提交转存"}
     raise ValueError("未知页面动作：" + str(action))

@@ -12,7 +12,21 @@
       <button type="button" data-k="all" class="on" aria-pressed="true">全部</button><button type="button" data-k="movie" aria-pressed="false">电影</button><button type="button" data-k="tv" aria-pressed="false">剧集</button><button type="button" data-k="unknown" aria-pressed="false">未分类</button>
     </div>
   </div>
-  <p id="ps-status" role="status">输入关键词开始搜索</p>
+  <div class="ps-result-head">
+    <p id="ps-status" role="status">输入关键词开始搜索</p>
+    <button type="button" id="ps-multi" hidden>多选</button>
+  </div>
+  <section id="ps-batch" aria-label="批量转存" hidden>
+    <div class="ps-tools">
+      <label id="ps-select-label"><input id="ps-select-visible" type="checkbox">全选当前</label>
+      <span id="ps-progress" role="status" hidden></span>
+      <button type="button" id="ps-exit">取消</button>
+      <button type="button" id="ps-submit" disabled>转存</button>
+    </div>
+    <div id="ps-more" hidden></div>
+    <ol id="ps-preview" hidden></ol>
+  </section>
+  <p id="ps-summary" role="status" hidden></p>
   <div id="ps-home">
     <section class="ps-card" id="ps-recent-card" hidden>
       <div class="ps-card-head"><h2>最近搜索</h2><button id="ps-recent-clear" type="button">清空</button></div>
@@ -22,7 +36,7 @@
       <div class="ps-card-head"><h2>使用说明</h2></div>
       <ol class="ps-steps">
         <li>来源在右上角设置里开关：需要的打开，不需要的关掉。</li>
-        <li>点转存由本体执行，复制链接可粘贴到网盘。</li>
+        <li>单条可直接转存或复制链接。点「多选」勾选资源，核对列表后批量转存。</li>
       </ol>
     </section>
   </div>

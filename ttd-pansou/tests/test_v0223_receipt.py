@@ -44,6 +44,17 @@ def test_non_json_receipt_unknown_not_success(monkeypatch):
     assert "无法确认" in out["error"] and not out.get("ok")
 
 
+def test_uncertain_distinct_from_confirmed_failure(monkeypatch):
+    for receipt in ({}, {"data": {}}, None):
+        assert _transfer(monkeypatch, receipt).get("uncertain") is True
+    for status in (408, 502, 504):
+        def error(req):
+            return urllib.error.HTTPError(req.full_url, status, "timeout", {}, io.BytesIO(b"{}"))
+        assert _transfer(monkeypatch, exc=error)["uncertain"] is True
+    out = _transfer(monkeypatch, {"ok": False, "message": "拒绝"})
+    assert out["error"] == "拒绝" and not out.get("uncertain")
+
+
 def test_success_receipt_still_ok(monkeypatch):
     for receipt in ({"success": True, "data": {"id": 1}},
                     {"code": 0, "data": {}}, {"status": "ok"}):

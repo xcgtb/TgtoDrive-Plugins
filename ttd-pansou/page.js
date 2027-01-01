@@ -71,7 +71,7 @@
     return 'unknown';
   }
   var kindBtns = Array.from(root.querySelectorAll('#ps-kind button'));
-  var itemState = {};  // url|type -> 提交中或已提交，切筛选重渲染保留
+  var itemState = Object.create(null);  // 资源标识和类型，切筛选和重搜时保留
   var lastTypes = [];
   var kindFilter = 'all', lastItems = [], lastQuery = '';  // 筛选不记忆，每次进来默认全部
   kindBtns.forEach(function (x) {
@@ -109,11 +109,136 @@
     ta.remove();
     if (!ok) throw new Error('copy failed');
   }
+  var multi = root.querySelector('#ps-multi'), batch = root.querySelector('#ps-batch'),
+      pickAll = root.querySelector('#ps-select-visible'), exit = root.querySelector('#ps-exit'),
+      submit = root.querySelector('#ps-submit'), more = root.querySelector('#ps-more'),
+      progress = root.querySelector('#ps-progress'), preview = root.querySelector('#ps-preview'),
+      summary = root.querySelector('#ps-summary');
+  var mode = 'single', selected = new Map(), failures = new Map(), stopRequested = false;
+  function keyOf(it) { return (it.transfer_key || it.url) + '|' + it.type; }
+  function visibleItems() {
+    return kindFilter === 'all' ? lastItems : lastItems.filter(function (it) { return it._kind === kindFilter; });
+  }
+  function available() { return visibleItems().filter(function (it) { return !itemState[keyOf(it)]; }); }
+  function destination(it) {
+    return it.type === 'magnet' || it.type === 'ed2k' ? '离线到 115' : TYPE_LABEL[it.type] || it.type;
+  }
+  function paintBatch() {
+    var choosing = mode === 'choose', reviewing = mode === 'review', running = mode === 'running';
+    multi.hidden = mode !== 'single' || !lastItems.length;
+    multi.disabled = searching || Object.values(itemState).includes('pending') ||
+      !lastItems.some(function (it) { return !itemState[keyOf(it)]; });
+    batch.hidden = mode === 'single';
+    if (batch.hidden) return;
+    pickAll.parentElement.hidden = !choosing;
+    progress.hidden = choosing;
+    preview.hidden = !reviewing;
+    // 确认键移到清单下方，避免连点直接提交。
+    if (reviewing) batch.appendChild(submit);
+    else if (choosing) exit.parentElement.appendChild(submit);
+    exit.textContent = running ? (stopRequested ? '停止中…' : '停止') : reviewing ? '返回' : '取消';
+    exit.disabled = running && stopRequested;
+    submit.hidden = running;
+    submit.disabled = !selected.size;
+    submit.textContent = reviewing ? '确认转存' : '转存（' + selected.size + '）';
+    if (choosing) {
+      var keys = new Set(available().map(keyOf)), count = 0;
+      keys.forEach(function (key) { if (selected.has(key)) count++; });
+      pickAll.checked = count > 0 && count === keys.size;
+      pickAll.indeterminate = count > 0 && count < keys.size;
+      pickAll.disabled = !keys.size;
+      var outside = selected.size - count;
+      more.textContent = outside ? '含其他分类已选 ' + outside + ' 条' : '';
+    } else if (reviewing) {
+      progress.textContent = '核对 ' + selected.size + ' 条资源';
+      more.textContent = '将按下列顺序提交，请保持页面打开。';
+    }
+    more.hidden = !more.textContent;
+  }
+  function changeMode(next) {
+    mode = next;
+    go.disabled = kw.disabled = clear.disabled = mode !== 'single';
+    kindBtns.forEach(function (b) { b.disabled = mode === 'review' || mode === 'running'; });
+    if (mode === 'single') {
+      selected.clear();
+      preview.textContent = '';
+    }
+    renderItems();
+  }
+  multi.addEventListener('click', function () {
+    if (multi.disabled || searching || mode !== 'single') return;
+    summary.hidden = true;
+    changeMode('choose');
+  });
+  pickAll.addEventListener('change', function () {
+    if (mode !== 'choose') return;
+    available().forEach(function (it) {
+      if (pickAll.checked) selected.set(keyOf(it), it);
+      else selected.delete(keyOf(it));
+    });
+    paintSelection();
+  });
+  function paintSelection() {
+    list.querySelectorAll('.ps-pick').forEach(function (box) {
+      box.checked = selected.has(box.psKey);
+      box.closest('.ps-item').classList.toggle('picked', box.checked);
+    });
+    paintBatch();
+  }
+  exit.addEventListener('click', function () {
+    if (mode === 'running') {
+      stopRequested = true;
+      more.textContent = '当前请求结束后停止，已提交的任务会继续执行。';
+      paintBatch();
+    } else changeMode(mode === 'review' ? 'choose' : 'single');
+  });
+  submit.addEventListener('click', function () {
+    if (!selected.size) return;
+    if (mode === 'choose') {
+      preview.textContent = '';
+      selected.forEach(function (it) {
+        var row = document.createElement('li');
+        row.textContent = destination(it) + ' · ' + (it.collection ? '合集大包 · ' : '') + it.title;
+        preview.appendChild(row);
+      });
+      changeMode('review');
+      preview.scrollTop = 0;
+    } else if (mode === 'review') runBatch();
+  });
+  async function runBatch() {
+    var queue = Array.from(selected.values()), done = 0, failed = 0, unknown = 0;
+    stopRequested = false;
+    changeMode('running');
+    try {
+      for (var i = 0; i < queue.length && !stopRequested; i++) {
+        var it = queue[i];
+        progress.textContent = '正在提交 ' + (i + 1) + ' / ' + queue.length;
+        more.textContent = destination(it) + ' · ' + it.title;
+        more.hidden = false;
+        var result = await transfer(it);
+        if (result.uncertain) unknown++;
+        else if (result.error) failed++;
+        else done++;
+      }
+    } finally {
+      var left = queue.length - done - failed - unknown;
+      summary.textContent = ['已提交 ' + done + ' 条', failed && '失败 ' + failed + ' 条',
+        unknown && '待核对 ' + unknown + ' 条', left && '未提交 ' + left + ' 条'].filter(Boolean).join(' · ') +
+        (unknown ? '。请先在本体核对待确认的任务。' : '');
+      summary.hidden = false;
+      changeMode('single');
+      summary.scrollIntoView({ block: 'nearest' });
+    }
+  }
   function paintTransfer(button, stateKey) {
     var done = itemState[stateKey] === 'done';
     var pending = itemState[stateKey] === 'pending';
-    button.disabled = done || pending;
-    button.textContent = done ? '已提交' : pending ? '提交中…' : '转存';
+    var uncertain = itemState[stateKey] === 'unknown';
+    button.disabled = done || pending || uncertain;
+    button.textContent = done ? '已提交' : pending ? '提交中…' : uncertain ? '待核对' : '转存';
+    var note = button.closest('.ps-item').querySelector('.ps-error');
+    note.textContent = failures.get(stateKey) || '';
+    note.hidden = !note.textContent;
     button.classList.toggle('done', done);
   }
   function syncTransfer(stateKey) {
@@ -121,10 +246,41 @@
     list.querySelectorAll('.ps-btns .primary').forEach(function (current) {
       if (current.psKey !== stateKey) return;
       paintTransfer(current, stateKey);
+      if (mode === 'running') {
+        var card = current.closest('.ps-item');
+        var box = card.querySelector('.ps-pick');
+        if (box) box.hidden = true;
+        card.classList.remove('selectable', 'picked');
+        current.parentElement.hidden = false;
+        current.disabled = true;
+      }
     });
   }
+  async function transfer(it) {
+    var stateKey = keyOf(it);
+    if (itemState[stateKey]) return { error: '该资源已在处理中' };
+    itemState[stateKey] = 'pending';
+    failures.delete(stateKey);
+    syncTransfer(stateKey);
+    paintBatch();
+    var rr;
+    try {
+      rr = await TTD.call('transfer', { url: it.url, type: it.type, password: it.password || '' });
+    } catch (e) {
+      rr = { error: e.message || '请求中断', uncertain: true };
+    }
+    if (!rr || (!rr.error && rr.ok !== true)) rr = { error: '回执无法确认', uncertain: true };
+    if (rr.error || rr.uncertain) {
+      if (rr.uncertain) itemState[stateKey] = 'unknown';
+      else delete itemState[stateKey];
+      failures.set(stateKey, (rr.uncertain ? '请在本体核对 · ' : '') + (rr.error || '回执无法确认'));
+    } else { itemState[stateKey] = 'done'; }
+    syncTransfer(stateKey);
+    paintBatch();
+    return rr;
+  }
   function renderItems() {
-    var shown = kindFilter === 'all' ? lastItems : lastItems.filter(function (it) { return it._kind === kindFilter; });
+    var shown = visibleItems();
     list.innerHTML = '';
     if (lastItems.length) status.textContent = '「' + lastQuery + '」共 ' + lastItems.length + ' 条' +
       (lastTypes.length ? '（' + typeLabels(lastTypes) + '）' : '') +
@@ -144,24 +300,34 @@
         '<div class="ps-btns"><button type="button" class="primary">转存</button><button type="button">复制链接</button></div>';
       el.querySelector('.ps-title').title = it.title || '';
       var btns = el.querySelectorAll('button');
-      var stateKey = it.url + '|' + it.type;
+      var stateKey = keyOf(it);
+      el.insertAdjacentHTML('beforeend', '<div class="ps-error" hidden></div>');
       btns[0].psKey = stateKey;
       paintTransfer(btns[0], stateKey);
+      if (mode !== 'single' && !itemState[stateKey]) {
+        el.querySelector('.ps-btns').hidden = true;
+        var box = document.createElement('input');
+        box.type = 'checkbox';
+        box.className = 'ps-pick';
+        box.psKey = stateKey;
+        box.disabled = mode !== 'choose';
+        box.setAttribute('aria-label', '选择 ' + it.title);
+        el.prepend(box);
+        el.classList.add('selectable');
+        el.addEventListener('click', function (e) {
+          if (e.target !== box && !box.disabled) box.click();
+        });
+        box.addEventListener('change', function () {
+          if (mode !== 'choose') return;
+          if (box.checked) selected.set(stateKey, it);
+          else selected.delete(stateKey);
+          paintSelection();
+        });
+      }
       btns[0].addEventListener('click', async function () {
-        if (btns[0].disabled || itemState[stateKey]) return;
-        itemState[stateKey] = 'pending';
-        syncTransfer(stateKey);
-        try {
-          var rr = await TTD.call('transfer', { url: it.url, type: it.type, password: it.password || '' });
-          if (rr.error) { delete itemState[stateKey]; }
-          else { itemState[stateKey] = 'done'; }
-        } catch (e) {
-          delete itemState[stateKey];
-          TTD.notify(e.message, 'error');
-          return;
-        } finally {
-          syncTransfer(stateKey);
-        }
+        if (mode !== 'single' || btns[0].disabled || itemState[stateKey]) return;
+        summary.hidden = true;
+        var rr = await transfer(it);
         TTD.notify(rr.error || rr.message || '已提交转存', rr.error ? 'error' : 'success');
       });
       var copyTimer = null;
@@ -182,6 +348,7 @@
       });
       list.appendChild(el);
     });
+    paintSelection();
   }
   // 首页填充：最近搜索（本地记忆）+ 使用说明，搜出结果后收起
   var home = root.querySelector('#ps-home'),
@@ -226,11 +393,13 @@
   var searching = false;
   async function search() {
     if (searching) return;
+    if (mode !== 'single') return;
     var q = kw.value.trim(); if (!q) { status.textContent = '先输入关键词'; kw.focus(); return; }
     searching = true;
+    multi.disabled = true;
     await statusPromise;
     var types = shownTypes();
-    if (!types.length) { searching = false; status.textContent = '来源都关了，到右上角设置打开需要的来源再搜。'; return; }
+    if (!types.length) { searching = false; paintBatch(); status.textContent = '来源都关了，到右上角设置打开需要的来源再搜。'; return; }
     go.disabled = true; go.classList.add('loading'); go.textContent = '搜索中…';
     status.textContent = '搜索中…（' + typeLabels(types) + '）'; pushRecent(q);
     try {
@@ -239,6 +408,7 @@
       if (r.error) { status.textContent = r.error; }
       else {
         var items = r.items || [];
+        summary.hidden = true;
         lastItems = items; lastQuery = q; lastTypes = r.types || types;
         items.forEach(function (it) { it._kind = classify(it.title); });
         updateKindCounts();
@@ -248,6 +418,7 @@
       }
     } catch (e) { status.textContent = '搜索失败：' + e.message; }
     searching = false;
+    paintBatch();
     go.disabled = false; go.classList.remove('loading'); go.textContent = '搜索';
   }
   go.addEventListener('click', search);
