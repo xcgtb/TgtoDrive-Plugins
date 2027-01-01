@@ -52,7 +52,7 @@ def test_utility_token_explicit_sidebar_hidden():
         assert merged["enabled"] is False
         assert merged["hdhaven_global_max_points"] == 0
     css = (root / "page.css").read_text()
-    assert ".cd-save-bar" in css and "position:fixed" in css  # v1.10.67 悬浮保存条
+    assert ".cd-save-bar{position:static" in css  # 表单内保存区
 
 if __name__ == "__main__":
     test_version(); test_expand_state_kept_across_refresh()

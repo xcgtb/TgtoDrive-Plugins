@@ -1,6 +1,8 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.39"
-LOGIC_VERSION = "0.3.39-transit-nonblocking"  # 中转不卡整轮+单轮预算，旧判定缓存失效重判
+__version__ = "0.3.40"
+LOGIC_VERSION = __version__ + "-transit-nonblocking"  # 中转不卡整轮+单轮预算，旧判定缓存失效重判
+# v0.3.40 仅调整页面，保留上一版未过期且指纹、开关仍匹配的判定。
+COMPATIBLE_JUDGMENTS = (LOGIC_VERSION, "0.3.39-transit-nonblocking") if __version__ == "0.3.40" else (LOGIC_VERSION,)
 import copy, fcntl, glob, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -3545,7 +3547,7 @@ def run(params, context):
         formal.setdefault("judge_cache",{})
         queued_ok = sum(1 for c in formal["judge_cache"].values()
                         if c.get("result")=="ok"
-                        and c.get("logic_version")==LOGIC_VERSION
+                        and c.get("logic_version") in COMPATIBLE_JUDGMENTS
                         and time.time()-(c.get("judged_at") or 0) < OK_CACHE_TTL)
         msg = "记录%d条，已放行%d，排队放行%d，缓存%d，已清本地%d、115无视频%d，Emby待通知%d。上次：%s" % (
             len(formal["records"]), len(formal.get("released",{})), queued_ok, len(formal["judge_cache"]),
@@ -4085,7 +4087,7 @@ def _run_check(params, context, ctx):
             continue
         c=cache.get(u["fid"])
         if (not c or c.get("fp")!=u["fp"]
-                or c.get("logic_version")!=LOGIC_VERSION
+                or c.get("logic_version") not in COMPATIBLE_JUDGMENTS
                 or c.get("check_completeness")!=check_comp
                 or c.get("cleanup_enabled")!=cleanup
                 or c.get("quality_wash")!=(params.get("quality_wash") is not False)):

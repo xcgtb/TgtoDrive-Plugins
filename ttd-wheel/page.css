@@ -131,3 +131,11 @@ html,body{margin:0;padding:0;width:100%;max-width:none;background:transparent}
 .tw-actions .tw-btn{color:#461529;background:linear-gradient(120deg,#ffcf9b,#ff9697);border:0;box-shadow:0 6px 22px #fc6b7324;min-height:42px}
 .tw-settings .tw-btn{min-height:40px}
 .tw-hist div,.tw-detail{overflow-wrap:anywhere}
+
+/* 桌面宽屏：内容居中，窄侧栏沿用原布局。 */
+@media(min-width:760px){
+  .tw-scope{padding:clamp(16px,3vh,32px) 20px 64px}
+  .tw-wrap{width:min(100%,clamp(420px,calc(100dvh - 260px),780px));margin-inline:auto}
+  .tw-actions,.tw-settings,.tw-detail,.tw-hist{width:100%;max-width:780px;margin-inline:auto}
+  .tw-actions{justify-content:center;gap:16px}
+}

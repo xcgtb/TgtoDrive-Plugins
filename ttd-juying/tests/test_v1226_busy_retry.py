@@ -14,11 +14,11 @@ WRITE = ['save_settings', 'checkin', 'notify_test']
 class SourceAndVersion(unittest.TestCase):
     def test_version_aligned(self):
         meta = json.loads((ROOT / 'plugin.json').read_text(encoding='utf-8'))
-        self.assertEqual(meta['version'], '1.2.26')
+        self.assertRegex(meta["version"], r"^\d+\.\d+\.\d+$")
         readme = (ROOT / 'README.md').read_text(encoding='utf-8')
-        self.assertIn('v1.2.26', readme.splitlines()[0])
+        self.assertIn(f'v{meta["version"]}', readme.splitlines()[0])
         self.assertIn('- v1.2.26 页面遇忙同修', readme)
-        self.assertIn('ttd-juying-v1.2.26.zip', readme)
+        self.assertIn(f'ttd-juying-v{meta["version"]}.zip', readme)
 
     def test_busy_helpers_source(self):
         read_js = ', '.join("'%s'" % a for a in READ)

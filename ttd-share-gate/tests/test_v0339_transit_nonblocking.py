@@ -70,11 +70,11 @@ class TestTransitNonBlocking(GateTest):
     def test_version_aligned(self):
         meta = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertEqual(meta["version"], "0.3.39")
-        self.assertIn("v0.3.39", readme.splitlines()[0])
+        self.assertRegex(meta["version"], r"^\d+\.\d+\.\d+$")
+        self.assertIn(f'v{meta["version"]}', readme.splitlines()[0])
         self.assertIn("- v0.3.39 中转一项不卡整轮", readme)
         src = (ROOT / "plugin.py").read_text(encoding="utf-8")
-        self.assertIn('__version__ = "0.3.39"', src)
+        self.assertIn(f'__version__ = "{meta["version"]}"', src)
 
 
 if __name__ == "__main__":

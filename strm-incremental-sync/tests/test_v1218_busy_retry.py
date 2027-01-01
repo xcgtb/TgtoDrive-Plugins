@@ -14,13 +14,14 @@ WRITE = ['save_settings', 'run_now']
 class SourceAndVersion(unittest.TestCase):
     def test_version_aligned(self):
         meta = json.loads((ROOT / 'plugin.json').read_text(encoding='utf-8'))
-        self.assertEqual(meta['version'], '1.2.18')
+        self.assertRegex(meta["version"], r"^\d+\.\d+\.\d+$")
         readme = (ROOT / 'README.md').read_text(encoding='utf-8')
-        self.assertIn('v1.2.18', readme.splitlines()[0])
+        self.assertIn(f'v{meta["version"]}', readme.splitlines()[0])
         self.assertIn('- v1.2.18 页面遇忙同修', readme)
         src = (ROOT / 'plugin.py').read_text(encoding='utf-8')
-        self.assertIn('"version": "1.2.18"', src)  # 内嵌 manifest 同步
-        self.assertIn('strm-incremental-sync-v1.2.18.zip', readme)
+        version = meta["version"]
+        self.assertIn(f'"version": "{version}"', src)  # 内嵌 manifest 同步
+        self.assertIn(f'strm-incremental-sync-v{meta["version"]}.zip', readme)
 
     def test_busy_helpers_source(self):
         read_js = ', '.join("'%s'" % a for a in READ)

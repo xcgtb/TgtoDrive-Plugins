@@ -106,3 +106,11 @@ box-shadow:0 8px 24px rgba(0,0,0,.25)}
 .sp-rec{padding:12px 0;overflow-wrap:anywhere;word-break:normal}
 .sp-rec b{color:color-mix(in srgb,#df8429 65%,var(--ttd-text))}
 @media(max-width:759px){.sp-btns{bottom:calc(80px + env(safe-area-inset-bottom,0px))}}
+
+/* 桌面宽屏：内容居中，窄侧栏沿用原布局。 */
+@media(min-width:760px){
+  .sp{max-width:1240px;margin-inline:auto}
+  .sp-card{align-items:start;gap:12px 24px}
+  .sp-card>*{min-width:0}
+  .sp-btns{justify-content:flex-end;gap:12px}
+}

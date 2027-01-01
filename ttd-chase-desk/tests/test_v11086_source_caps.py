@@ -312,7 +312,7 @@ class TestFrontendAlignment(unittest.TestCase):
         self.assertIn('跟随洗版策略', js)
         self.assertNotIn('保留原设置', js)
         self.assertIn('cd-save-bar', js)
-        self.assertIn('saveBar.hidden=(snap()===savedSnap)', js)
+        self.assertIn('const dirty = snap() !== savedSnap', js)
         meta = json.loads((ROOT / 'plugin.json').read_text(
             encoding='utf-8'))
         self.assertEqual(plugin.__version__, meta['version'])

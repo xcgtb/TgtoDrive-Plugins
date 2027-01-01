@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "2.0.4"
+__version__ = "2.0.5"
 import contextlib
 import fcntl
 import logging
@@ -1958,8 +1958,8 @@ def _tmdb_season_counts(detail):
     for ent in detail.get('seasons') or []:
         if not isinstance(ent, dict):
             continue
-        season = _ep_int(ent.get('season_number'), 999)
-        count = _ep_int(ent.get('episode_count'))
+        season = _ep_int(ent.get('season_number', ent.get('seasonNumber')), 999)
+        count = _ep_int(ent.get('episode_count', ent.get('episodeCount')))
         if season and count:
             out[season] = count
     return out
@@ -2102,7 +2102,7 @@ def _tmdb_air_age_hours(detail, today=None):
             return (now - air).total_seconds() / 3600
         air = datetime.date.fromisoformat(air_raw[:10])
         if today is None:
-            now = datetime.datetime.now()
+            now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
             return ((now.date() - air).days * 24
                     + now.hour + now.minute / 60 - 24)
         if isinstance(today, datetime.datetime):
@@ -2135,9 +2135,9 @@ def _tmdb_true_finished(detail, season=None, count=None, today=None):
         try:
             _today = today if isinstance(today, datetime.date) \
                 else datetime.date.fromisoformat(str(today)[:10]) \
-                if today else datetime.date.today()
+                if today else datetime.date.fromisoformat(_today_cst())
         except Exception:
-            _today = datetime.date.today()
+            _today = datetime.date.fromisoformat(_today_cst())
         if nxt['air_date'] >= _today.isoformat():
             return False
         if count and (nxt.get('episode') or 0) > count:
@@ -2199,7 +2199,7 @@ def _tmdb_pending_finish(sub, episodes, detail, today=None,
     nxt = _next_episode(detail)
     if nxt and nxt['air_date'] >= (
             str(today)[:10] if today else
-            __import__('datetime').date.today().isoformat()):
+            _today_cst()):
         return False
     return True
 
@@ -2350,13 +2350,54 @@ def _next_episode(detail):
     if not isinstance(raw, dict):
         return None
     air = str(raw.get('air_date') or raw.get('airDate') or '')[:10]
-    if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', air):
+    from datetime import date
+    try:
+        if date.fromisoformat(air).isoformat() != air:
+            return None
+    except ValueError:
         return None
-    return {'air_date': air,
-            'season': _ep_int(raw.get('season_number')
-                              or raw.get('season')) or None,
+    season = raw.get('season_number', raw.get('season', raw.get('seasonNumber')))
+    if season is not None and not _ep_int(season, 999):
+        return None  # 特别篇不并到第一季
+    return {'air_date': air, 'season': _ep_int(season, 999) or None,
             'episode': _ep_int(raw.get('episode_number')
-                               or raw.get('episode')) or None}
+                               or raw.get('episode') or raw.get('episodeNumber')) or None}
+
+
+def _card_total(detail, season, progress):
+    """仅展示。单季剧有明确季数时才可借用整剧总集数。"""
+    count = _tmdb_season_counts(detail).get(season)
+    if not count and season == 1 and _ep_int(detail.get('number_of_seasons')) == 1:
+        count = _ep_int(detail.get('number_of_episodes'))
+    return count if count and count >= progress else None
+
+
+def _card_schedule(sub, detail, episodes, have, today):
+    sid = sub['id']
+    want = _season_key((sub.get('metadata') or {}).get('season') or sub.get('season'))
+    active = set(_enabled_targets(sub))
+    seen = _have_by_season(episodes, sid, active)
+    for target in active:
+        for season, ep in _have_map(have, sid, target).items():
+            if ep and ep != COMPLETE_UNKNOWN_EP:
+                seen.setdefault(season or 1, set()).add(ep)
+    upcoming = []
+    for raw in detail.get('upcoming') or [_next_episode(detail)]:
+        item = _next_episode({'next_episode': raw})
+        if not item or not item['episode']:
+            continue
+        season = item['season']
+        if not season:
+            if _ep_int(detail.get('number_of_seasons')) != 1:
+                continue
+            item['season'] = season = 1
+        if (want and want != season) or (not want and season < max(seen, default=0)):
+            continue
+        count = _card_total(detail, season, 0)
+        if count and item['episode'] > count:
+            continue
+        upcoming.append(item)
+    return _pick_next_episode(upcoming, seen, today)
 
 
 def _pick_next_episode(upcoming, have_by_season, today):
@@ -2370,6 +2411,8 @@ def _pick_next_episode(upcoming, have_by_season, today):
     cands = []
     for c in upcoming or []:
         if not isinstance(c, dict):
+            continue
+        if not _next_episode({'next_episode': c}):
             continue
         air = str(c.get('air_date') or '')[:10]
         ep = _ep_int(c.get('episode'))
@@ -2386,7 +2429,7 @@ def _pick_next_episode(upcoming, have_by_season, today):
         have = have_by_season.get(c['season']) or set()
         if c['episode'] in have:
             continue
-        if have and c['episode'] < max(have) and c['air_date'] <= today:
+        if have and c['episode'] < max(have):
             continue  # 缺口集，不算下次更新
         end = c['episode']
         for nxt in cands[i + 1:]:
@@ -2406,12 +2449,12 @@ def _pick_next_episode(upcoming, have_by_season, today):
     return None
 
 
-def _have_by_season(episodes, sid):
+def _have_by_season(episodes, sid, active=None):
     """某订阅已入库/已转集数按季并集（跨网盘）；季未知桶并入
     第1季参与下次更新判定（已转未入库也防显示已转集）。"""
     out = {}
     for (s_, _t, season), ent in (episodes or {}).items():
-        if s_ != sid or not isinstance(ent, dict):
+        if s_ != sid or (active is not None and _t not in active) or not isinstance(ent, dict):
             continue
         eps = {e for e in ent.get('eps') or []
                if e and e != COMPLETE_UNKNOWN_EP}
@@ -2983,7 +3026,7 @@ def _tmdb_direct(tmdb):
         return None
     if not isinstance(d, dict) or not d.get('status'):
         return None
-    today = datetime.date.today().isoformat()
+    today = _today_cst()
     nxt = _next_episode(d)
     # 常查当季集表拿 upcoming 全表：下次更新要结合已入库进度
     # 跳过已入库集、同日多集合并，只靠 next_episode_to_air 单集
@@ -3009,7 +3052,7 @@ def _tmdb_direct(tmdb):
                 continue
             cand = _next_episode({'next_episode_to_air': {
                 'air_date': e.get('air_date'),
-                'season_number': e.get('season_number') or _season,
+                'season_number': e.get('season_number', _season),
                 'episode_number': e.get('episode_number')}})
             if cand and cand['air_date'] >= today:
                 upcoming.append(cand)
@@ -3113,10 +3156,16 @@ def _tmdb_detail(context, sub, fetch):
     # season_final_episode 显式空值=已尝试直连未拿到末集：
     # 1 小时内认缓存不反复打本体，超 1 小时重试、直连恢复
     # 能补全；有末集的完整缓存仍用 6 小时。
+    if not isinstance(ent.get('detail'), dict):
+        ent = {}
     _cached_detail = ent.get('detail') or {}
     _cache_ttl = 21600 if (_cached_detail.get(
         'season_final_episode')
         and _tmdb_season_counts(_cached_detail)) else 3600
+    if _cached_detail.get('status') not in ('Ended', 'Canceled'):
+        _cache_ttl = min(_cache_ttl, 3600)
+        if (_next_episode(_cached_detail) or {}).get('air_date') == _today_cst():
+            _cache_ttl = 900
     if ent.get('detail') and ent['detail'].get('status') \
             and 'upcoming' in ent['detail'] \
             and 'last_episode' in ent['detail'] \
@@ -3142,20 +3191,18 @@ def _tmdb_detail(context, sub, fetch):
     keep['next_episode'] = _next_episode(detail)
     keep['last_episode'] = _tmdb_last_episode(detail)
     keep['last_air_date'] = detail.get('last_air_date')
-    keep['seasons'] = [
-        {'season_number': _ep_int(e.get('season_number'), 999),
-         'episode_count': _ep_int(e.get('episode_count'))}
-        for e in detail.get('seasons') or []
-        if isinstance(e, dict) and _ep_int(e.get('season_number'), 999)
-        and _ep_int(e.get('episode_count'))]
+    keep['seasons'] = [{'season_number': k, 'episode_count': v}
+                       for k, v in _tmdb_season_counts(detail).items()]
     direct = _tmdb_direct(tmdb)
     if direct:
         keep = {**keep, **{k: v for k, v in direct.items()
                             if v not in (None, [], '')}}
-        keep['next_episode'] = direct.get('next_episode')
+        if direct.get('status') in ('Ended', 'Canceled') and not direct.get('next_episode'):
+            keep['next_episode'] = None
         keep['season_final_episode'] = direct.get(
             'season_final_episode')
-        keep['upcoming'] = direct.get('upcoming') or []
+        keep['upcoming'] = direct.get('upcoming') or (
+            [keep['next_episode']] if keep.get('next_episode') else [])
         keep['direct'] = True
     else:
         keep['upcoming'] = ([keep['next_episode']]
@@ -4341,7 +4388,7 @@ def _enforce_guard(subs, patch, context, intended=None, caps=None):
     继续检索转存。"""
     doc = _load_guard(context)
     store = doc['subs']
-    out, dirty = [], False
+    out, updates, changes = [], {}, []
     for sub in subs or []:
         if not isinstance(sub, dict) or sub.get('id') is None:
             continue
@@ -4362,15 +4409,35 @@ def _enforce_guard(subs, patch, context, intended=None, caps=None):
             snap = cur if _snap_has_paid(cur) or not ent.get('caps') \
                 else ent['caps']
         if _needs_guard(sub):
-            patch(sid, _guard_patch_body(sub))
+            changes.append((sid, _guard_patch_body(sub)))
         if ent.get('enabled') != want or ent.get('caps') != snap:
-            store[str(sid)] = {'enabled': want, 'caps': snap}
-            dirty = True
+            updates[str(sid)] = {'enabled': want, 'caps': snap}
         fixed = _restore_caps(sub, snap)
         fixed['enabled'] = want
         out.append(fixed)
-    if dirty:
-        _save_guard(context, doc)
+    if updates:
+        # 先记原始上限和启用状态。批量迁移中途断线时，已压成 0 的
+        # 项目下一次仍能恢复原设置。并发修改相同订阅时停止并重新读取。
+        import json
+        path = _guard_path(context)
+        with _file_lock(path):
+            current = _load_guard(context)
+            for key, val in updates.items():
+                if current['subs'].get(key) not in (store.get(key), val):
+                    raise RuntimeError('订阅设置已变化，请刷新后重试')
+            current['subs'].update(updates)
+            atomic(path, json.dumps(current, ensure_ascii=False).encode(), 0o600)
+    if len(changes) >= 8:
+        # 仅不同订阅的护栏写入有限并行，同一批失败后不再发下一批。
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for i in range(0, len(changes), 4):
+                jobs = [pool.submit(patch, sid, body) for sid, body in changes[i:i+4]]
+                for job in jobs:
+                    job.result()
+    else:
+        for sid, body in changes:
+            patch(sid, body)
     return out
 
 
@@ -4425,23 +4492,38 @@ def _write_heartbeat(context):
 
 
 
-def _merged_params(params, context):
-    """实用工具表单已隐藏配置项（inputs 只留 action）：本体按 inputs
-    校验参数时可能过滤掉令牌/开关，插件自己读 settings.json 兜底，
-    已保存配置不丢；本体传入的非空值优先。"""
+# 工具箱与侧栏共用持久化设置，宿主传入的默认值/旧快照不能冲掉
+# 刚保存的显式 False、0 或留空继承。任务动作和临时标志仍按本次调用。
+_SIDEBAR_KEYS = (
+    'enabled', 'complete_auto_stop', 'offline_enabled', 'pansou_enabled',
+    'juying_enabled', 'hdhaven_enabled', 're0_max_points',
+    'juying_max_points', 'hdhaven_max_points')
+
+
+def _settings_doc(context):
     import json
-    merged = {}
     try:
-        doc = json.loads(_settings_path(context).read_text(
-            encoding='utf-8'))
-        if isinstance(doc, dict) and isinstance(doc.get('params'), dict):
-            merged = dict(doc['params'])
-    except Exception:
-        pass
+        doc = json.loads(_settings_path(context).read_text(encoding='utf-8-sig'))
+    except FileNotFoundError:
+        return {}
+    except (ValueError, OSError) as exc:
+        raise RuntimeError('设置文件读取失败，请检查 settings.json') from exc
+    if not isinstance(doc, dict) or not isinstance(doc.get('params', {}), dict):
+        raise RuntimeError('设置文件格式异常，请检查 settings.json')
+    return doc
+
+
+def _merged_params(params, context):
+    doc = _settings_doc(context)
+    saved = doc.get('params', {})
+    merged = dict(saved)
     for k, v in (params or {}).items():
+        if k in _SIDEBAR_KEYS and k in saved:
+            continue
         if v not in (None, '') or k not in merged:
             merged[k] = v
     return merged
+
 
 def _run_impl(params, context):
     context = context or {}
@@ -4515,14 +4597,14 @@ def _run_impl(params, context):
     return {"message": msg, "ui": [{"type": "alert", "text": msg, "style": {"tone": _tone}}]}
 
 
-def _acquire_run_lock(context):
+def _acquire_run_lock(context, name='chase_run.lock'):
     """整轮追更跨进程互斥（flock）：心跳/手动/全部检查同时只跑
     一轮，防并发重复检索、重复解锁、重复转存。进程死了锁自动
     释放，不留僵尸锁。拿到返回 fd，被占返回 None。"""
     try:
         data_dir = Path((context or {}).get('data_dir') or '.')
         data_dir.mkdir(parents=True, exist_ok=True)
-        fd = os.open(str(data_dir / 'chase_run.lock'),
+        fd = os.open(str(data_dir / name),
                      os.O_CREAT | os.O_RDWR, 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -4532,6 +4614,40 @@ def _acquire_run_lock(context):
         return fd
     except Exception:
         return -1  # 锁文件都建不了时不挡追更（退回旧行为）
+
+
+_BULK_THRESHOLD = 32  # 仅决定执行方式，不限制订阅数量
+
+
+def _can_detach(context):
+    directory = context.get('plugin_dir')
+    return bool(os.name == 'posix' and directory and context.get('data_dir')
+                and (Path(directory) / 'plugin.py').is_file())
+
+
+def _start_bulk_worker(params, context, fd, task):
+    """一次性任务，继承 flock 文件描述符。参数不进命令行和持久文件。"""
+    import json, subprocess, sys, tempfile
+    boot = """
+import importlib.util, json, signal, sys
+signal.alarm(295)
+spec = importlib.util.spec_from_file_location('chase_plugin', sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+params, ctx, task = json.load(sys.stdin)
+if task == 'display':
+    mod._refresh_display(params, ctx)
+else:
+    mod._run_impl(params, ctx)
+"""
+    ctx = {k: str(context[k]) for k in ('plugin_dir', 'data_dir')}
+    with tempfile.TemporaryFile() as stream:
+        stream.write(json.dumps([params, ctx, task]).encode())
+        stream.seek(0)
+        return subprocess.Popen(
+            [sys.executable, '-c', boot, str(Path(ctx['plugin_dir']) / 'plugin.py')],
+            stdin=stream, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True, close_fds=True, pass_fds=(fd,))
 
 
 def run(params, context):
@@ -4554,6 +4670,19 @@ def run(params, context):
             _write_heartbeat(context)
         return {"message": msg, "ui": [{"type": "alert", "text": msg,
                                         "style": {"tone": "warning"}}]}
+    # 大批量心跳不长占宿主的单操作锁。手动任务已有独立进程，
+    # 不二次派发。父进程仅关闭自身副本，子进程退出时自动释放整轮锁。
+    if (isinstance(fd, int) and fd >= 0 and _can_detach(context) and not params.get('_history_run_id')
+            and not params.get('manual_force') and not params.get('_only_sub')
+            and _plugin_enabled(params) and params.get('token')
+            and len(_load_guard(context)['subs']) >= _BULK_THRESHOLD):
+        try:
+            _start_bulk_worker(params, context, fd, 'check')
+        except (OSError, TypeError, ValueError, RuntimeError):
+            pass  # 宿主不支持时保留当前锁，直接执行
+        else:
+            os.close(fd)
+            return {'message': '定时检查已在后台启动，结果见追更记录'}
     stop = None
     try:
         rid = params.get('_history_run_id')
@@ -4713,7 +4842,7 @@ def _pansou_fetch(params, context, subs, req, manual):
         hit = {} if resuming else cache.get(str(sid)) or {}
         if not manual and hit.get('rows') is not None and now - int(
                 hit.get('at') or 0) < 1800:
-            out[sid] = {'rows': hit['rows']}
+            out[sid] = {'rows': hit['rows'], 'cached': True}
             continue
         if not manual and not resuming and now - int(last_check.get(str(sid)) or 0) \
                 < interval * 60:
@@ -4839,7 +4968,7 @@ def _juying_fetch(params, context, subs, req, manual):
         hit = {} if resuming else cache.get(str(sid)) or {}
         if not manual and hit.get('rows') is not None and now - int(
                 hit.get('at') or 0) < 1800:
-            out[sid] = {'rows': hit['rows']}
+            out[sid] = {'rows': hit['rows'], 'cached': True}
             continue
         if not manual and not resuming and now - int(last_check.get(str(sid)) or 0) \
                 < interval * 60:
@@ -4995,15 +5124,24 @@ def _hdhaven_prefetch(params, context, subs, req, manual):
         todo.append(sid)
     if not todo:
         return _cached
-    # 子预算不够整批就整批不预取，交 hdhaven_chase 原路处理
-    if state.get('quota_used', 0) + len(todo) > budget:
-        return {}
+    # 大批量时优先轮到此前没有查过或等待最久的订阅。
+    # 留出部分预算给查详情和解锁，跳过的明确标记，防止退回串行重查。
+    left = max(0, budget - state.get('quota_used', 0))
+    if len(todo) > left:
+        todo.sort(key=lambda sid: int(state['last_check'].get(str(sid)) or 0))
+        take = left - min(10, left // 5)
+        for sid in todo[take:]:
+            _cached[sid] = {'skipped': '联动子预算不足，本轮未查', 'rows': []}
+        todo = todo[:take]
+        if not todo:
+            return _cached
     state['quota_used'] = state.get('quota_used', 0) + len(todo)
     try:
         state_path.parent.mkdir(parents=True, exist_ok=True)
         _save_json_locked(state_path, state_doc)
     except Exception:
-        return {}
+        return {**_cached, **{sid: {'skipped': '子预算记录失败，本轮未查', 'rows': []}
+                             for sid in todo}}
 
     def fetch(sid):
         sub = subs[sid]
@@ -5378,6 +5516,7 @@ def chase_fix(params, context=None):
         future = _bg.submit(fetch, worker, context, _targets[kind], req, manual)
         _parts[kind] = future, partial, closed
     run_due_err = None
+    _re0_ok = set()
     _re0_skipped = []
     _re0_timeout = []  # run 已发出但超时：本体后台可能还在转
     # 候选池跨订阅滚动，按实际返回密度调整取样间隔。先少量试读，
@@ -5398,6 +5537,7 @@ def chase_fix(params, context=None):
             continue
         try:
             req('/api/media/subscriptions/%d/run' % _sid, 'POST', {})
+            _re0_ok.add(_sid)
         except TimeoutError:
             _re0_timeout.append(_sid)
         except Exception as exc:
@@ -6446,6 +6586,12 @@ def chase_fix(params, context=None):
                 lines.append('顺位兜底·《%s》→%s：%s'
                              % (subs[sid].get('title'),
                                 disk_label.get(target, target), result))
+    # 仅在检查结束时记跨来源的有效观察，页面刷新绝不增加次数。
+    try:
+        _track_idle(context, subs, _ran, _re0_ok, _results, _resume, _queue,
+                    _body_pending, body_done | _round_done, have, episodes, int(search_started))
+    except (OSError, TypeError, ValueError):
+        pass  # 展示统计异常不阻断已完成的检查
     # 本轮核对结果入只读快照，页面打开先读快照显示已核对
     # 进度，不等耗时补充；快照只供展示，防重/扣分/完结/
     # 撤账仍用本轮可信数据，不依赖页面缓存。
@@ -6481,6 +6627,7 @@ def chase_fix(params, context=None):
                 'rule_version': _rule_version(
                     {**_sub, 'targets': _tgts}),
                 'targets': _tgts,
+                'finished_confirmed': False,
                 'finished_stopped': bool(
                     auto_stop and _stop_whole(_sub, stopped)),
                 'finished_seasons': sorted(
@@ -7791,7 +7938,7 @@ def _rule_version(sub):
 # next_check_at/next_check_due 不进核对快照：下次检查每次按
 # 当前账本现算，旧快照的已到期标记覆盖回来会首屏误报。
 _VERIFIED_FIELDS = ('targets', 'next_episode', 'pending',
-                    'finished_stopped', 'pending_finish',
+                    'finished_stopped', 'finished_confirmed', 'pending_finish',
                     'finished_seasons', 'status')
 
 
@@ -7806,6 +7953,8 @@ def _display_target(current, previous, season):
     def position(t):
         return (_season_key(t.get('have_season')) or 0,
                 _ep_int(t.get('have_ep')) or 0)
+    if position(previous) == position(current) and current.get('season_total'):
+        return current
     if position(previous) > position(current) or (
             position(previous) == position(current)
             and (not current.get('have_ep') or previous.get('have_complete'))):
@@ -7823,6 +7972,88 @@ def _display_target(current, previous, season):
     return current
 
 
+def _idle_read(context):
+    import json
+    try:
+        doc = json.loads(_snapshot_path(context, 'idle_checks.json').read_text(encoding='utf8'))
+        return doc if isinstance(doc, dict) else {}
+    except (ValueError, OSError):
+        return {}
+
+
+def _idle_window(sub):
+    try:
+        interval = min(max(int(sub.get('interval_minutes') or 360), 30), 10080)
+    except (ValueError, TypeError):
+        interval = 360
+    return max(36 * 3600, interval * 90)
+
+
+def _track_idle(context, subs, ran, re0, results, resume, queue, pending, done,
+                have, episodes, now):
+    """每部只存计数、进度及时间。续查合并为一轮，至少两路真实查完才计数。"""
+    import json
+    if not ran and not done:
+        return
+    progress = {}
+    for (sid, target, season), ep in have.items():
+        if sid in subs:
+            progress.setdefault(sid, {})[f'{target}|{season}'] = [
+                ep, len((episodes.get((sid, target, season)) or {}).get('eps') or [])]
+    moved = {sid for sid, _ in done}
+    path = _snapshot_path(context, 'idle_checks.json')
+    with _file_lock(path):
+        doc = _idle_read(context)
+        for sid in moved:
+            doc.pop(str(sid), None)
+        for sid in ran:
+            sub, key = subs[sid], str(sid)
+            if sid in moved or not sub.get('enabled'):
+                continue
+            old = doc.get(key) or {}
+            rule, stock = _rule_version(sub), progress.get(sid, {})
+            if (old.get('rule') != rule or old.get('stock') != stock
+                    or now - old.get('observed', 0) > _idle_window(sub)):
+                old = {'rule': rule, 'stock': stock}
+            good = set(old.get('partial', [])) if sid in resume else set()
+            if sid in re0 and sid not in pending:
+                good.add('re0')
+            for name, group in results.items():
+                r = group.get(sid) or {}
+                if isinstance(r.get('rows'), list) and not (
+                        r.get('cached') or r.get('skipped') or r.get('error') or r.get('resume')):
+                    good.add(name)
+            if key in queue:
+                old['partial'] = sorted(good)
+                old['observed'] = now
+            else:
+                old.pop('partial', None)
+                if len(good) >= 2 and sid not in pending:
+                    if now - old.get('last', 0) > _idle_window(sub):
+                        old = {'rule': rule, 'stock': stock}
+                    old.setdefault('since', now)
+                    old.update(last=now, observed=now, count=old.get('count', 0) + 1,
+                               sources=sorted(good))
+            doc[key] = old
+        atomic(path, json.dumps(doc).encode(), 0o600)
+
+
+def _idle_summary(doc, sub, now):
+    entry = doc.get(str(sub['id']))
+    if not isinstance(entry, dict) or entry.get('rule') != _rule_version(sub):
+        return None
+    try:
+        last = int(entry.get('last') or 0)
+        count = int(entry.get('count') or 0)
+        days = (last - int(entry.get('since') or last)) // 86400
+        if days < 7 or count < 2 or now - last > _idle_window(sub) or last > now:
+            return None
+        return {'days': days, 'count': count, 'last': last,
+                'sources': [SOURCE_LABELS[k] for k in entry.get('sources', []) if k in SOURCE_LABELS]}
+    except (TypeError, ValueError):
+        return None
+
+
 def _verified_snapshot_read(context):
     import json
     try:
@@ -7835,37 +8066,54 @@ def _verified_snapshot_read(context):
         doc.get('subs'), dict) else None
 
 
-def _verified_snapshot_write(context, entries, merge=True):
-    """核对结果只读快照：追更轮次/页面补充产出，页面先读它
-    显示已核对进度，不等耗时补充。原子写入、按实例隔离。"""
-    import time
+def _snapshot_stamp(context):
     try:
-        doc = _verified_snapshot_read(context) if merge else None
-        subs = dict((doc or {}).get('subs') or {})
-        for sid, ent in (entries or {}).items():
-            old = subs.get(str(sid)) or {}
-            # 轮次快照字段不全时保留同规则版本旧条目的其余字段
-            subs[str(sid)] = {**old, **ent} if old.get(
-                'rule_version') == ent.get('rule_version') else ent
-        path = _snapshot_path(context, 'verified_snapshot.json')
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _save_json_locked(path, {'at': int(time.time()), 'subs': subs})
+        return _snapshot_path(context, 'verified_snapshot.json').stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+def _verified_snapshot_write(context, entries, merge=True):
+    """核对过程中追更任务有更新时，丢弃旧核对结果。"""
+    import json, time
+    path = _snapshot_path(context, 'verified_snapshot.json')
+    try:
+        with _file_lock(path):
+            expected = (context or {}).get('_snapshot_start')
+            if expected is not None and expected != _snapshot_stamp(context):
+                return False
+            doc = _verified_snapshot_read(context) if merge else None
+            subs = dict((doc or {}).get('subs') or {})
+            for sid, ent in (entries or {}).items():
+                old = subs.get(str(sid)) or {}
+                subs[str(sid)] = {**old, **ent} if old.get(
+                    'rule_version') == ent.get('rule_version') else ent
+            atomic(path, json.dumps({'at': int(time.time()), 'subs': subs},
+                                    ensure_ascii=False).encode(), 0o600)
+            return True
     except Exception:
-        pass
+        return None
 
 
 def _verified_snapshot_invalidate(context, sid=None):
-    """编辑/暂停/删除/新增后旧核对快照作废，不继承旧内容。"""
+    import json
+    idle = _snapshot_path(context, 'idle_checks.json')
     try:
-        doc = _verified_snapshot_read(context)
-        if not doc:
-            return
-        if sid is None:
-            doc['subs'] = {}
-        else:
-            doc['subs'].pop(str(sid), None)
-        _save_json_locked(
-            _snapshot_path(context, 'verified_snapshot.json'), doc)
+        with _file_lock(idle):
+            prior = _idle_read(context)
+            if sid is None or prior.pop(str(sid), None) is not None:
+                atomic(idle, json.dumps(prior if sid is not None else {}).encode(), 0o600)
+    except OSError:
+        pass
+    path = _snapshot_path(context, 'verified_snapshot.json')
+    try:
+        with _file_lock(path):
+            doc = _verified_snapshot_read(context) or {'subs': {}}
+            if sid is None:
+                doc['subs'] = {}
+            else:
+                doc['subs'].pop(str(sid), None)
+            atomic(path, json.dumps(doc, ensure_ascii=False).encode(), 0o600)
     except Exception:
         pass
 
@@ -8036,6 +8284,8 @@ def _list_subs(params, context, light=False):
         return _rows(_page_req(params, '/api/media/subscriptions'))
     # 轻量列表先返回账本进度秒开：不拉候选、不扫库存、不查
     # TMDB；库存对账/下次更新/完结派生走 list_subs_patch 异步补。
+    if not light:
+        context = dict(context or {}, _snapshot_start=_snapshot_stamp(context))
     subs = _subs()
     cands = [] if light else _candidates_for_subs(params, subs)
     # 护栏维护收敛：轻量列表（打开页面/迁移）全量压护栏，
@@ -8196,8 +8446,7 @@ def _list_subs(params, context, light=False):
     # 已入库进度判定，每次列表现算（进度涨了立刻失效旧显示）；
     # 已入库集跳过、同日多集合并、TMDB 排期滞后实际播出时
     # 不显示（不误导）；读不到不挡列表
-    import datetime as _dt
-    _floor = _dt.date.today().isoformat()
+    _floor = _today_cst()
     def _next_of(s):
         try:
             if light or (s.get('media_type')
@@ -8206,11 +8455,7 @@ def _list_subs(params, context, light=False):
             detail = _tmdb_detail(
                 context, s,
                 lambda p: _page_req(params, p, timeout=3))
-            upcoming = detail.get('upcoming') or (
-                [detail['next_episode']]
-                if detail.get('next_episode') else [])
-            ne = _pick_next_episode(
-                upcoming, _have_by_season(episodes, s['id']), _floor)
+            ne = _card_schedule(s, detail, episodes, have, _floor)
             return s['id'], (ne, detail)
         except Exception:
             pass
@@ -8233,6 +8478,8 @@ def _list_subs(params, context, light=False):
         _pending = {}
     _last_check = _state_doc.get('last_check') if isinstance(
         _state_doc.get('last_check'), dict) else {}
+    import time
+    idle, now = _idle_read(context), int(time.time())
     out = []
     for s in subs:
         # 与追更一致：旧订阅无规则才补默认网盘，全停用不显示假目标
@@ -8244,7 +8491,7 @@ def _list_subs(params, context, light=False):
                 mp = _pref_dict(s).get('max_points')
             seasons = _have_map(have, s['id'], t)
             cmap = _complete_map(complete, s['id'], t)
-            want = _season_key((s.get('metadata') or {}).get('season'))
+            want = _season_key((s.get('metadata') or {}).get('season') or s.get('season'))
             if want:
                 have_season, have_ep = want, seasons.get(want, 0)
             elif seasons:
@@ -8261,8 +8508,12 @@ def _list_subs(params, context, light=False):
                 have_season, have_ep = None, 0
             comp_ep = cmap.get(have_season, False)
             _detail = tmdb_details.get(s['id']) or {}
-            season_total = _tmdb_season_counts(_detail).get(
-                have_season) if have_season else None
+            if not have_season and not have_ep and not cmap and (
+                    _ep_int(_detail.get('number_of_seasons')) == 1
+                    or (not _detail.get('number_of_seasons')
+                        and set(_tmdb_season_counts(_detail)) == {1})):
+                have_season = 1
+            season_total = _card_total(_detail, have_season, have_ep)
             _complete = _card_complete(
                 comp_ep, s, stopped, have_season,
                 _complete_auto_stop(params))
@@ -8292,12 +8543,19 @@ def _list_subs(params, context, light=False):
                             'max_points': mp})
         poster = posters.get(s['id'], '')
         _next_at, _next_due = _next_check_display(s, _last_check)
+        # 关闭自动停更时仍可筛选已完结的剧，不能因此暂停洗版。
+        confirmed = False
+        if not light and not scan_issues and not _complete_auto_stop(params):
+            stops = _tmdb_stops(s, episodes, tmdb_details.get(s['id']) or {}, context=context)
+            confirmed = _stop_whole(s, {(s['id'], season): count for season, count in stops})
         out.append({
+            'idle_checks': _idle_summary(idle, s, now),
+            'finished_confirmed': confirmed,
             'id': s['id'], 'title': s.get('title') or '未命名',
             'enabled': bool(s.get('enabled')), 'status': s.get('status'),
             'media_type': s.get('media_type') or s.get('entity_type'),
             'year': (s.get('metadata') or {}).get('year') or s.get('year'),
-            'season': (s.get('metadata') or {}).get('season'),
+            'season': (s.get('metadata') or {}).get('season') or s.get('season'),
             'interval_minutes': s.get('interval_minutes'),
             'next_check_at': _next_at,
             'next_check_due': _next_due,
@@ -8368,15 +8626,22 @@ def _list_subs(params, context, light=False):
         for sub in out:
             sub['progress_pending'] = False
             sub['verified_at'] = checked_at
-        _verified_snapshot_write(context, {
+        committed = _verified_snapshot_write(context, {
             sub['id']: {'rule_version': sub.get('rule_version'),
                         **{k: sub.get(k) for k in _VERIFIED_FIELDS}}
             for sub in out}, merge=False)
+        if committed is False:
+            return {'stale': True, 'subs': []}
     for sub in out:
+        if _complete_auto_stop(params):
+            sub['finished_confirmed'] = sub.get('finished_stopped', False)
+        else:
+            sub.update(finished_stopped=False, pending_finish=False, finished_seasons=[])
         if any((t.get('waiting_eps') or t.get('missing_eps'))
                for t in sub.get('targets') or []):
             # 有待落地/缺口就不显示已完结停止（旧快照/旧账本
             # 误停存量在正式核实前也不自相矛盾）
+            sub['finished_confirmed'] = False
             sub['finished_stopped'] = False
             sub['pending_finish'] = False
     return {
@@ -8384,6 +8649,7 @@ def _list_subs(params, context, light=False):
         'subs': out,
         'settings': _settings_dict(params, context),
         'light': bool(light),
+        'background_patch': bool(light and len(out) >= _BULK_THRESHOLD and _can_detach(context)),
         'patch_pending': bool(light),
         'verified': not light and not scan_issues,
         'inventory_incomplete': bool(scan_issues),
@@ -9367,7 +9633,9 @@ def _settings_path(context):
 
 def _save_settings(params, payload, context):
     import json, time
-    new = dict(params or {})
+    before = _settings_doc(context)
+    new = {k: v for k, v in (params or {}).items() if not k.startswith('_')}
+    new.update(before.get('params', {}))
     # 总开关：payload 带 enabled 才改，没带保留原值（默认开）
     if 'enabled' in payload:
         new['enabled'] = _plugin_enabled(
@@ -9386,18 +9654,18 @@ def _save_settings(params, payload, context):
         new['hdhaven_token'] = ''
     elif str(payload.get('hdhaven_token') or '').strip():
         new['hdhaven_token'] = str(payload['hdhaven_token']).strip()
-    new['hdhaven_enabled'] = bool(payload.get('hdhaven_enabled', True))
+    new['hdhaven_enabled'] = _source_enabled(
+        payload, 'hdhaven_enabled', _source_enabled(new, 'hdhaven_enabled', True))
     if 'pansou_enabled' in payload:
-        new['pansou_enabled'] = bool(payload.get('pansou_enabled'))
+        new['pansou_enabled'] = _source_enabled(payload, 'pansou_enabled', False)
     if 'juying_enabled' in payload:
-        new['juying_enabled'] = bool(payload.get('juying_enabled'))
+        new['juying_enabled'] = _source_enabled(payload, 'juying_enabled', False)
     if 'offline_enabled' in payload:
-        new['offline_enabled'] = bool(payload.get('offline_enabled'))
+        new['offline_enabled'] = _source_enabled(payload, 'offline_enabled', False)
     if 'complete_auto_stop' in payload:
-        new['complete_auto_stop'] = bool(
-            payload.get('complete_auto_stop'))
+        new['complete_auto_stop'] = _complete_auto_stop(payload)
     try:
-        _pts = payload.get('hdhaven_global_max_points')
+        _pts = payload.get('hdhaven_global_max_points', new.get('hdhaven_global_max_points'))
         if isinstance(_pts, bool) or (
                 isinstance(_pts, float) and not _pts.is_integer()) or (
                 isinstance(_pts, str) and _pts.strip()
@@ -9438,30 +9706,16 @@ def _save_settings(params, payload, context):
         new[_field] = _n
     new['action'] = 'fix'  # 动作自动纠正，保存永远是追更检查
     path = _settings_path(context)
-    doc = {}
-    try:
-        doc = json.loads(path.read_text(encoding='utf-8'))
-    except Exception:
-        doc = {}
-    if not isinstance(doc, dict):
-        doc = {}
-    doc['params'] = new
-    doc['saved_at'] = int(time.time())
-    atomic(path, json.dumps(doc, ensure_ascii=False).encode(), 0o600)
+    with _file_lock(path):
+        if _settings_doc(context) != before:
+            raise RuntimeError('配置已在其他页面更改，请刷新后重新保存')
+        doc = dict(before, params=new, saved_at=int(time.time()))
+        atomic(path, json.dumps(doc, ensure_ascii=False).encode(), 0o600)
+        saved = _settings_doc(context).get('params', {})
+        if saved != new:
+            raise RuntimeError('设置回读不一致，请刷新核对')
     ensure_detail(context)
-    return {'message': '设置已保存', 'settings': {
-        'enabled': new['enabled'],
-        'hdhaven_enabled': new['hdhaven_enabled'],
-        'pansou_enabled': _source_enabled(new, 'pansou_enabled', True),
-        'juying_enabled': _source_enabled(new, 'juying_enabled', False),
-        'offline_enabled': _source_enabled(new, 'offline_enabled', False),
-        'complete_auto_stop': _complete_auto_stop(new),
-        'hdhaven_global_max_points': pts,
-        're0_max_points': _source_cap(new, 're0'),
-        'hdhaven_max_points': _source_cap(new, 'hdhaven'),
-        'juying_max_points': _source_cap(new, 'juying'),
-        'token_saved': bool((new.get('token') or '').strip()),
-        'hdhaven_token_saved': bool((new.get('hdhaven_token') or '').strip())}}
+    return {'message': '设置已保存', 'settings': _settings_dict(saved, context)}
 
 
 def _sub_payload(payload, current=None):
@@ -9948,12 +10202,12 @@ def _spawn_detached(job_params, context, fail_label):
     rid = job_params.get('_history_run_id') or 'job'
     job_path = data_dir / ('chase_job_%s.json' % rid)
     ctx = {k: (context or {}).get(k) for k in ('data_dir', 'plugin_dir')}
-    atomic(job_path, json.dumps(
-        {'params': job_params, 'context': ctx, 'fail_label': fail_label},
-        ensure_ascii=False).encode(), 0o600)
     plugin_py = Path((context or {}).get('plugin_dir') or '/nonexistent') / 'plugin.py'
     if not plugin_py.is_file():
         raise RuntimeError('插件目录无 plugin.py，回退线程')
+    atomic(job_path, json.dumps(
+        {'params': job_params, 'context': ctx, 'fail_label': fail_label},
+        ensure_ascii=False).encode(), 0o600)
     # boot 全程兜底：导入 plugin.py 本身失败（语法/顶层异常）时
     # mod 不可用，也要把 running 记录改失败并清 job 文件，
     # 不能卡检查中到 5 分钟过期、job 残留。导入失败走内联写历史。
@@ -10049,7 +10303,8 @@ def _submit_all(params, context):
     try:
         # 先数追更中部数：暂停/完结停止不查；没有就秒回不跑
         raw = _rows(_page_req(params, '/api/media/subscriptions'))
-        subs = _enforce_guard(
+        # 这里只数在追数量。实际检查仍在检索前强制完成全部护栏。
+        subs = _guard_restore_readonly(raw, context) if len(raw) >= 32 else _enforce_guard(
             raw,
             lambda sid, body: _page_req(
                 params, '/api/media/subscriptions/%d' % sid,
@@ -10073,7 +10328,9 @@ def _submit_all(params, context):
     job_params['manual_force'] = True
     job_params['_manual_flag_consumed'] = True
     titles = '、'.join('《%s》' % (x.get('title') or '未命名')
-                       for x in active)
+                       for x in active[:8])
+    if len(active) > 8:
+        titles += '等%d部' % len(active)
     job_params['_history_run_id'] = rid
     _record_history(
         context, '全部检查中：%s，%s' % (titles, _checking_text(params)),
@@ -10150,6 +10407,79 @@ def _submit_manual(params, context, only_sub=None, title=''):
     return '已开始检查%s，后台运行中，结果看追更记录' % name
 
 
+def _display_revision(context):
+    def stamp(path):
+        try:
+            return path.stat().st_mtime_ns
+        except OSError:
+            return 0
+    return [stamp(p) for p in (_settings_path(context), _guard_path(context),
+                               _progress_path(context), _episodes_path(context),
+                               _stopped_path(context))]
+
+
+def _refresh_display(params, context):
+    """只算展示补丁，绝不调用检查、解锁或转存。"""
+    import time
+    rev = _display_revision(context)
+    try:
+        patch = _list_subs(params, context, light=False)
+        if rev != _display_revision(context):
+            patch = {'stale': True}
+        else:
+            patch.pop('settings', None)
+            fields = ('id', 'rule_version', 'poster_url') + _VERIFIED_FIELDS
+            patch['subs'] = [{k: s.get(k) for k in fields} for s in patch.get('subs', [])]
+    except Exception:
+        patch = {'failed': True}
+    _save_json_locked(_snapshot_path(context, 'display_patch.json'), {
+        'at': time.time(), 'rev': rev, 'stamp': _snapshot_stamp(context), 'patch': patch})
+
+
+def _bulk_patch(params, context):
+    """多窗口共享一个核对任务。补丁期间页面只短暂读文件，避免长占操作锁。"""
+    import time, json
+    fd = _acquire_run_lock(context, 'display_refresh.lock')
+    if fd is None:
+        return {'waiting': True}
+    if fd < 0:
+        return None
+    try:
+        try:
+            doc = json.loads(_snapshot_path(context, 'display_patch.json').read_text(encoding='utf8'))
+            if (isinstance(doc, dict) and isinstance(doc.get('patch'), dict)
+                    and doc.get('stamp') == _snapshot_stamp(context)
+                    and doc.get('rev') == _display_revision(context)
+                    and 0 <= time.time() - float(doc.get('at', 0)) < 40):
+                return doc['patch']
+        except (ValueError, OSError, TypeError):
+            pass
+        _start_bulk_worker(params, context, fd, 'display')
+        return {'waiting': True}
+    except (OSError, TypeError, ValueError, RuntimeError):
+        return None
+    finally:
+        os.close(fd)
+
+
+def _check_finished_cancel(params, context, sub, payload):
+    """批量取消按次确认身份和最近核对状态。列表过期时拒绝误删。"""
+    sid = sub['id']
+    snap = _verified_snapshot_read(context) or {}
+    entry = (snap.get('subs') or {}).get(str(sid)) or {}
+    rule = _rule_version(sub)
+    current = _guard_restore_readonly([sub], context)[0]
+    stopped = _complete_auto_stop(params) and entry.get('finished_stopped')
+    washing = (not _complete_auto_stop(params) and entry.get('finished_confirmed')
+               and current.get('enabled'))
+    targets = entry.get('targets') or []
+    if (payload.get('expected_rule') != rule or entry.get('rule_version') != rule
+            or payload.get('expected_title') != (sub.get('title') or '未命名')
+            or not (stopped or washing) or not targets
+            or any(t.get('waiting_eps') or t.get('missing_eps') for t in targets)):
+        raise ValueError('订阅或完结状态有变化，请刷新并核对后再取消。')
+
+
 def handle_page_action(action, payload, context):
     params = _merged_params((context or {}).get('params'), context)
     payload = payload or {}
@@ -10158,6 +10488,10 @@ def handle_page_action(action, payload, context):
     if action in ('list_subs', 'list_subs_patch'):
         # 打开追更页也自愈注入（本体升级后不必等心跳）；失败不挡列表
         ensure_detail(context)
+        if action == 'list_subs_patch' and payload.get('background') and _can_detach(context):
+            patch = _bulk_patch(params, context)
+            if patch is not None:
+                return patch
         return _list_subs(params, context,
                           light=bool(payload.get('light'))
                           and action == 'list_subs')
@@ -10196,28 +10530,44 @@ def handle_page_action(action, payload, context):
         return result
     if action == 'add_sub':
         result = _add_sub(params, payload, context)
-        _verified_snapshot_invalidate(context)
+        sid = (result.get('result') or {}).get('id')
+        if sid is not None:
+            _verified_snapshot_invalidate(context, sid)
         return result
     if action == 'delete_sub':
         sid = payload.get('id')
         if not isinstance(sid, int) or sid <= 0:
             raise ValueError('订阅编号无效，请刷新页面。')
         # 幂等：连点/重复取消时订阅已不存在，直接报已取消，不报错
-        if not _get_sub(params, sid):
+        current = _get_sub(params, sid)
+        if not current:
             return {'id': sid, 'message': '已取消订阅'}
+        bulk_lock = None
+        if payload.get('finished_only'):
+            bulk_lock = _acquire_run_lock(context)
+            if bulk_lock is None or bulk_lock < 0:
+                raise RuntimeError('后台检查尚未结束，请核对完结状态后再操作')
         try:
+            if bulk_lock is not None:
+                _check_finished_cancel(params, context, current, payload)
             _page_req(params, '/api/media/subscriptions/%d' % sid,
                       method='DELETE')
         except _HttpError as e:
             if e.code != 404:
                 raise
             return {'id': sid, 'message': '已取消订阅'}
+        finally:
+            if bulk_lock is not None:
+                os.close(bulk_lock)
         if _get_sub(params, sid):
             raise RuntimeError('删除后仍能读到该订阅，请刷新确认。')
         try:
-            doc = _load_guard(context)
-            if doc['subs'].pop(str(sid), None) is not None:
-                _save_guard(context, doc)
+            import json
+            path = _guard_path(context)
+            with _file_lock(path):
+                doc = _load_guard(context)
+                if doc['subs'].pop(str(sid), None) is not None:
+                    atomic(path, json.dumps(doc, ensure_ascii=False).encode(), 0o600)
         except Exception:
             pass
         _verified_snapshot_invalidate(context, sid)

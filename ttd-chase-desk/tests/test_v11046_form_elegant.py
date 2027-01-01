@@ -22,12 +22,12 @@ def test_settings_grouped_toggles_ids_kept():
 
 def test_save_bar_dirty_only():
     assert 'cd-save-bar' in js and '有未保存改动' in js
-    assert 'id="cd-save-bar" hidden' in js  # 未改动隐藏
-    assert 'savedSnap' in js and 'saveBar.hidden=(snap()===savedSnap)' in js
+    assert 'id="cd-save-bar" data-dirty="false"' in js  # 未改动时按钮禁用
+    assert 'savedSnap' in js and 'const dirty = snap() !== savedSnap' in js
     assert "form.addEventListener('change',refreshSaveBar)" in js
     assert 'cd-save-revert' in js  # 可撤销改动
-    assert "TTD.notify('已保存'" in js  # 保存成功短提示后恢复隐藏
-    assert '.cd-save-bar{position:fixed' in css and '.cd-save-bar[hidden]' in css
+    assert "TTD.notify('已保存'" in js  # 保存成功提示
+    assert '.cd-save-bar{position:static' in css and '.cd-save-bar button:disabled' in css
 
 
 def test_password_eye_and_clear_toggle():
@@ -70,9 +70,11 @@ def test_edit_disk_chip_quality_segmented():
 def test_payload_unchanged():
     for k in ('token:', 'enabled:', 'hdhaven_enabled:', 'pansou_enabled:',
               'juying_enabled:', 'offline_enabled:', 'complete_auto_stop:',
-              'hdhaven_global_max_points:', 'hdhaven_token:',
+              'hdhaven_token:',
               'clear_hdhaven_token:'):
         assert k in js
+    # 全局上限只在工具箱编辑，侧栏不能用隐藏值覆盖新配置。
+    assert 'hdhaven_global_max_points:' not in js
     for k in ('season:', 'disks:', 'quality:', 'interval:', 'sharer:',
               'keywords:', 'points:'):
         assert k in js

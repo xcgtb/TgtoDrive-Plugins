@@ -4,7 +4,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import plugin as M
 
-TODAY = datetime.date.today()
+TODAY = datetime.date.fromisoformat(M._today_cst())
 def dstr(off): return (TODAY + datetime.timedelta(days=off)).isoformat()
 
 class NextDirect(unittest.TestCase):

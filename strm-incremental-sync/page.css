@@ -179,3 +179,11 @@ transition:background .15s ease,color .15s ease;-webkit-tap-highlight-color:tran
 .sp-way-icon{color:color-mix(in srgb,#12b598 64%,var(--ttd-text))}
 .sp-btn.primary{box-shadow:none}
 @media(max-width:360px){.sp-hero,.sp-ways{padding:12px}.sp-head{padding:13px}}
+
+/* 桌面宽屏：内容居中，窄侧栏沿用原布局。 */
+@media(min-width:760px){
+  .sp{max-width:1240px;margin-inline:auto;padding-inline:clamp(20px,3vw,36px)}
+  .sp-tiles,.sp-ways-grid{gap:16px}
+  .sp-hero,.sp-ways,.sp-config{margin-top:18px}
+  .sp-card>*{min-width:0}
+}

@@ -70,6 +70,7 @@ function call(action, payload, onStart) {
         if (busy && action === 'list_subs' && i >= 2) {
           throw Object.assign(new Error('后台任务运行中，请稍后刷新'), {code: 'PLUGIN_BUSY'});
         }
+        if (busy && action === 'list_subs_patch' && callQueue.length) throw e;
         if (busy && i < 24) {
           // busy 重试缩短：500ms 起步，骨架期提示检查运行中
           if (!data) {
@@ -167,29 +168,69 @@ function updateSummary() {
 }
 const fmtNextEp = (x) => {
   const ne = x && x.next_episode;
-  if (!ne || x.media_type === 'movie' || x.finished_stopped) return '';
+  if (!ne || x.media_type === 'movie' || x.finished_stopped || x.finished_confirmed) return '';
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ne.air_date || ''));
   if (!m) return '';
-  const d = new Date(+m[1], +m[2] - 1, +m[3]);
-  const wk = '日一二三四五六'[d.getDay()];
-  const when = (+m[1] === new Date().getFullYear() ? '' : m[1] + '-')
-    + m[2] + '-' + m[3] + ' 周' + wk;
-  const ep = ne.episode ? ' · ' + (ne.season
-    ? 'S' + String(ne.season).padStart(2, '0') + 'E' + ne.episode
-      + (ne.episode_end && ne.episode_end > ne.episode
-        ? '-E' + ne.episode_end : '')
-    : '第 ' + ne.episode + ' 集') : '';
-  return '<div class="cd-meta cd-next-ep">下次更新 ' + esc(when + ep) + '</div>';
+  const d = new Date(ne.air_date + 'T00:00:00Z');
+  const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+  if (isNaN(+d) || d.toISOString().slice(0, 10) !== ne.air_date || ne.air_date < today) return '';
+  const season = Number(ne.season);
+  let first = Number(ne.episode);
+  const end = Number(ne.episode_end || first);
+  if (!season || !first || (Number(x.season) && +x.season !== season)) return '';
+  for (const t of x.targets || []) {
+    if (+t.have_season > season) return '';
+    const have = Math.max(Number(t.have_seasons?.[season]) || 0,
+      (+t.have_season || 1) === season ? Number(t.have_ep) || 0 : 0);
+    if (have >= first && ne.air_date > today) return '';
+    if (+t.have_season === season && t.season_total && end > +t.season_total) return '';
+    first = Math.max(first, have + 1);
+  }
+  if (first > end) return '';
+  const when = (m[1] === today.slice(0,4) ? '' : m[1] + '-')
+    + m[2] + '-' + m[3] + ' 周' + '日一二三四五六'[d.getUTCDay()];
+  const ep = 'S' + String(season).padStart(2, '0') + 'E' + first + (end > first ? '–E' + end : '');
+  return '<div class="cd-meta cd-next-ep" title="下次更新参考 TMDB 播出日期，资源上线时间可能不同">' +
+    '<span>预计播出 ' + esc(when) + '</span><strong>' + esc(ep) + '</strong></div>';
 };
+function checkHint(x) {
+  if (!x.enabled || x.finished_stopped || data?.settings?.enabled === false) return '';
+  let hint = '';
+  if (x.status === 'running') hint = '正在检查';
+  else if (x.pending_sources?.length) hint = '待续查 · ' + x.pending_sources.join('、');
+  else if (x.next_check_due || (x.next_check_at && Date.parse(x.next_check_at) <= Date.now())) {
+    hint = '等待下一轮检查';
+  } else if (x.next_check_at && Number.isFinite(Date.parse(x.next_check_at))) {
+    hint = '预计检查 ' + fmtTime(x.next_check_at);
+  }
+  return hint ? '<div class="cd-meta">' + esc(hint) + '</div>' : '';
+}
+let idleDays = 7;
+function isIdle(x) {
+  if (!x.enabled || data?.settings?.enabled === false || isFinished(x) || x.pending_finish ||
+      x.pending_sources?.length || x.status === 'failed' || x.status === 'running' ||
+      (x.targets || []).some(t => t.waiting_eps?.length)) return false;
+  const ne = x.next_episode;
+  const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0,10);
+  if (ne?.air_date > today && !(x.targets || []).some(t => t.missing_eps?.length)
+      && (ne.episode === 1 || (x.targets || []).every(t =>
+        t.have_season === ne.season && t.have_ep >= ne.episode - 1))) return false;
+  return (x.idle_checks?.days || 0) >= idleDays;
+}
+function isFinished(x) {
+  return !!(x.finished_stopped || x.finished_confirmed) &&
+    !(x.targets || []).some(t => t.missing_eps?.length || t.waiting_eps?.length);
+}
 function cardHtml(x) {
   const _tgts = x.targets || [];
   const _someComplete = _tgts.length > 1
     && _tgts.some((t) => t.have_complete)
     && !_tgts.every((t) => t.have_complete);
-  const state = x.finished_stopped ? ['已完结已停止', '']
-    : x.pending_finish ? ['已集齐，待 TMDB 标完结', ' on']
-    : _someComplete ? ['部分网盘已集齐，继续追更', ' on']
+  const state = x.finished_stopped && isFinished(x) ? ['已完结 · 已停更', '']
     : !x.enabled ? ['已暂停', '']
+    : isFinished(x) ? ['已完结 · 继续洗版', ' on']
+    : x.pending_finish ? ['已集齐 · 等待确认完结', ' on']
+    : _someComplete ? ['部分网盘已集齐，继续追更', ' on']
     : x.status === 'failed' ? ['检查失败', ' warn']
     : x.status === 'running' ? ['检查中', ' busy'] : ['追更中', ' on'];
   const badges = '' +
@@ -202,15 +243,15 @@ function cardHtml(x) {
           + ((t.missing_eps || []).length ? ' · 缺 E' + t.missing_eps.join('、E') : '')
           + ((t.waiting_eps || []).length ? ' · 等待落地 E' + t.waiting_eps.join('、E') : '')
         : t.have_complete_unknown ? '全集（集数未知）'
-        : t.have_complete ? '全集' : '暂无转存') + '</span>').join('');
-  const meta = (x.progress_pending
+        : t.have_complete ? '全集' : t.season_total && t.have_season
+          ? '第 ' + Number(t.have_season) + ' 季 · 共 ' + Number(t.season_total) + ' 集' : '暂无转存') + '</span>').join('');
+  const idle = subFilter === 'idle' && x.idle_checks;
+  const meta = (idle ? '<div class="cd-meta cd-idle-info">' +
+    esc(idle.days + ' 天未转存 · 已查 ' + idle.count + ' 轮') + '</div>' +
+    '<div class="cd-meta">' + esc('最近 ' + fmtTime(idle.last) + ' · ' +
+      (idle.sources || []).join('、')) + '</div>' : '') + (x.progress_pending
       ? '<div class="cd-meta">进度核对中</div>' : '')
-    + (x.enabled && !x.finished_stopped && x.pending_sources?.length
-      ? '<div class="cd-meta">待续查 · ' + esc(x.pending_sources.join('、')) + '</div>'
-      : x.enabled && !x.finished_stopped && x.next_check_due
-      ? '<div class="cd-meta">已到期，等待心跳检查</div>'
-      : x.enabled && !x.finished_stopped && x.next_check_at
-      ? '<div class="cd-meta">下次检查 ' + esc(fmtTime(x.next_check_at)) + '</div>' : '');
+    + checkHint(x);
   return '<article class="cd-card' + (x.enabled ? '' : ' off') +
     '" data-sub-id="' + x.id + '">' +
     '<div class="cd-poster" data-poster-sub="' + x.id + '" role="button" tabindex="0" ' +
@@ -241,15 +282,24 @@ function renderSubs() {
   }
   const q = subQuery.trim().toLowerCase();
   const shown = subs.filter((x) =>
-    (subFilter === 'all' || (subFilter === 'paused' ? (!x.enabled || x.finished_stopped)
+    (subFilter === 'all' || (subFilter === 'paused' ? (!x.enabled && !x.finished_stopped)
+      : subFilter === 'idle' ? isIdle(x)
+      : subFilter === 'finished' ? isFinished(x) && (x.enabled || x.finished_stopped)
       : (x.media_type || 'tv') === subFilter)) &&
     (!q || String(x.title || '').toLowerCase().includes(q)));
+  const bulk = subFilter === 'finished' && shown.length;
   $('#cd-main').innerHTML = shown.length
-    ? '<div class="cd-grid">' + shown.map(cardHtml).join('') + '</div>'
+    ? (bulk ? '<div class="cd-bulk-bar"><span>已完结 · ' + shown.length +
+        ' 部</span><button type="button" id="cd-bulk-open" class="cd-btn small">批量取消订阅</button></div>' : '') +
+      '<div class="cd-grid">' + shown.map(cardHtml).join('') + '</div>'
+    : subFilter === 'idle' ? '<div class="cd-empty"><strong>暂无连续 ' + idleDays +
+      ' 天未转存的订阅</strong>检查记录不足、尚未开播、已暂停和已完结的订阅不会列入。</div>'
     : '<div class="cd-empty"><strong>没有符合的订阅</strong>换个筛选或搜索词试试。</div>';
+  if (bulk) $('#cd-bulk-open').addEventListener('click', () => chooseFinished(shown));
 }
 // 操作后只换这一张卡，不整页重拉、不动其他卡片/海报/滚动位置
 function replaceCard(x) {
+  if (tab === 'subs' && ['paused', 'finished', 'idle'].includes(subFilter)) { renderSubs(); return; }
   updateSummary();
   const el = root.querySelector('[data-sub-id="' + x.id + '"]');
   if (!el || tab !== 'subs') { if (tab === 'subs') renderSubs(); return; }
@@ -261,7 +311,7 @@ function removeCard(id) {
   const el = root.querySelector('[data-sub-id="' + id + '"]');
   if (el) el.remove();
   updateSummary();
-  if (!((data && data.subs) || []).length) renderSubs();
+  if (subFilter === 'finished' || !((data && data.subs) || []).length || !root.querySelector('.cd-card')) renderSubs();
 }
 // 首次加载骨架屏（已有数据时刷新不再闪骨架）
 function skeletonHtml(kind) {
@@ -294,7 +344,10 @@ async function toggle(btn, idArg) {
   try {
     const r = await call('toggle_sub', { id: id, enabled: next });
     sub.enabled = r.enabled;
-    if (next) sub.finished_stopped = false;
+    if (next && sub.finished_stopped) {
+      sub.finished_stopped = false;
+      sub.finished_confirmed = false;
+    }
     mutationSeq++;
     replaceCard(sub);
     TTD.notify('《' + sub.title + '》' + r.message, 'success');
@@ -1129,10 +1182,8 @@ function timerCard(s) {
       : Math.floor(hb / 60) + ' 分钟没跑 ✗ 检查插件是否启用、定时计划是否暂停')];
   return '<div class="cd-timer"><b>定时追更 · 自动心跳</b>' +
     check.map((x) => '<div class="cd-check-line">' + esc(x) + '</div>').join('') +
-    '<ol><li>在实用工具填令牌保存，启用插件后心跳每 5 分钟自动追更，不用再建定时计划</li>' +
-    '<li>已有同周期（<code>*/5 * * * *</code>）手动计划会自动沿用，不会重复跑</li>' +
-    '<li>总开关/栖影联动也可在影视探索「基础配置」追更设置卡改</li></ol>' +
-    '<p class="cd-hint">5 分钟只是心跳，每部剧按自己的检查间隔到期才查。</p></div>';
+    '<p class="cd-hint">每 5 分钟检查一次调度。每部剧按订阅间隔到期后执行，无需另建定时计划。</p>' +
+    '<p class="cd-hint">令牌在实用工具中管理。这里的开关和积分上限需点「保存设置」后生效。</p></div>';
 }
 // ---- 表单优雅交互：toggle / 密码显隐 / stepper / 校验 ----
 // 只改呈现与交互，不改字段名、id 与保存 payload。
@@ -1274,16 +1325,16 @@ function renderSettings() {
     (s.hdhaven_global_max_points ?? 10) + '">' +
     '<input type="hidden" id="set-hd-token" value="">' +
     '<input type="checkbox" id="set-hd-clear" hidden>' +
-    '<div class="cd-save-bar" id="cd-save-bar" hidden>' +
-    '<span>有未保存改动</span>' +
+    '<div class="cd-save-bar" id="cd-save-bar" data-dirty="false">' +
+    '<span role="status" aria-live="polite">暂无改动</span>' +
     '<span class="cd-save-actions">' +
-    '<button type="button" class="cd-btn ghost" id="cd-save-revert">撤销</button>' +
-    '<button type="submit" class="cd-btn primary">保存设置</button>' +
+    '<button type="button" class="cd-btn ghost" id="cd-save-revert" disabled>撤销</button>' +
+    '<button type="button" id="cd-save-settings" class="cd-btn primary" disabled>保存设置</button>' +
     '</span></div>' +
     '</form>';
   const form = $('#cd-settings-form');
   wireFormEnhancements(form);
-  // 手动保存防误触：改动才悬浮出保存条，不自动保存
+  // 手动保存区始终占位，避免编辑时页面跳动。
   const saveBar=$('#cd-save-bar');
   const snapToggles=['set-enabled','set-hd-enabled','set-ps-enabled',
     'set-jy-enabled','set-offline-enabled','set-complete-stop'];
@@ -1293,7 +1344,15 @@ function renderSettings() {
       return (el.validity && el.validity.badInput ? '!' : '')
         + el.value.trim();})]);
   let savedSnap=snap();
-  const refreshSaveBar=()=>{saveBar.hidden=(snap()===savedSnap);};
+  let saving=false;
+  const refreshSaveBar=()=>{
+    const dirty = snap() !== savedSnap;
+    saveBar.dataset.dirty = String(dirty);
+    if (!saving) {
+      saveBar.querySelector('[role=status]').textContent = dirty ? '有未保存改动' : '暂无改动';
+      saveBar.querySelectorAll('button').forEach(b => { b.disabled = !dirty; });
+    }
+  };
   form.addEventListener('change',refreshSaveBar);
   form.addEventListener('input',refreshSaveBar);
   $('#cd-save-revert').addEventListener('click',()=>{
@@ -1303,10 +1362,11 @@ function renderSettings() {
       validateNonNeg($('#'+id));});
     refreshSaveBar();
   });
-  let saving=false;
-  form.addEventListener('submit', async (e) => {
+  // 沙箱未开放 allow-forms 时，原生提交甚至不会触发 submit 事件。
+  const saveSettings = async (e) => {
     e.preventDefault();
     if (saving) return;
+    if (snap() === savedSnap) return;
     if (!validateNonNeg($('#set-hd-points'))) {
       $('#set-hd-points').focus();
       return;
@@ -1337,23 +1397,34 @@ function renderSettings() {
       juying_enabled: $('#set-jy-enabled').checked,
       offline_enabled: $('#set-offline-enabled').checked,
       complete_auto_stop: $('#set-complete-stop').checked,
-      hdhaven_global_max_points: ($('#set-hd-points').value === '' ? 10 : Number($('#set-hd-points').value)),
+      // 全局上限只由工具箱维护，侧栏不回写隐藏字段的旧值。
       re0_max_points: srcCap('set-re0-points'),
       hdhaven_max_points: srcCap('set-hd-src-points'),
       juying_max_points: srcCap('set-jy-points'),
       hdhaven_token: $('#set-hd-token').value.trim(),
       clear_hdhaven_token: $('#set-hd-clear').checked };
     saving=true;
+    const saveLabel = saveBar.querySelector('[role=status]');
+    saveLabel.textContent = '正在保存并核对…';
     const lockEls=[...snapToggles,...snapPoints].map((id)=>$('#'+id))
       .concat(Array.from(form.querySelectorAll(
         '#cd-save-bar button, [data-step]')));
     lockEls.forEach((el)=>{ if (el) el.disabled=true; });
     try {
-      const r = await call('save_settings', payload);
+      const saved = await call('save_settings', payload);
+      const r = await call('get_settings');
+      const keys = ['enabled','hdhaven_enabled','pansou_enabled',
+        'juying_enabled','offline_enabled','complete_auto_stop',
+        're0_max_points','hdhaven_max_points','juying_max_points'];
+      if (!r?.settings || !saved?.settings || keys.some((key) =>
+        (payload[key] === '' ? null : payload[key]) !== (r.settings[key] ?? null))) {
+        throw new Error('设置回读与提交内容不同，请刷新后核对');
+      }
       if (data) data.settings = r.settings;
       settingsData = r.settings;
       banner(r.settings);
       mutationSeq++;
+      if (!form.isConnected) { TTD.notify('已保存', 'success'); return; }
       $('#set-token').value = '';
       $('#set-token').placeholder = '已保存，填新令牌可更换';
       $('#set-hd-token').value = '';
@@ -1383,14 +1454,29 @@ function renderSettings() {
         savedSnap=submittedSnap;
       }
       refreshSaveBar();
+      saveLabel.textContent = snap() === savedSnap ? '已保存' : '有未保存改动';
       TTD.notify('已保存', 'success');
     } catch (err) {
-      TTD.notify(err.message || '保存失败', 'error');
-      refreshSaveBar();
+      saveLabel.textContent = err.message || '保存失败，请重试';
+      TTD.notify(saveLabel.textContent, 'error');
+      if (form.isConnected) refreshSaveBar();
     } finally {
       saving=false;
       lockEls.forEach((el)=>{ if (el) el.disabled=false; });
+      saveBar.querySelectorAll('button').forEach(b => { b.disabled = saveBar.dataset.dirty !== 'true'; });
     }
+  };
+  bindFormAction(form, $('#cd-save-settings'), saveSettings);
+}
+
+function bindFormAction(form, button, action) {
+  button.addEventListener('click', action);
+  form.addEventListener('submit', action);
+  form.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229 ||
+        !e.target.matches('input[type=search],input[type=number]')) return;
+    e.preventDefault();
+    if (!e.repeat && !button.disabled) button.click();
   });
 }
 
@@ -1651,6 +1737,70 @@ function openEdit(id) {
   });
 }
 
+function finishedName(x) {
+  return esc(x.title) + (x.year ? ' (' + esc(x.year) + ')' : '') +
+    (x.season ? ' · 第 ' + esc(x.season) + ' 季' : '') +
+    (x.finished_stopped ? '' : ' · 继续洗版') +
+    ' · ' + (x.targets || []).map(t => esc(DISKS[t.provider] || t.provider)).join('、');
+}
+function chooseFinished(shown) {
+  const items = shown.filter(x => isFinished(x) && x.rule_version && !x.progress_pending);
+  if (!items.length || data.inventory_incomplete || data.patch_failed || data.patch_pending) {
+    TTD.notify('请先刷新并等待库存核对完成', 'warning'); return;
+  }
+  modal('选择已完结订阅',
+    '<label class="cd-choice"><input type="checkbox" id="cd-all-finished">全选当前结果（' +
+    items.length + ' 部）</label>' +
+    (items.length === shown.length ? '' : '<p>核对中的订阅暂不可选</p>') +
+    items.map((x,i) => '<label class="cd-choice"><input type="checkbox" data-finished="' +
+      i + '"><span>' + finishedName(x) + '</span></label>').join(''),
+    '<button type="button" class="cd-btn primary" id="cd-bulk-review" disabled>下一步</button>');
+  const all = $('#cd-all-finished'), review = $('#cd-bulk-review');
+  const boxes = [...root.querySelectorAll('[data-finished]')];
+  const selected = () => boxes.filter(b => b.checked).map(b => items[Number(b.dataset.finished)]);
+  const update = () => {
+    const n = selected().length;
+    all.checked = n === boxes.length; all.indeterminate = n > 0 && !all.checked;
+    review.disabled = !n; review.textContent = '下一步 · 已选 ' + n + ' 部';
+  };
+  all.onchange = () => { boxes.forEach(b => { b.checked = all.checked; }); update(); };
+  boxes.forEach(b => { b.onchange = update; });
+  review.onclick = () => {
+    const picked = selected();
+    if (!picked.length) return;
+    modal('确认取消 ' + picked.length + ' 部订阅？',
+      '<p>将移除以下订阅和关联候选记录，停止后续追更及洗版。网盘文件保留。</p>' +
+      picked.map(x => '<div class="cd-choice">' + finishedName(x) + '</div>').join(''),
+      '<button type="button" class="cd-btn danger" id="cd-bulk-ok">确认取消 ' + picked.length + ' 部</button>');
+    $('#cd-bulk-ok').onclick = (event) => cancelFinished(picked, event.currentTarget);
+  };
+}
+async function cancelFinished(items, button) {
+  if (button.disabled) return;
+  button.disabled = true;
+  activeOps++; mutationSeq++;
+  let done = 0, error = '';
+  try {
+    for (const x of items) {
+      if (overlay.hidden || !button.isConnected || root.isConnected === false) break;
+      button.textContent = '取消中 ' + (done + 1) + '/' + items.length + ' · 关闭可停止后续操作';
+      const res = await call('delete_sub', {id:x.id, finished_only:true,
+        expected_rule:x.rule_version, expected_title:x.title});
+      if (res?.id !== x.id) throw new Error('未收到明确回执，请刷新核对');
+      data.subs = data.subs.filter(s => s.id !== x.id);
+      done++;
+    }
+  } catch (err) { error = err.message || '结果未确认，请刷新核对'; }
+  finally {
+    activeOps--; mutationSeq++;
+    if (button.isConnected && !overlay.hidden) closeModal();
+    if (tab === 'subs') renderSubs();
+    const rest = items.length - done;
+    TTD.notify('已取消 ' + done + ' 部' + (rest ? '，剩余 ' + rest + ' 部未确认' : '') +
+      (error ? ' · ' + error : ''), rest ? 'warning' : 'success');
+  }
+}
+
 function confirmDelete(id) {
   const x = (data.subs || []).find((v) => v.id === id);
   if (!x) return;
@@ -1728,7 +1878,7 @@ async function openAdd(prefill) {
     (prefill && prefill.year
       ? '<p class="cd-hint">来自详情页：' + esc(prefill.title) + '（' +
         esc(prefill.year) + '），请核对年份。</p>' : '') +
-    '<div><button type="submit" class="cd-btn primary">搜索</button></div></form>' +
+    '<div><button type="button" id="cd-search-now" class="cd-btn primary">搜索</button></div></form>' +
     '<div id="add-results" class="cd-results"></div>', '');
   const doSearch = async () => {
     const seq = ++searchSeq;
@@ -1771,7 +1921,7 @@ async function openAdd(prefill) {
   $('#add-q').addEventListener('compositionend', scheduleSearch);
   root.querySelectorAll('[name=add-type]').forEach((r) =>
     r.addEventListener('change', scheduleSearch));
-  $('#cd-search-form').addEventListener('submit', (e) => {
+  bindFormAction($('#cd-search-form'), $('#cd-search-now'), (e) => {
     e.preventDefault();
     if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
     doSearch();
@@ -1822,7 +1972,7 @@ async function takePendingAdd() {
 // next_check_at/next_check_due 不进弱合并/补丁覆盖：下次检查
 // 每次按当前账本现算，旧值覆盖回来会首屏误报已到期。
 const PATCH_FIELDS = ['targets', 'next_episode', 'pending',
-  'finished_stopped', 'pending_finish', 'finished_seasons',
+  'finished_stopped', 'finished_confirmed', 'pending_finish', 'finished_seasons',
   'status'];
 const isEmptyVal = (v) => v == null || v === ''
   || (Array.isArray(v) && !v.length)
@@ -1872,7 +2022,7 @@ function mergeProgress(prev, next) {
               && (t.have_ep || 0) <= (o.have_ep || 0))))) {
         return { ...o, max_points: t.max_points };
       }
-      if (oldSeason === season && o.season_total && !t.season_total) {
+      if (oldSeason === season && o.season_total >= (t.have_ep || 0) && o.season_total && !t.season_total) {
         return { ...t, season_total: o.season_total,
           have_complete: o.have_complete,
           have_complete_ep: o.have_complete_ep,
@@ -1898,7 +2048,7 @@ function applyListPatch(patch, seq, mseq) {
   let changed = false;
   for (const p of (patch && patch.subs) || []) {
     const cur = byId.get(p.id);
-    if (!cur) continue;
+    if (!cur || (cur.rule_version && p.rule_version && cur.rule_version !== p.rule_version)) continue;
     if (p.rule_version) cur.rule_version = p.rule_version;
     if (cur.progress_pending && !patch.inventory_incomplete) {
       cur.progress_pending = false;
@@ -1907,7 +2057,7 @@ function applyListPatch(patch, seq, mseq) {
     cur.verified_at = patch.checked_at || cur.verified_at;
     for (const k of PATCH_FIELDS) {
       if (patch.inventory_incomplete &&
-          ['finished_stopped', 'finished_seasons', 'pending_finish'].includes(k)) continue;
+          ['finished_stopped', 'finished_confirmed', 'finished_seasons', 'pending_finish'].includes(k)) continue;
       // 完整新核对以补丁为准，可修正集数（不永久取最大）；
       // 未标 verified 的旧补丁才用弱进度保留上次有效值。
       if (k === 'targets' && !patch.verified
@@ -1940,9 +2090,20 @@ function applyListPatch(patch, seq, mseq) {
   }
   return changed;
 }
-async function fetchListPatch(seq, mseq) {
+async function fetchListPatch(seq, mseq, attempt = 0) {
   try {
-    const patch = await call('list_subs_patch');
+    const patch = data?.background_patch
+      ? await call('list_subs_patch', {background:true}) : await call('list_subs_patch');
+    if (seq !== listSeq || mseq !== mutationSeq || !data) return;
+    if (patch?.waiting && attempt < 100) {
+      setTimeout(() => {
+        if (root.isConnected !== false && seq === listSeq && mseq === mutationSeq &&
+            !document.hidden && tab === 'subs') fetchListPatch(seq, mseq, attempt + 1);
+      }, attempt < 2 ? 1200 : 3000);
+      return;
+    }
+    if (patch?.stale) { data.patch_failed = true; data.patch_pending = false; updateSummary(); return; }
+    if (patch?.failed || patch?.waiting) throw new Error('核对未完成');
     applyListPatch(patch, seq, mseq);
   } catch (e) {
     // 补丁失败保留上次有效值并标明，汇总显示最近核对时间
@@ -2017,7 +2178,12 @@ async function loadSettings() {
     const r = await call('get_settings');
     settingsData = r.settings;
     if (data) data.settings = r.settings;
-  } catch (e) { /* 读不到也用默认表单打开，不挡填令牌 */ }
+  } catch (e) {
+    if (tab === 'settings') {
+      $('#cd-main').innerHTML = '<div class="cd-empty">暂时无法读取设置，请点刷新重试</div>';
+    }
+    return;
+  }
   if (tab !== 'settings') return;
   banner((data && data.settings) || settingsData);
   renderSettings();
@@ -2039,7 +2205,7 @@ async function load() {
     // providers 不预取：编辑/添加时再取，不挡列表与用户操作
     banner(data.settings);
     if (tab === 'subs') renderSubs();
-    else if (tab === 'settings') renderSettings();
+    else if (tab === 'settings') { if (!$('#cd-settings-form')) renderSettings(); }
     else {
       if (!historyData) $('#cd-main').innerHTML = skeletonHtml('logs');
       historyData = await call('history');
@@ -2066,6 +2232,11 @@ async function load() {
 
 root.querySelectorAll('[data-tab]').forEach((b) =>
   b.addEventListener('click', async () => {
+    if (tab === 'settings' && $('#cd-save-bar')?.dataset.dirty === 'true') {
+      $('#cd-save-bar').scrollIntoView({block:'center'});
+      TTD.notify('请先保存或撤销设置改动', 'warning');
+      return;
+    }
     tab = b.dataset.tab;
     updateSummary();
     $('#cd-toolbar').hidden = tab !== 'subs';
@@ -2086,6 +2257,11 @@ root.querySelectorAll('[data-tab]').forEach((b) =>
   }));
 
 $('#cd-refresh').addEventListener('click', async () => {
+  if (tab === 'settings' && $('#cd-save-bar')?.dataset.dirty === 'true') {
+    $('#cd-save-bar').scrollIntoView({block:'center'});
+    TTD.notify('请先保存或撤销设置改动', 'warning');
+    return;
+  }
   const btn = $('#cd-refresh');
   const old = btn.textContent;
   btn.disabled = true;
@@ -2190,9 +2366,26 @@ $('#cd-main').addEventListener('keydown', (e) => {
     openSubHistory(Number(poster.dataset.posterSub));
   }
 });
+const idleSelect = $('#cd-idle-days');
+idleSelect.innerHTML = Array.from({length:9}, (_,i) => '<option>' + (i+7) + '</option>').join('');
+let idleTouched = false;
+if (TTD.getState) Promise.resolve(TTD.getState()).then(s => {
+  if (!idleTouched && Number.isInteger(s?.idleDays) && s.idleDays >= 7 && s.idleDays <= 15) {
+    idleDays = s.idleDays; idleSelect.value = String(idleDays);
+    if (data && tab === 'subs' && subFilter === 'idle') renderSubs();
+  }
+}).catch(()=>{});
+idleSelect.addEventListener('change', () => {
+  idleTouched = true;
+  idleDays = Math.min(15, Math.max(7, Number(idleSelect.value) || 7));
+  if (data && tab === 'subs') renderSubs();
+  if (TTD.setState) Promise.resolve(TTD.setState({idleDays})).catch(() =>
+    TTD.notify('本次筛选已生效，天数偏好未保存', 'warning'));
+});
 root.querySelectorAll('[data-filter]').forEach((b) =>
   b.addEventListener('click', () => {
     subFilter = b.dataset.filter;
+    $('#cd-idle-tools').hidden = subFilter !== 'idle';
     root.querySelectorAll('[data-filter]').forEach((x) => x.classList.toggle('on', x === b));
     if (data) renderSubs();
   }));

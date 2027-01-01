@@ -99,3 +99,12 @@ padding:16px;color:var(--ttd-text,#eee);font-family:system-ui,sans-serif}
  .ps-types{gap:5px}
  .ps-source{padding:6px 7px}
 }
+
+/* 桌面宽屏：内容居中，窄侧栏沿用原布局。 */
+@media(min-width:760px){
+  #ps-root{max-width:1280px;margin-inline:auto}
+  #ps-root .ps-bar,#ps-home{width:100%;max-width:none;box-sizing:border-box}
+  #ps-root .ps-bar{gap:12px}
+  #ps-list,#ps-home{gap:16px}
+  #ps-list>* ,#ps-home>*{min-width:0}
+}

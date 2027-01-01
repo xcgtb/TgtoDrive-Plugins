@@ -22,8 +22,14 @@
       <button type="button" data-filter="all" class="on">全部</button>
       <button type="button" data-filter="tv">剧集</button>
       <button type="button" data-filter="movie">电影</button>
+      <button type="button" data-filter="finished">已完结</button>
+      <button type="button" data-filter="idle">无进展</button>
       <button type="button" data-filter="paused">已暂停</button>
       <button type="button" id="cd-search-toggle" class="cd-search-toggle" aria-label="查找已订阅作品" aria-expanded="false" title="查找">⌕</button>
+    </div>
+    <div id="cd-idle-tools" hidden>
+      <label>连续 <select id="cd-idle-days" aria-label="无进展天数"></select> 天未转存</label>
+      <span>按至少两个来源成功查询的记录统计，升级后开始累计。</span>
     </div>
     <label class="cd-search" id="cd-search-row" hidden><span aria-hidden="true">⌕</span>
       <input id="cd-search" type="search" placeholder="查找已订阅作品" autocomplete="off">

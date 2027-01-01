@@ -157,3 +157,14 @@ white-space:pre-wrap;word-break:break-all}
  .sp-kpi,.sp-panel,.sp-group{padding:12px}
  .sp-kpi-sub,.sp-config summary span{font-size:11.5px}
 }
+
+/* 桌面宽屏：内容居中，窄侧栏沿用原布局。 */
+@media(min-width:760px){
+  .sp{max-width:1240px;margin-inline:auto;padding-inline:clamp(20px,3vw,36px)}
+  .sp-head{padding:28px}
+  .sp-cols,.sp-kpis{gap:16px}
+  .sp-cols>.sp-panel:only-child,.sp-cols>.sp-panel:has(+ [hidden]),.sp-cols>[hidden]+.sp-panel{grid-column:1/-1}
+  .sp-panel,.sp-config{min-width:0}
+  .sp-card{column-gap:22px}
+  #sp-actions{max-width:620px;gap:10px}
+}

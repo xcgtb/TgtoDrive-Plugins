@@ -443,17 +443,13 @@ html{scroll-padding-bottom:132px}
   -webkit-tap-highlight-color:transparent}
 .cd-stepper button:hover{border-color:var(--cd-primary);color:var(--cd-primary)}
 .cd-stepper button:active{opacity:.7}
-/* 保存条悬浮底部、改动才出现，不下滑也看得到；抬高避开本体底部导航 */
-#cd-settings-form{padding-bottom:calc(110px + env(safe-area-inset-bottom,0px))}
-.cd-save-bar{position:fixed;left:50%;transform:translateX(-50%);
-  bottom:calc(92px + env(safe-area-inset-bottom,0px));z-index:60;
-  width:min(680px,calc(100vw - 24px));display:flex;
-  align-items:center;justify-content:space-between;gap:14px;
-  padding:10px 12px 10px 18px;border-radius:16px;font-size:14px;font-weight:600;
-  color:var(--ttd-text);background:color-mix(in srgb,var(--ttd-bg,#0b1220) 88%,transparent);
-  backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
-  border:1px solid var(--cd-line);box-shadow:0 12px 32px rgba(0,0,0,.35)}
-.cd-save-bar[hidden]{display:none}
+/* 表单内操作区，随页面滚动，不覆盖设置。 */
+.cd-save-bar{position:static;grid-column:1/-1;display:flex;align-items:center;
+  justify-content:space-between;flex-wrap:wrap;gap:10px;padding:14px 0 6px;
+  border-top:1px solid var(--cd-line);color:var(--ttd-sub);font-size:13px}
+.cd-save-bar[data-dirty=true] [role=status]{color:var(--cd-primary)}
+.cd-save-bar [role=status]{overflow-wrap:anywhere}
+.cd-save-bar button:disabled{opacity:.55;cursor:default}
 .cd-save-actions{display:flex;gap:8px;align-items:center;flex:none}
 /* 编辑订阅：标题 / 网盘 chip / 画质 segmented / select */
 .cd-edit-title{font-size:16px}
@@ -602,7 +598,8 @@ details.cd-cands{margin-top:8px}details.cd-cands>summary{cursor:pointer;font-siz
 .cd-card:has(.cd-menu:not([hidden])){z-index:30}
 .cd-poster{border-radius:20px 20px 0 0}
 .cd-menu{z-index:60;max-width:calc(100vw - 24px)}
-.cd-next-ep{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cd-info .cd-meta.cd-next-ep{display:flex;flex-wrap:wrap;align-items:baseline;gap:1px 6px;white-space:normal;overflow:visible;text-overflow:clip}
+.cd-next-ep strong{white-space:nowrap;font-weight:600;color:var(--cd-primary);font-variant-numeric:tabular-nums}
 @media(max-width:640px){
 .cd-poster{border-radius:14px 14px 0 0}
 .cd-next-ep{font-size:11px;margin-top:4px}
@@ -804,4 +801,43 @@ details.cd-cands{margin-top:8px}details.cd-cands>summary{cursor:pointer;font-siz
  .cd-logs{--gap:7px;margin:0}
  .cd-round-result{gap:2px 6px;font-size:14px}
  .cd-round-result b,.cd-round-issue,.cd-round-result small{font-size:12px}
+}
+
+/* 桌面端表单与保存条共用中线，窄侧栏保留单列。 */
+#cd-settings-form{margin-inline:auto;width:100%;grid-template-columns:minmax(0,1fr)}
+#cd-settings-form>*{min-width:0}
+@media(min-width:760px){
+  .cd{max-width:1440px;margin-inline:auto;box-sizing:border-box}
+  .cd-grid>.cd-card:only-child{width:100%;justify-self:center}
+  .cd-grid>.cd-card{content-visibility:auto;contain-intrinsic-size:auto 432px}
+  .cd-card:has(.cd-menu:not([hidden])){content-visibility:visible}
+}
+@media(min-width:940px){
+  #cd-settings-form{max-width:1080px;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+  #cd-settings-form .cd-group:nth-of-type(2){grid-column:1;grid-row:2}
+  #cd-settings-form .cd-group:nth-of-type(3){grid-column:2;grid-row:1}
+  #cd-settings-form .cd-group,#cd-settings-form .cd-timer{padding:20px 22px}
+}
+
+@media(max-width:480px){
+  .cd-filters{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) repeat(3,minmax(0,1.34fr)) auto;gap:clamp(3px,1vw,5px)}
+  .cd-filters button[data-filter]{min-width:0;padding:7px 0;white-space:nowrap;font-size:clamp(12px,3.35vw,13px)}
+}
+
+.cd-bulk-bar,.cd-choice{display:flex;align-items:center;gap:12px;font-size:14px}
+.cd-bulk-bar{justify-content:space-between;margin:0 0 14px;color:var(--ttd-sub)}
+.cd-choice{padding:13px 0;overflow-wrap:anywhere;line-height:1.55}
+.cd-choice+.cd-choice{border-top:1px solid var(--cd-line)}
+label.cd-choice{cursor:pointer}
+.cd-choice input{width:18px;height:18px;flex:none;accent-color:var(--cd-primary)}
+#cd-bulk-ok{white-space:normal}
+
+#cd-idle-tools:not([hidden]){display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;font-size:14px}
+#cd-idle-tools span{font-size:12px;color:var(--ttd-sub)}
+#cd-idle-days{background:var(--cd-surface);color:var(--ttd-text);padding:7px 10px;border:1px solid var(--cd-line);border-radius:10px;font:inherit}
+.cd-info .cd-meta.cd-idle-info{color:var(--cd-primary);font-weight:600}
+@media(min-width:940px){
+  .cd:has(#cd-settings-form){max-width:1152px}
+  #cd-settings-form .cd-group{align-content:start}
+  #cd-settings-form .cd-timer{background:var(--cd-surface);border-radius:18px}
 }

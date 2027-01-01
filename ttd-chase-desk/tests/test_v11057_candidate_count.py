@@ -45,9 +45,10 @@ def test_pw_toggle_only_with_input():
 def test_token_and_save_prominent():
     css = (root / "page.css").read_text()
     assert "令牌与积分" not in js  # 侧栏隐藏令牌区，配置在实用工具
-    assert 'cd-save-bar' in js and 'requestSubmit' not in js  # v1.10.67 悬浮保存条手动保存
-    assert ".cd-save-bar" in css and "position:fixed" in css
-    assert "padding-bottom:calc(110px" in css
+    assert 'cd-save-bar' in js and 'requestSubmit' not in js  # 表单内保存区手动保存
+    assert ".cd-save-bar{position:static" in css
+    assert ".cd-save-bar button:disabled" in css
+    assert ".cd-save-bar{position:fixed" not in css
 def test_pansou_copy_and_hd_token_hidden():
     assert "115 / 123 / 光鸭，免费" in js
     assert "passwordField('set-hd-token'" not in js
@@ -63,21 +64,3 @@ if __name__ == "__main__":
     test_token_and_save_prominent()
     test_pansou_copy_and_hd_token_hidden()
     print("candidate count ok")
-
-def test_pw_toggle_only_with_input():
-    assert 'aria-pressed="false" hidden>显示</button>' in js
-    assert "btn.hidden = !pwInput.value" in js
-
-def test_token_and_save_prominent():
-    css = (root / "page.css").read_text()
-    assert "令牌与积分" not in js  # 侧栏隐藏令牌区，配置在实用工具
-    assert 'cd-save-bar' in js and 'requestSubmit' not in js  # v1.10.67 悬浮保存条手动保存
-    assert ".cd-save-bar" in css and "position:fixed" in css
-    assert "padding-bottom:calc(110px" in css
-
-def test_pansou_copy_and_hd_token_hidden():
-    assert "115 / 123 / 光鸭，免费" in js
-    assert "passwordField('set-hd-token'" not in js
-    assert '<input type="hidden" id="set-hd-token"' in js
-    # 后端盘搜确实接光鸭
-    assert "盘搜只查 115/123/光鸭" in src
