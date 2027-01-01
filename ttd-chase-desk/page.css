@@ -889,25 +889,3 @@ label.cd-choice{cursor:pointer}
 .cd-order-row button{width:40px;background:color-mix(in srgb,var(--ttd-text) 6%,transparent)}
 .cd-order .cd-hint{margin:0;line-height:1.6;overflow-wrap:anywhere}
 #cd-settings-form .cd-timer{grid-column:1/-1}
-
-/* 追更记录卡片（替代时间线） */
-.cd-hist-filters{grid-template-columns:1fr 1fr 1fr}
-.cd-hist-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:10px;margin:0 2px;align-items:start}
-.cd-hist-card{background:var(--cd-surface);border:1px solid var(--cd-line);border-radius:16px;min-width:0;overflow:hidden}
-.cd-hist-card-head{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;width:100%;padding:12px 14px;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;align-items:center}
-.cd-hist-card-title{font-weight:650;font-size:15px;overflow-wrap:anywhere;min-width:0}
-.cd-hist-pill{flex:none;font-size:12px;font-weight:650;padding:2px 9px;border-radius:999px;background:var(--cd-primary-soft);color:var(--cd-primary)}
-.cd-hist-card.is-success .cd-hist-pill{background:color-mix(in srgb,#10b981 16%,transparent);color:color-mix(in srgb,#0bab78 75%,var(--ttd-text))}
-.cd-hist-card.is-warn .cd-hist-pill{background:color-mix(in srgb,#ef921c 16%,transparent);color:color-mix(in srgb,#ef921c 75%,var(--ttd-text))}
-.cd-hist-ep{grid-column:1/-1;font-size:14px}
-.cd-hist-card-head time{font-size:12px;color:var(--ttd-sub);font-variant-numeric:tabular-nums}
-.cd-hist-meta{grid-column:1/-1;font-size:12.5px;color:var(--ttd-sub);line-height:1.55;overflow-wrap:anywhere}
-.cd-hist-card .cd-chev{justify-self:end}
-.cd-hist-card.open .cd-chev{transform:rotate(225deg)}
-.cd-hist-card .cd-log-detail{border-radius:0;padding:2px 12px 10px}
-@media(max-width:640px){.cd-hist-cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.cd-hist-card-head{padding:10px 11px}.cd-hist-card-title{font-size:13.5px}}
-@media(max-width:360px){.cd-hist-cards{grid-template-columns:minmax(0,1fr)}}
-
-/* 记录卡复用资源账本 cd-entry 样式，只补按钮重置与两列 */
-.cd-hist-card-head{display:block;width:100%;padding:0;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
-.cd-hist-card .cd-log-detail{margin-top:8px;padding:2px 0 0}

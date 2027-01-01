@@ -1,6 +1,6 @@
 """多路检索，自动补集追新并转存到所选网盘。"""
 
-__version__ = "2.1.1"
+__version__ = "2.0.12"
 import contextlib
 import fcntl
 import logging
@@ -13,7 +13,7 @@ from pathlib import Path
 
 # HDHAVEN_CLIENT_ID 是公开标识，打包时由构建脚本注入；源码仓库里保持占位。
 # 真实密钥只存中转服务端，插件不持有、不注入，请求不再带密钥头。
-HDHAVEN_CLIENT_ID = "aeb13342-38f4-447d-aa45-6fad0fc45a21"
+HDHAVEN_CLIENT_ID = "__HDHAVEN_CLIENT_ID__"
 # 中转域名暂定，改域名只改这一处；HDHAVEN_API 由它派生。
 HDHAVEN_RELAY_BASE = "https://relay.xclogc.top"
 HDHAVEN_API = HDHAVEN_RELAY_BASE + "/api/openapi/v1"
@@ -7886,21 +7886,6 @@ def _history_status(message):
     return 'failed'
 
 
-def _history_events(stats):
-    """结构化事件：每来源一行落盘，界面不再正则拆 message。"""
-    events=[]
-    for r in (stats or {}).get('rows') or []:
-        result=str(r.get('result') or '')
-        ep=result.split(None,1)[1] if result.startswith(('转存 ','洗版 ')) else ''
-        events.append({'title':r.get('title') or '','source':r.get('source') or '',
-            'target':r.get('target') or '','result':result,'episode':ep,
-            'candidates':r.get('candidates') or 0,'latest':r.get('latest') or '',
-            'have':r.get('have') or '','reason':r.get('reason') or '',
-            'points_actual':r.get('points') if r.get('actual') else None,
-            'gap_fill':bool(r.get('gap_fill')),'offline':bool(r.get('offline'))})
-    return events
-
-
 def _record_history(context, message, run_id=None, status=None):
     """每轮追更结果记进 data_dir 账本，页面「追更记录」读它。
     手动检查先以 status=running 立即落一条「检查中」，跑完带
@@ -7914,7 +7899,7 @@ def _record_history(context, message, run_id=None, status=None):
         rid = run_id or uuid.uuid4().hex[:16]
         final = status or _history_status(message)
         text = str(message)
-        stats = _run_stats(text)
+        stats = _run_stats(text) if len(text) > 8000 else None
         with _file_lock(path):
             rows = _read_history_rows(path)
             _expire_stale_running(
@@ -7924,8 +7909,10 @@ def _record_history(context, message, run_id=None, status=None):
             for row in rows:
                 if isinstance(row, dict) and row.get('id') == rid:
                     row['message'] = text[:8000]
-                    row['stats'] = stats
-                    row['events'] = _history_events(stats)
+                    if stats is not None:
+                        row['stats'] = stats
+                    else:
+                        row.pop('stats', None)
                     row['status'] = final
                     row['updated_at'] = now
                     if final != 'running':
@@ -7935,8 +7922,8 @@ def _record_history(context, message, run_id=None, status=None):
             rows.insert(0, {'id': rid, 'at': now, 'updated_at': now,
                             'drill': False, 'status': final,
                             'message': text[:8000]})
-            rows[0]['stats'] = stats
-            rows[0]['events'] = _history_events(stats)
+            if stats is not None:
+                rows[0]['stats'] = stats
             _write_history_rows(path, rows)
             return rid
     except Exception:
@@ -8956,7 +8943,7 @@ def _run_stats(message):
         if done and '无新集' not in tail and '本体本轮已转存' not in tail \
                 and '本体后台转存未落定' not in tail and '跳过' not in tail.split(
                 done.group(0))[0]:
-            ep = _ep(_re.sub(r'\s*\d+分.*$', '', done.group(3).split('（补缺口', 1)[0].strip())) or row['latest']
+            ep = _ep(done.group(3).split('（补缺口', 1)[0].strip()) or row['latest']
             if source == '栖影' and '；' not in rest:
                 detail = _re.search(r'(\d+|未知)分 分享者(.*?) 已有', rest)
                 if detail:
@@ -9064,11 +9051,8 @@ def _run_stats(message):
     if transferred:
         done_rows = [r for r in rows
                      if r['result'].startswith(('转存', '洗版'))]
-        _actual = sum(r['points'] for r in done_rows if r.get('actual'))
-        summary = '%s%s · %s' % (
-            who, '、'.join(dict.fromkeys(r['result'] for r in done_rows)),
-            ('实扣%d分' % _actual) if any(r.get('actual') for r in done_rows)
-            else '实扣待确认')
+        summary = '%s%s · %d分' % (
+            who, '、'.join(dict.fromkeys(r['result'] for r in done_rows)), spent)
     elif any(r['result'] in ('本体已转', '本体处理中') for r in rows):
         summary = '%s%s · 0分' % (who, next(
             r['result'] for r in rows
@@ -9093,7 +9077,7 @@ def _run_stats(message):
              'text': '%s %s' % (r['source'], r['result'])} for r in rows]
     return {'candidates': cand, 'transferred': transferred,
             'failed': failed + len(timeout_notes), 'skipped': skipped,
-            'points_spent': spent, 'actual_spent': sum(r['points'] for r in rows if r.get('actual')), 'sources': sources,
+            'points_spent': spent, 'sources': sources,
             'rows': rows, 'notes': clean_notes,
             'summary': summary, 'titles': titles, 'timeout_titles': timeout_titles,
             'segments': segs}
@@ -9139,7 +9123,7 @@ def _history_items(rows, ledger_rows, body, titles):
             'updated_at': r.get('updated_at'),
             'status': r.get('status') or 'done',
             'title': '追更检查', 'message': r.get('message') or '',
-            'stats': st, 'events': r.get('events') or _history_events(st),
+            'stats': st,
             'changed': bool(r.get('status') in ('running', 'failed',
                                                 'partial')
                             or st['transferred'] or st['failed']
