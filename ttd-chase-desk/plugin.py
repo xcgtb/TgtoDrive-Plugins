@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "2.0.6"
+__version__ = "2.0.7"
 import contextlib
 import fcntl
 import logging
@@ -303,22 +303,43 @@ def _has_complete(complete, sid, target, season):
         for s in (1, None))
 
 
+def _best_quality(ents):
+    """一组画质账取最高一份：按洗版阶梯两两比，与入账/重放
+    顺序无关；同规格取体积大者。低画质旧包重放不能把基准
+    降档（哈利·波特连环误洗根因）。"""
+    best = None
+    for ent in ents or []:
+        if not isinstance(ent, dict):
+            continue
+        if best is None or _quality_better(ent, best) or (
+                not _quality_better(best, ent)
+                and (ent.get('res') or 0, ent.get('tag') or 0)
+                >= (best.get('res') or 0, best.get('tag') or 0)
+                and (ent.get('size') or 0) > (best.get('size') or 0)):
+            best = ent
+    return best
+
+
 def _effective_quality(quality, sid, target, season):
-    """洗版画质基准跨桶取最新：S01/季未知互看，取画质更高一份，
-    任一桶洗版记账后另一桶同候选不再重复洗。"""
+    """洗版画质基准跨桶取最高：S01/季未知互看，顶层与按集账
+    一起比取画质更高一份。存量账本顶层已被低画质重放降档
+    时，按集账里的高画质仍能把基准撑住、自愈误洗。"""
     season = _season_key(season)
     keys = [_have_key(sid, target, season)]
     if season in (1, None):
         keys.append(_have_key(sid, target, None))
         keys.append(_have_key(sid, target, 1))
-    ents = [(quality or {}).get(k) for k in dict.fromkeys(keys)]
-    ents = [e for e in ents if isinstance(e, dict)]
-    if not ents:
-        return None
-    return max(ents, key=lambda e: (e.get('res') or 0,
-                                    e.get('tag') or 0,
-                                    e.get('size') or 0,
-                                    e.get('episode') or 0))
+    ents = []
+    for k in dict.fromkeys(keys):
+        ent = (quality or {}).get(k)
+        if not isinstance(ent, dict):
+            continue
+        ents.append(ent)
+        per_ep = ent.get('eps') if isinstance(ent.get('eps'), dict) \
+            else {}
+        ents.extend(q for q in per_ep.values()
+                    if isinstance(q, dict))
+    return _best_quality(ents)
 
 
 def _effective_episode_quality(quality, sid, target, season):
@@ -347,12 +368,7 @@ def _effective_episode_quality(quality, sid, target, season):
                 and str(top_ep) not in per_ep:
             items.append((top_ep, ent))
         for ep, q in items:
-            old = out.get(ep)
-            if old is None or (q.get('res') or 0, q.get('tag') or 0,
-                               q.get('size') or 0) > (
-                    old.get('res') or 0, old.get('tag') or 0,
-                    old.get('size') or 0):
-                out[ep] = q
+            out[ep] = _best_quality([out.get(ep), q])
     return out
 
 
@@ -786,13 +802,16 @@ def _record_quality(context, quality, key, ep, qual, source,
                 and not _quality_better(prev, qual)):
             per_ep[str(x)] = ent
     new_top = max([ep or 0] + list(covered))
-    if new_top >= (old.get('episode') or 0):
-        merged = dict(ent)
-        merged['episode'] = new_top
-        merged['complete_unknown'] = bool(complete_unknown)
-    else:
-        merged = dict(old)
-        merged.pop('eps', None)
+    # 顶层基准只升不降、与重放顺序无关：每轮重放已转候选时
+    # 低画质旧包最后入账也不能覆盖高画质基准。顶层由按集账
+    # 最高一份派生，存量降档账本下一次记账即自愈校正。
+    best = _best_quality([old, ent] + list(per_ep.values())) or ent
+    merged = dict(best)
+    merged.pop('eps', None)
+    merged['episode'] = max(new_top, old.get('episode') or 0)
+    merged['complete_unknown'] = bool(
+        complete_unknown if best is ent
+        else best.get('complete_unknown'))
     merged['eps'] = per_ep
     quality[key] = merged
     try:
@@ -1349,6 +1368,11 @@ def _classify_episode(info, text, episodes, sid, target, have_end,
             prev = ep_quality.get(x)
             if prev is not None and _quality_better(qual, prev):
                 return 'wash', cand_eps, gaps
+        if cand_eps and all(x in ep_quality for x in cand_eps):
+            # 按集账覆盖候选全部集数：以按集判定为准，不再
+            # 回退顶层基准。候选差于已转最好版本、只优于最旧
+            # 版本时必须 skip，防逐个往下洗花分。
+            return 'skip', cand_eps, gaps
     if e == (have_end or 0) and _quality_better(qual, old_qual):
         return 'wash', cand_eps, gaps
     return 'skip', cand_eps, gaps
