@@ -1,6 +1,6 @@
 """多路检索，自动补集追新并转存到所选网盘。"""
 
-__version__ = "2.1.0"
+__version__ = "2.1.1"
 import contextlib
 import fcntl
 import logging

@@ -944,16 +944,25 @@ function renderHistory(h) {
     histLimit += 100;
     renderHistory(h);
   });
-  bindDetails(root);
-  root.querySelectorAll('.cd-log[data-expand]').forEach((el) => {
-    const toggle = el.querySelector('.cd-round-toggle');
+  root.querySelectorAll('[data-hist-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      histFilter = btn.dataset.histFilter;
+      renderHistory(h);
+    });
+  });
+  root.querySelector('[data-hist-clear]')?.addEventListener('click', () => {
+    histSub = null;
+    renderHistory(h);
+  });
+  root.querySelectorAll('.cd-hist-card[data-expand]').forEach((el) => {
+    const toggle = el.querySelector('.cd-hist-card-head');
+    if (!toggle) return;
     toggle.addEventListener('click', () => {
       const d = el.querySelector('.cd-log-detail');
       const open = el.classList.toggle('open');
       toggle.setAttribute('aria-expanded', String(open));
       if (d && open && !d.hasChildNodes()) {
         d.innerHTML = details.get(el.dataset.histKey)?.() || '';
-        bindDetails(d);
       }
       if (d) d.hidden = !open;
       if (open) histExpanded.add(el.dataset.histKey);
