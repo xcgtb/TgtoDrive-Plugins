@@ -1,6 +1,6 @@
 """多路检索，自动补集追新并转存到所选网盘。"""
 
-__version__ = "2.0.11"
+__version__ = "2.0.12"
 import contextlib
 import fcntl
 import logging
@@ -4828,6 +4828,64 @@ def _sub_aliases(sub):
     return out[:5]
 
 
+_PANSOU_NON_VIDEO = re.compile(
+    r'有[声聲](?:小[说說]|[书書劇剧]|版)|[广廣]播[剧劇]|[听聽][书書]|'
+    r'[电電]子[书書]|音[频頻]版|(?<![a-z])audio[\s_-]*books?(?![a-z])|'
+    r'\.(?:mp3|m4b|epub|azw3)(?![a-z0-9])', re.I)
+_PANSOU_EP_MARK = re.compile(
+    r'(?:更新?[至到]?)?第?(?:(?:S\d{1,3})?EP?\d{1,4}(?!\d)|\d{1,4}[集话話])', re.I)
+
+
+def _pansou_mixed_titles(text, title):
+    # 片名只在附带清单中命中，或另一个片名也标了集号。
+    head, *rest = re.split(r'包含|包括|收录|收錄|附赠|附贈|合集|合輯', text, maxsplit=1)
+    if rest and title not in _norm_title(head) and re.search(
+            r'[\u4e00-\u9fff]{2,}[、,，/][\u4e00-\u9fff]{2,}', rest[0]):
+        return True
+    works = {_norm_title(t) for t in re.findall(r'《([^《》]+)》', text)}
+    if any(title in w for w in works) and any(w and title not in w for w in works):
+        return True
+    parts = re.split(r'[、,，;；|｜+＋]', text)
+    if len(parts) > 1:
+        for part in parts:
+            if title in _norm_title(part):
+                continue
+            marker = _PANSOU_EP_MARK.search(part)
+            if not marker:
+                continue
+            prefix = part[:marker.start()].strip('【】[]《》:：.- ')
+            if re.fullmatch(r'[\u4e00-\u9fff]{2,}', prefix) and not re.fullmatch(
+                    r'(?:更新|连载|全集|共计|已更|最新|全季|完结|国漫|国语|中字)+', prefix):
+                return True
+    return False
+
+
+def _pansou_skip_reason(sub, row, outer=None):
+    """盘搜是全文命中，结构化集号可能属于合集里另一部作品。
+    只筛待选资源；本体裁剪过的候选可能只剩 ID 和集号。"""
+    title = _norm_title(sub.get('title'))
+    if outer is None and (not title or title not in _norm_title(row.get('title'))):
+        return '剧名不符'
+    for item in (row, row.get('raw'), outer):
+        if not isinstance(item, dict):
+            continue
+        if str(item.get('media_type') or '').lower() in ('audio', 'audiobook', 'ebook'):
+            return '非视频资源'
+        episode = item.get('episode')
+        texts = [item.get(k) for k in ('title', 'name', 'remark', 'source_text', 'note')]
+        if isinstance(episode, dict):
+            texts.append(episode.get('source_text'))
+        for value in texts:
+            if not isinstance(value, str) or not value:
+                continue
+            text = re.sub(r'\s+', '', value)
+            if _PANSOU_NON_VIDEO.search(text) or (text != value and _PANSOU_NON_VIDEO.search(value)):
+                return '非视频资源'
+            if title and title in _norm_title(text) and _pansou_mixed_titles(text, title):
+                return '多部合集，集数归属不明'
+    return ''
+
+
 def _juying_identity_ok(sub, row):
     """聚影条目身份校验：返回 (ok, reason)。
     TMDB 精确命中免剧名校验（繁简/别名写法不同不误杀）；
@@ -5923,8 +5981,9 @@ def chase_fix(params, context=None):
         _src_kind = _candidate_source_kind(cand, c)
         if _src_kind not in _enabled:
             continue
-        info = _movie_info(_cand_episode(c), subs[sid])
-        e = info['end']
+        _reject = (_pansou_skip_reason(subs[sid], cand, c)
+                   if _src_kind == 'pansou' else '')
+        info = None if _reject else _movie_info(_cand_episode(c), subs[sid])
         _price, _owned, pts = _price_of(cand)
         for rule in _rules_of(subs[sid]):
             target = rule['target_provider']
@@ -5948,16 +6007,20 @@ def chase_fix(params, context=None):
                 'have': _have_text(have, sid, target, complete,
                                    sub=subs[sid])})
             st['count'] += 1
+            cap = _candidate_cap(params, _src_kind, subs[sid], rule)
+            label = SOURCE_LABELS[_src_kind]
+            st['sources'].add(label)
+            st.setdefault('caps', {}).setdefault(label, set()).add(cap)
+            if _reject:
+                _reason(st, _reject)
+                continue
+            e = info['end']
             _season = _season_key(info['season'])
             if _is_complete_unknown(info):
                 st['latest_complete'] = True
             else:
                 st['latest'] = max(st['latest'],
                                    (-1 if _season is None else _season, e))
-            cap = _candidate_cap(params, _src_kind, subs[sid], rule)
-            label = SOURCE_LABELS[_src_kind]
-            st['sources'].add(label)
-            st.setdefault('caps', {}).setdefault(label, set()).add(cap)
             if _all_segments_blocked(info, _candidate_text(cand),
                                      subs[sid], stopped, auto_stop):
                 _reason(st, '该季已完结已停止'
@@ -6059,10 +6122,9 @@ def chase_fix(params, context=None):
                     if not url or (_off and not url.lower().startswith(('magnet:', 'ed2k:'))):
                         continue
                     st['count'] += 1
-                    # 剧名包含校验防同名误匹配（盘搜按剧名搜）
-                    if _norm_title(sub.get('title')) not in _norm_title(
-                            row.get('title')):
-                        _reason(st, '剧名不符')
+                    _reject = _pansou_skip_reason(sub, row)
+                    if _reject:
+                        _reason(st, _reject)
                         continue
                     info = _movie_info(_row_episode(row), sub)
                     e = info['end']

@@ -78,6 +78,56 @@ class ChaseCase(unittest.TestCase):
         return msg, transfers
 
 
+class PanSouIdentity(ChaseCase):
+    audio = ('动漫有声书[含耳根五部曲][仙逆更至2292话] | 包含耳根五部曲，'
+             '凡人修仙传，诡秘之主，牧神记，盘龙，吞噬星空')
+
+    def check_rows(self, rows, cands=()):
+        current = dict(sub(), title='牧神记')
+        with mock.patch(__name__ + '.sub', return_value=current), \
+                tempfile.TemporaryDirectory() as td:
+            msg, calls = self.run_chase(list(cands), rows, td)
+            self.assertNotIn('2292', msg)
+            self.assertFalse(Path(td, 'resource_issues.json').exists())
+            if not calls:
+                self.assertFalse(Path(td, 'pansou_ledger.json').exists())
+            return msg, calls
+
+    def test_audio_cannot_win_over_real_video(self):
+        bad = pansou_row(2292, title=self.audio)
+        msg, calls = self.check_rows([bad])
+        self.assertIn('非视频资源', msg)
+        self.assertFalse(calls)
+        msg, calls = self.check_rows([bad, pansou_row(55, title='牧神记 S01E55 2160p')])
+        self.assertEqual(len(calls), 1, msg)
+        self.assertIn('pansou55', str(calls[0]))
+
+    def test_mixed_body_and_raw_candidates(self):
+        for meta in ({'title': self.audio}, {'raw': {'note': self.audio}},
+                     {'title': '牧神记', 'episode': {'source_text': '广播剧 第2292集'}}):
+            with self.subTest(meta=meta):
+                msg, calls = self.check_rows([], [re0(33, 2292,
+                    source='plugin:ttd-pansou:pansou', **meta)])
+                self.assertFalse(calls, msg)
+
+    def test_unrelated_episode_in_collection(self):
+        for name in ('仙逆更至2292话 | 包含凡人修仙传、牧神记',
+                     '《仙逆》《牧神记》更新至2292话', '牧神记第55集、仙逆更至2292话',
+                     '仙逆更至2292话 | 牧神记'):
+            with self.subTest(title=name):
+                msg, calls = self.check_rows([pansou_row(2292, title=name)])
+                self.assertIn('多部合集', msg)
+                self.assertFalse(calls)
+
+    def test_single_series_and_long_running_show(self):
+        for name in ('牧神记 S01全集 S02E07 | 国语、中字', '【更新至55集】牧神记 | 2160p',
+                     '牧神记 第1、2季合集', '牧神记 更新至2292话 1080p',
+                     '【合集】牧神记 | 更新至第55集 | 2160p'):
+            with self.subTest(title=name):
+                self.assertEqual('', plugin._pansou_skip_reason(
+                    {'title': '牧神记'}, pansou_row(2292, title=name)))
+
+
 class FourWay(ChaseCase):
     def test_pansou_newest_wins_over_tg_free_older(self):
         with tempfile.TemporaryDirectory() as td:
