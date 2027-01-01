@@ -20,7 +20,7 @@
     {
       "id": "ttd-chase-desk",
       "name": "追更订阅",
-      "description": "四路追新有新集自动转存到所选网盘。",
+      "description": "多路检索，自动补集追新并转存到所选网盘",
       "author": "β",
       "version": "2.1.1",
       "category": "追更",
@@ -52,7 +52,7 @@
     {
       "id": "ttd-pansou",
       "name": "盘搜 PanSou",
-      "description": "盘搜资源接入影视探索和侧边栏，检索115/123/光鸭/磁力/ED2K并转存。",
+      "description": "盘搜资源接入影视探索和侧边栏，检索115/123/光鸭/磁力/ED2K，侧边栏支持单条和多选转存。",
       "author": "β",
       "version": "0.2.31",
       "category": "资源检索",
