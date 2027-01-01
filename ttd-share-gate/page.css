@@ -69,10 +69,10 @@ border:1px solid var(--sp-line);border-radius:14px;font-size:14px;white-space:pr
 .sp-field label.sp-toggle{display:block;margin:0}
 .sp-toggle{position:relative;flex:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
 .sp-toggle input{position:absolute;opacity:0;width:1px;height:1px;margin:0}
-.sp-track{display:block;width:51px;height:31px;border-radius:999px;
+.sp-track{display:flex;align-items:center;width:51px;height:31px;border-radius:999px;
 background:color-mix(in srgb,var(--ttd-text,#e2e8f0) 18%,transparent);
 transition:background .2s ease}
-.sp-thumb{display:block;width:27px;height:27px;margin:2px;border-radius:50%;background:#fff;
+.sp-thumb{display:block;flex:none;width:27px;height:27px;margin:0 2px;border-radius:50%;background:#fff;
 box-shadow:0 1px 3px rgba(0,0,0,.3);transition:transform .2s ease}
 .sp-toggle input:checked + .sp-track{background:#34c759}
 .sp-toggle input:checked + .sp-track .sp-thumb{transform:translateX(20px)}
@@ -118,5 +118,10 @@ box-shadow:0 8px 24px rgba(0,0,0,.25)}
 .sp [hidden]{display:none!important}
 #sp-retry{margin-top:12px}
 #sp-btns button:disabled{opacity:.5}
-#sp-form[inert] .sp-field b{font-weight:500}
-#sp-form[inert] .sp-field>span{color:var(--ttd-sub);font-size:14px}
+
+.sp-read-actions{display:flex;gap:10px}
+.sp-read-actions button{margin-top:12px}
+.sp-banner.wait{background:var(--sp-surface);border-color:var(--sp-line);color:var(--ttd-sub)}
+.sp-preview{font-size:14.5px}
+.sp-preview .sp-pill{flex:none;font-size:13px;color:var(--ttd-sub);background:var(--sp-surface-2);border:0;padding:4px 10px}
+.sp-preview .sp-pill.ok{background:color-mix(in srgb,#22c55e 14%,transparent);color:var(--ttd-text)}

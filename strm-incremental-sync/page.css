@@ -131,10 +131,10 @@ outline:2px solid var(--sp-primary);outline-offset:1px}
 .sp-field label.sp-toggle{display:block;margin:0}
 .sp-toggle{position:relative;flex:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
 .sp-toggle input{position:absolute;opacity:0;width:1px;height:1px;margin:0}
-.sp-track{display:block;width:51px;height:31px;border-radius:999px;
+.sp-track{display:flex;align-items:center;width:51px;height:31px;border-radius:999px;
 background:color-mix(in srgb,var(--ttd-text,#e2e8f0) 18%,transparent);
 transition:background .2s ease}
-.sp-thumb{display:block;width:27px;height:27px;margin:2px;border-radius:50%;background:#fff;
+.sp-thumb{display:block;flex:none;width:27px;height:27px;margin:0 2px;border-radius:50%;background:#fff;
 box-shadow:0 1px 3px rgba(0,0,0,.3);transition:transform .2s ease}
 .sp-toggle input:checked + .sp-track{background:#34c759}
 .sp-toggle input:checked + .sp-track .sp-thumb{transform:translateX(20px)}

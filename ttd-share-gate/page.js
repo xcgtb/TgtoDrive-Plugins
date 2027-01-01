@@ -140,21 +140,42 @@ function cacheOverview(values) {
   }
   Promise.resolve().then(() => TTD.setState({overview, at: Date.now()})).catch(() => {});
 }
+// 展示不需要运行插件。未知值不推断为关闭，快照不进入可提交表单。
+function preview(state) {
+  const values = state?.overview || {};
+  const rows = CONFIG.fields.filter(f => f.type === 'boolean').map(f => {
+    const value = values[f.name];
+    const label = value === true ? '已开启' : value === false ? '已关闭' : '待同步';
+    return '<div class="sp-field sp-switch sp-preview"><div><b>' + esc(f.label) + '</b>' +
+      (f.help ? '<div class="help">' + esc(f.help) + '</div>' : '') + '</div>' +
+      '<span class="sp-pill' + (value === true ? ' ok' : '') + '">' + label + '</span></div>';
+  });
+  if (state) {
+    const lines = ['只读快照 · ' + new Date(state.at).toLocaleString()];
+    if (Number.isFinite(values.interval_minutes) && Number.isFinite(values.backup_retention_days)) {
+      lines.push('检查间隔 ' + values.interval_minutes + ' 分钟 · 备份保留 ' +
+        values.backup_retention_days + ' 天');
+    }
+    renderStatus(lines);
+  }
+  $('#sp-form').innerHTML = rows.join('');
+  $('#sp-form').hidden = false;
+}
 async function showOverview() {
+  preview(null);
   if (!TTD.getState) return;
   try {
     const state = await TTD.getState();
-    if (ready || !state?.overview || !Number.isFinite(state.at)) return;
-    const rows = CONFIG.fields.filter(f => f.type === 'boolean').map(f =>
-      '<div class="sp-field sp-switch"><b>' + esc(f.label) + '</b><span>' +
-      (state.overview[f.name] ? '已开启' : '已关闭') + '</span></div>');
-    renderStatus(['上次读取 ' + new Date(state.at).toLocaleString() + ' · 只读',
-      '检查间隔 ' + state.overview.interval_minutes + ' 分钟 · 备份保留 ' +
-      state.overview.backup_retention_days + ' 天']);
-    $('#sp-form').innerHTML = rows.join('');
-    $('#sp-form').hidden = false;
-  } catch (_) { /* 宿主不支持状态缓存时等待实时读取 */ }
+    if (!ready && state?.overview && Number.isFinite(state.at)) preview(state);
+  } catch (_) { /* 没有快照时保留设置说明 */ }
 }
+function offerSettings() {
+  $('#sp-native').hidden = typeof TTD.openSettings !== 'function';
+}
+$('#sp-native').addEventListener('click', async () => {
+  try { await TTD.openSettings(); }
+  catch (_) { if (!ready) banner('请用右上角齿轮打开本体设置。', 'wait'); }
+});
 function renderSettings(r) {
     if (!r?.values || !CONFIG.fields.every(f => Object.prototype.hasOwnProperty.call(r.values, f.name))) {
       throw new Error('未读到完整设置，请稍后重试');
@@ -186,15 +207,20 @@ async function load() {
   loading = true;
   busy(null, true);
   $('#sp-retry').hidden = true;
-  banner('正在读取设置…');
+  banner('正在同步设置，读取后可编辑。', 'wait');
   try {
-    const r = await call('get_settings', {}, ms =>
-      banner('守门正在运行，' + ms / 1000 + ' 秒后自动重试。'));
+    const r = await call('get_settings', {}, ms => {
+      offerSettings();
+      banner('守门任务进行中，' + ms / 1000 + ' 秒后自动读取最新设置。', 'wait');
+    });
     renderSettings(r);
     ready = true;
+    $('#sp-native').hidden = true;
+    $('#sp-btns').hidden = false;
     banner('');
   } catch (e) {
     banner(e.message || '暂时无法读取设置，请稍后重试', 'err');
+    offerSettings();
     $('#sp-retry').hidden = false;
   } finally {
     loading = false;
@@ -210,7 +236,7 @@ async function save() {
 }
 function busy(btn, on) {
   acting = on;
-  $('#sp-form').inert = on || !ready;
+  $('#sp-form').inert = ready && on;
   $('#sp-btns').querySelectorAll('.sp-btn').forEach((b) => { b.disabled = on || !ready; });
   if (btn && on) {
     btn.dataset.old = btn.textContent;
