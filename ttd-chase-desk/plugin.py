@@ -1,6 +1,6 @@
 """有新集自动转存到所选网盘。"""
 
-__version__ = "2.0.7"
+__version__ = "2.0.8"
 import contextlib
 import fcntl
 import logging
@@ -795,12 +795,8 @@ def _record_quality(context, quality, key, ep, qual, source,
         covered = {ep}
     ent = _quality_ent(qual, source)
     for x in covered:
-        prev = per_ep.get(str(x))
-        if prev is None or _quality_better(qual, prev) or (
-                (qual.get('res') or 0, qual.get('tag') or 0)
-                >= (prev.get('res') or 0, prev.get('tag') or 0)
-                and not _quality_better(prev, qual)):
-            per_ep[str(x)] = ent
+        # 同规格取较大版本。1.5 倍是触发洗版的门槛，不能用它允许账本降档。
+        per_ep[str(x)] = _best_quality([per_ep.get(str(x)), ent])
     new_top = max([ep or 0] + list(covered))
     # 顶层基准只升不降、与重放顺序无关：每轮重放已转候选时
     # 低画质旧包最后入账也不能覆盖高画质基准。顶层由按集账

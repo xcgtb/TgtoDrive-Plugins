@@ -1,7 +1,7 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.43"
+__version__ = "0.3.44"
 LOGIC_VERSION = __version__ + "-merged-share"  # 合并分享串剧修复：判定口径不变，兼容上一版判定缓存
-COMPATIBLE_JUDGMENTS = (LOGIC_VERSION, "0.3.42-perf", "0.3.41-redundant-cleanup")
+COMPATIBLE_JUDGMENTS = (LOGIC_VERSION, "0.3.43-merged-share", "0.3.42-perf", "0.3.41-redundant-cleanup")
 import copy, fcntl, glob, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -2471,8 +2471,18 @@ _SNAP_CATEGORY_DIRS = {"剧集", "电影", "动漫", "综艺", "短剧", "电视
                        "纪录片", "动画", "tv", "movie", "movies", "film",
                        "films", "影视媒体库", "分享影视库", "115网盘"}
 
-def _snap_belongs(it, own_tmdb, own_prefixes):
-    """自有分享清单文件是否属于本片目：True 属于 / False 明确别部 /
+def _release_year(label):
+    # 避免把编号、纯数字片名、季集号后面的日期当成首播年。
+    text = TMDB_ID_RE.sub("", label or "")
+    text = re.split(r"(?i)\bS\d{1,2}E\d+|第\s*\d+\s*集", text)[0]
+    years = re.findall(r"(?<!\d)((?:19|20)\d{2})(?!\d)", text)
+    if years and text.strip(" .()[]（）") != years[-1]:
+        return years[-1]
+    return ""
+
+
+def _snap_belongs(it, own_tmdb, own_prefixes, own_year=""):
+    """自有分享清单文件是否属于本片目：tmdb 编号匹配 / title 片名匹配 / False 明确别部 /
     None 认不出。同轮多部被本体合并成一个自有分享时，清单里混着
     多部剧同季同集文件，必须按目录片名/tmdb 编号过滤，认不出或
     明确别部的一律不拿来换本剧旧引用（防串剧）。"""
@@ -2486,30 +2496,38 @@ def _snap_belongs(it, own_tmdb, own_prefixes):
     tags = set()
     for seg in dirs + [fname]:
         tags.update(TMDB_ID_RE.findall(seg))
-    if own_tmdb and tags:
-        return own_tmdb in tags
-    # 目录片名：跳过季目录与分类层，任一层对上本剧即属于；
-    # 最深的片名层对不上即明确别部。
+    if own_tmdb and tags and tags != {own_tmdb}:
+        return False
+    # 跳过季目录与分类层，取最靠近文件的片名层，避免同名上级目录干扰。
     title_dirs = [d for d in dirs if not SEASON_RE.match(d.strip())
                   and d.strip().lower() not in _SNAP_CATEGORY_DIRS
                   and not d.strip().endswith(("剧集", "电影"))]
-    dir_prefixes = [_prefix_of(d) for d in title_dirs]
-    if own_prefixes and any(dp and dp in own_prefixes for dp in dir_prefixes):
-        return True
-    if dir_prefixes and dir_prefixes[-1] and own_prefixes:
-        return False
+    if own_year:
+        for label in title_dirs[-1:] + [Path(fname).stem]:
+            year = _release_year(label)
+            if year and year != own_year:
+                return False
+    if own_tmdb and tags:
+        return "tmdb"
+    if title_dirs and own_prefixes:
+        nearest = _prefix_of(title_dirs[-1])
+        if nearest:
+            return "title" if nearest in own_prefixes else False
     fp = _prefix_of(fname)
     if fp and own_prefixes:
-        return fp in own_prefixes
+        return "title" if fp in own_prefixes else False
     return None
 
 def _snap_pick(cands, has_other):
     """同集候选 [(归属, 文件)] 选一：只用明确属于本剧的；认不出的
     仅在清单里没有任何别部文件、且该集只有一个候选时才用（单部
     分享通用名兼容）；其余返回 None，调用方留待重试不换。"""
-    matched = [it for belongs, it in cands if belongs is True]
-    if matched:
-        return matched[0]
+    # 不让清单顺序决定播放文件。同一 fid 的重复记录只算一份。
+    for score in ("tmdb", "title"):
+        matched = {str(it.get("fid")): it for belongs, it in cands
+                   if belongs == score}
+        if matched:
+            return next(iter(matched.values())) if len(matched) == 1 else None
     unknown = []
     seen = set()
     for belongs, it in cands:
@@ -2626,6 +2644,7 @@ def apply_self_share_priority(ctx, name, info, before, state, local, dry,
     # 文件名）。合并分享里同集多文件按身份过滤，对不上不换、留重试。
     _m = TMDB_ID_RE.search(name or "")
     own_tmdb = str((info or {}).get("tmdb_id") or (_m.group(1) if _m else ""))
+    own_year = _release_year(name) or str((info or {}).get("year") or "")
     own_prefixes = set()
     for _t in (name, (info or {}).get("title")):
         if _t:
@@ -2643,7 +2662,7 @@ def apply_self_share_priority(ctx, name, info, before, state, local, dry,
         fname = it.get("n") or ""
         if fname.rsplit(".", 1)[-1].lower() not in VIDEO_EXTS:
             continue
-        belongs = _snap_belongs(it, own_tmdb, own_prefixes)
+        belongs = _snap_belongs(it, own_tmdb, own_prefixes, own_year)
         if belongs is False:
             has_other = True
         # 带目录路径解析：季目录可补文件名缺失的季号
@@ -3118,12 +3137,10 @@ def _wash_decision(name, info, entry, own_codes, videos, cand_eps, is_movie):
                     c["q"]["size"] != o["q"]["size"]:
                 return "unknown", "SHA1相同但体积不一致"
             return "same", "与自有分享同一文件（SHA1相同）"
-        # 同名并不代表同一文件。没有摘要时，体积不一致仍需比较规格。
-        if (not c["sha"] and c["name"].lower() == o["name"].lower()
-                and (not c["q"]["res"] or not o["q"]["res"]
-                     or not c["q"]["size"] or not o["q"]["size"]
-                     or c["q"]["size"] == o["q"]["size"])):
-            return "same", "与自有分享同名同规格"
+        # 同名不能证明文件相同。规格不足时不得据此清理监控目录。
+        if (not c["sha"] or not o["sha"]) and (
+                not c["q"]["size"] or not o["q"]["size"]):
+            return "unknown", "缺少文件摘要和体积依据"
         return _quality_compare(c["q"], o["q"])
     if is_movie:
         cs = [c for c in cand if c["cat"] == "movie"]
@@ -3242,6 +3259,8 @@ def _redundant_cleanup_guard(name, info, entries, videos, roots, index,
             pf = _parse_main_file(v.get("name") or "", v.get("path") or "")
             if pf["cat"] != "ep" or not pf["eps"] <= cand_eps:
                 return False, "候选含自有未覆盖视频（%s），保留不清理" % v.get("name")
+            if seen & pf["eps"]:
+                return False, "同集多个版本未逐一确认，保留不清理"
             seen |= pf["eps"]
             q = _parse_quality(v.get("name") or "", _q_size(v.get("size")))
             for e in pf["eps"]:
@@ -3250,6 +3269,8 @@ def _redundant_cleanup_guard(name, info, entries, videos, roots, index,
         if seen != cand_eps:
             return False, "候选集数与判定不一致，保留不清理"
     else:
+        if len(videos) != 1:
+            return False, "多份电影文件未逐一确认，保留不清理"
         for v in videos:
             pf = _parse_main_file(v.get("name") or "", v.get("path") or "")
             if pf["cat"] != "movie":
@@ -3301,7 +3322,11 @@ def complete_skip_reason(name, info, state, led, fid, self_priority=True,
     - 画质洗版放行（默认开）：自有已集齐时先比新旧规格，明显更好
       才放行生成新自有分享（电影按个、剧集按原子季整季比），同档/
       更差/看不准不重复生成；放行仍过下方生成中/账本防重复护栏。"""
-    info = info or {}
+    # 不沿用上轮判定的清理许可。
+    if info is None:
+        info = {}
+    info.pop("redundant_cleanup", None)
+    info.pop("quality_review", None)
     cand_eps = {(int(s), int(e)) for s, e in (info.get("eps") or []) if s}
     is_movie = not cand_eps and info.get("type") != "剧集"
     entry = _share_entry_for(name, info, state)
@@ -3341,6 +3366,7 @@ def complete_skip_reason(name, info, state, led, fid, self_priority=True,
                     return ("自有分享已集齐（%s），%s，不再生成新分享"
                             % (scope, desc))
                 else:
+                    info["quality_review"] = True
                     return ("自有分享已集齐（%s），%s，不再生成新分享"
                             % (scope, desc))
             else:
@@ -3873,6 +3899,21 @@ def _run_check(params, context, ctx):
             for info in (led.get(src) or {}).values():
                 add((info or {}).get("name"), (info or {}).get("info"))
         return (tags, names, stripped)
+    def cleanup_old_refs(name, info, state):
+        # 旧分享引用由自有覆盖情况独立核实，不依赖普通目录是否可删。
+        if params.get("self_share_priority") is False:
+            return ""
+        try:
+            result = cleanup_own_complete_dupes(
+                ctx, name, info, state, led, dry,
+                cleanup_enabled=cleanup, changed=changed)
+        except Exception as e:
+            result = "第三方旧引用清理失败：%s，下轮重试" % e
+        if result:
+            _share_state[0] = _share_state_err[0] = None
+            return "；" + result
+        return ""
+
     def get_share_state():
         # 本轮只扫一次分享库（只读本轮涉及片目），清理确认与已集齐
         # 判定共用；扫描失败与确实缺集分开报（R8）。
@@ -4556,7 +4597,9 @@ def _run_check(params, context, ctx):
         if skip_reason:
             detail2="《%s》%s，留监控目录不移动" % (info.get("title") or name, skip_reason)
             if "待核对" in skip_reason or "待复核" in skip_reason:
-                # 保留防重复生成，但不当作自有全集，也不联动清理。
+                # 不清监控目录。画质待复核时仍可独立核实并备份第三方旧引用。
+                if info.get("quality_review"):
+                    detail2 += cleanup_old_refs(name, info, state)
                 stats["review"]+=1
                 led.get("skipped_complete",{}).pop(fid,None)
                 set_cache(u,"transient",detail2,info,len(videos),entries_fp)
@@ -4607,17 +4650,8 @@ def _run_check(params, context, ctx):
                                         "detail":_local_desc}
                                 cache.pop(fid,None)
                                 led.get("skipped_complete",{}).pop(fid,None)
-                                if params.get("self_share_priority") is not False:
-                                    try:
-                                        _dup2 = cleanup_own_complete_dupes(
-                                            ctx, name, info, state, led, dry,
-                                            cleanup_enabled=cleanup, changed=changed)
-                                    except Exception as e:
-                                        _dup2 = "第三方旧引用清理失败：%s，下轮重试" % e
-                                    if _dup2:
-                                        detail2 += "；" + _dup2
-                                        _share_state[0]=None; _share_state_err[0]=None
-                                detail2 += "；同档冗余版已清理（115回收站+本地普通strm），分享侧未碰"
+                                detail2 += cleanup_old_refs(name, info, state)
+                                detail2 += "；同档冗余版已清理（115回收站+本地普通strm）"
                                 lines.append(detail2)
                                 led["records"].append({"time":now_str(),"name":path,
                                                         "action":"同档冗余清理","detail":detail2})
@@ -4627,16 +4661,7 @@ def _run_check(params, context, ctx):
                                 _dr.get("error") or _dr)
             # 自有全集跳过生成时，顺带清理并存的第三方旧引用
             # （备份移出，零移动零生成）；演练只报告、关清理不删。
-            if params.get("self_share_priority") is not False:
-                try:
-                    _dup_desc = cleanup_own_complete_dupes(
-                        ctx, name, info, state, led, dry,
-                        cleanup_enabled=cleanup, changed=changed)
-                except Exception as e:
-                    _dup_desc = "第三方旧引用清理失败：%s，下轮重试" % e
-                if _dup_desc:
-                    detail2 += "；" + _dup_desc
-                    _share_state[0]=None; _share_state_err[0]=None
+            detail2 += cleanup_old_refs(name, info, state)
             set_cache(u,"stay",detail2,info,len(videos),entries_fp)
             led.setdefault("skipped_complete",{})[fid]={
                 "name":name,"path":path,"time":now_str(),"detail":detail2}

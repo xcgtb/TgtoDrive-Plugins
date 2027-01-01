@@ -50,6 +50,14 @@ class WashBaseline(unittest.TestCase):
                                   q, 'Re0', eps={1, 2})
         return quality
 
+    def test_same_rank_replay_keeps_larger_per_episode(self):
+        for sizes in ((14, 10), (10, 14)):
+            quality = self.record_all([qual(5, n) for n in sizes])
+            for ep in ("1", "2"):
+                self.assertEqual(quality[KEY]["eps"][ep]["size"], 14 * GB)
+            self.assertEqual(classify(qual(5, 16), quality), "skip")
+            self.assertEqual(classify(qual(5, 21), quality), "wash")
+
     def test_replay_any_order_top_not_downgraded(self):
         for packs in itertools.permutations([OLD, MID, BEST]):
             quality = self.record_all(packs)

@@ -80,6 +80,32 @@ class MergedShare(unittest.TestCase):
             txt = (season_b / ("Beta.S01E%02d.2160p.strm" % e)).read_text()
             self.assertIn("/MERGED/rc12/%d/" % (200 + e), txt)
 
+    def _remake(self, choices, expected):
+        show = "Alpha (2026) {tmdb-11}"
+        season, local = self._show(show, "Alpha.S01E%02d.2160p", (1, 2), 2)
+        fname = "Alpha.S01E01.2160p.mkv"
+        plugin._share_snap_files = lambda *args: [
+            {"fid": fid, "n": fname, "sha": "c" * 40, "s": 2000,
+             "_dir": d + "/Season 1", "_path": d + "/Season 1/" + fname}
+            for fid, d in choices]
+        done, detail = self._apply(show, "11", (1, 2), local)
+        self.assertEqual(done, bool(expected), detail)
+        body = (season / "Alpha.S01E01.2160p.strm").read_text()
+        self.assertIn("/MERGED/rc12/%d/" % expected if expected else "OLDCODE", body)
+
+    def test_remake_year_and_explicit_id_first(self):
+        self._remake([(301, "Alpha (2010)"), (305, "Alpha"),
+                      (302, "Alpha (2026) {tmdb-11}")], 302)
+
+    def test_remake_reverse(self):
+        self._remake([(302, "Alpha (2026) {tmdb-11}"), (301, "Alpha (2010)")], 302)
+
+    def test_wrong_year_only(self):
+        self._remake([(301, "Alpha (2010)")], None)
+
+    def test_ambiguous_same_title_keeps_original(self):
+        self._remake([(301, "Alpha"), (302, "Alpha")], None)
+
     def test_generic_duplicate_ep_not_replaced(self):
         # 清单同集两个通用名文件、无目录无片名可对：不换、旧引用保留待重试
         season, local = self._show(

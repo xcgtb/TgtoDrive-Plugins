@@ -841,3 +841,35 @@ label.cd-choice{cursor:pointer}
   #cd-settings-form .cd-group{align-content:start}
   #cd-settings-form .cd-timer{background:var(--cd-surface);border-radius:18px}
 }
+
+/* 来源上限只在设置页合并成一行，编辑订阅仍使用原控件。 */
+.cd-group.cd-caps{gap:0}
+.cd-caps h3{display:flex;align-items:center;justify-content:space-between;padding-bottom:6px}
+#cd-inherit{font:inherit;font-size:12px;font-weight:500;color:var(--cd-primary);
+  background:none;border:0;cursor:pointer;padding:8px 0 8px 10px;margin:-6px 0}
+.cd-caps .cd-field{grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px;padding:10px 0}
+.cd-caps .cd-field+.cd-field{border-top:1px solid var(--cd-line)}
+.cd-caps .cd-field label{display:flex;align-items:center;gap:10px;font-size:15px;color:var(--ttd-text)}
+.cd-caps .cd-field label::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--cd-primary)}
+.cd-caps label[for=set-hd-src-points]::before{background:#ae92ea}
+.cd-caps label[for=set-jy-points]::before{background:#35bca5}
+.cd-caps .cd-stepper{display:grid;grid-template-columns:42px 72px 42px;align-items:center;gap:0;
+  background:color-mix(in srgb,var(--ttd-text) 6%,var(--cd-surface));border-radius:13px}
+.cd-caps .cd-stepper button{background:none;border:none;width:42px;height:40px;
+  color:var(--cd-primary);font:normal 20px Arial}
+.cd-caps .cd-stepper input[type=number],.cd-cap-value{grid-column:2;grid-row:1;
+  border:0;border-radius:0;background:none;font-size:16px;font-weight:600;padding:0;height:40px}
+.cd-caps .cd-stepper input::placeholder{font-size:14px;font-weight:500;color:var(--ttd-sub);opacity:1}
+.cd-caps .cd-stepper input:focus{outline:1px solid var(--cd-primary);border-radius:8px}
+.cd-caps .cd-stepper input:not(:focus):not(:placeholder-shown):valid{color:transparent}
+.cd-cap-value{pointer-events:none;height:20px;line-height:20px;text-align:center;
+  border-inline:1px solid var(--cd-line);font-size:14px;font-variant-numeric:tabular-nums;
+  overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.cd-caps input:focus~.cd-cap-value,.cd-caps input:invalid~.cd-cap-value{visibility:hidden}
+.cd-caps input.cd-invalid[type=number]{outline:1px solid #f87171;border-radius:8px}
+@media(forced-colors:active){
+  .cd-caps .cd-stepper input:not(:focus):not(:placeholder-shown):valid{color:FieldText}
+  .cd-cap-value{display:none}
+}
+.cd-caps .cd-field-err{grid-column:1/-1;text-align:right}
+.cd-caps>.cd-hint{padding-top:11px;line-height:1.65;border-top:1px solid var(--cd-line);font-size:12.5px}

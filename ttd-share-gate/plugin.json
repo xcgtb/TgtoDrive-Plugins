@@ -26,7 +26,7 @@
   },
   {
    "default": true,
-   "help": "本地 strm/字幕/旧引用一并清。",
+   "help": "清理本地 STRM、字幕和旧引用。开启自有优先及画质洗版时，已确认冗余的目录会移入 115 回收站。",
    "label": "启用清理",
    "name": "cleanup_enabled",
    "type": "boolean"
@@ -81,7 +81,7 @@
   ],
   "layout": "stack"
  },
- "version": "0.3.43",
+ "version": "0.3.44",
  "sidebar": {
   "label": "守门分享",
   "icon": "plugin://icons/sidebar.svg",

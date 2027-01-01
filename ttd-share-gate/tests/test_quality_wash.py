@@ -238,6 +238,25 @@ class QualityWashTest(GateG6G7Test):
 
 
     # ---- 同档冗余清理 v0.3.41 ----
+    def test_same_name_missing_digest_unknown_quality_kept(self):
+        name = "Movie.2026.mkv"
+        self.movie_item(name, 30 * GB)
+        self.share_movie(name, 3 * GB)
+        self.seed_own()
+        out = self.run_gate()
+        self.assertIn("待复核", out["message"])
+        self.assertEqual(FakeCtx.deletes, [])
+        self.assertEqual(FakeCtx.moves, [])
+
+    def test_unknown_extra_movie_prevents_directory_cleanup(self):
+        name = "Movie.2026.1080p.WEB-DL.SDR.mkv"
+        self.movie_item(name, 3 * GB)
+        FakeCtx.tree["101"].append(cand("Movie.2026.mkv", "1012", 30 * GB))
+        self.share_movie(name, 3 * GB)
+        self.seed_own()
+        self.run_gate()
+        self.assertEqual(FakeCtx.deletes, [])
+
     def test_same_quality_movie_redundant_cleaned(self):
         self.movie_item("Movie.2026.1080p.WEB-DL.SDR.H.265.mkv", 7 * GB,
                         "a" * 40)

@@ -1309,15 +1309,13 @@ function renderSettings() {
       '优先转存分享链接，缺少分享时尝试磁力或 ED2K') +
     toggleRow('set-complete-stop', s.complete_auto_stop !== false,
       '完结自动停止', '集齐后停止检查，关闭后继续查找更高画质') +
-    '</section><section class="cd-group"><h3>分来源积分上限</h3>' +
-    '<small class="cd-hint">留空继承全局/订阅原上限；填了只压这一路（取更小），填 0 只转免费/已解锁。盘搜零分不用设。</small>' +
-    pointsField('set-re0-points', 'Re0积分上限',
-      s.re0_max_points ?? '', '', '留空继承') +
-    pointsField('set-hd-src-points', '栖影积分上限',
-      s.hdhaven_max_points ?? '', '', '留空继承') +
-    pointsField('set-jy-points', '聚影积分上限',
-      s.juying_max_points ?? '', '', '留空继承') +
-    '</section>' +
+    '</section><section class="cd-group cd-caps" aria-label="分来源积分上限">' +
+    '<h3>来源积分上限<button type="button" id="cd-inherit" aria-label="恢复全部来源为继承">恢复继承</button></h3>' +
+    pointsField('set-re0-points', 'Re0', s.re0_max_points ?? '', '', '继承') +
+    pointsField('set-hd-src-points', '栖影', s.hdhaven_max_points ?? '', '', '继承') +
+    pointsField('set-jy-points', '聚影', s.juying_max_points ?? '', '', '继承') +
+    '<small class="cd-hint">留空继承全局/订阅原上限，设置后取较低值。<br>' +
+    '填 0 只转免费/已解锁资源。盘搜始终免费。</small></section>' +
     timerCard(s) +
     // 令牌配置只在实用工具，侧栏隐藏令牌区；隐藏字段保留保存 payload
     '<input type="hidden" id="set-token" value="">' +
@@ -1343,10 +1341,29 @@ function renderSettings() {
     snapPoints.map((id)=>{const el=$('#'+id);
       return (el.validity && el.validity.badInput ? '!' : '')
         + el.value.trim();})]);
+  const inherit = $('#cd-inherit');
+  for (const id of snapPoints) {
+    const input = $('#' + id);
+    const stepper = input.closest('.cd-stepper');
+    const value = document.createElement('span');
+    value.className = 'cd-cap-value';
+    value.setAttribute('aria-hidden', 'true');
+    stepper.append(value);
+    const source = input.labels[0].textContent;
+    input.setAttribute('aria-label', source + '积分上限，留空继承');
+    stepper.querySelectorAll('button').forEach(btn => {
+      btn.setAttribute('aria-label', (btn.dataset.step === '1' ? '增加' : '减少') + source + '积分上限');
+    });
+  }
   let savedSnap=snap();
   let saving=false;
   const refreshSaveBar=()=>{
     const dirty = snap() !== savedSnap;
+    for (const id of snapPoints) {
+      const el = $('#' + id);
+      const value = el.closest('.cd-stepper').querySelector('.cd-cap-value');
+      value.textContent = el.value === '' ? '' : el.value + ' 分';
+    }
     saveBar.dataset.dirty = String(dirty);
     if (!saving) {
       saveBar.querySelector('[role=status]').textContent = dirty ? '有未保存改动' : '暂无改动';
@@ -1355,6 +1372,16 @@ function renderSettings() {
   };
   form.addEventListener('change',refreshSaveBar);
   form.addEventListener('input',refreshSaveBar);
+  inherit.addEventListener('click', () => {
+    if (saving) return;
+    for (const id of snapPoints) {
+      const el = $('#' + id);
+      el.value = '';
+      validateNonNeg(el);
+    }
+    refreshSaveBar();
+  });
+  refreshSaveBar();
   $('#cd-save-revert').addEventListener('click',()=>{
     const vals=JSON.parse(savedSnap);
     snapToggles.forEach((id,i)=>{$('#'+id).checked=vals[0][i];});
@@ -1408,7 +1435,7 @@ function renderSettings() {
     saveLabel.textContent = '正在保存并核对…';
     const lockEls=[...snapToggles,...snapPoints].map((id)=>$('#'+id))
       .concat(Array.from(form.querySelectorAll(
-        '#cd-save-bar button, [data-step]')));
+        '#cd-save-bar button, #cd-inherit, [data-step]')));
     lockEls.forEach((el)=>{ if (el) el.disabled=true; });
     try {
       const saved = await call('save_settings', payload);
