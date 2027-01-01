@@ -1,6 +1,6 @@
 """多路检索，自动补集追新并转存到所选网盘。"""
 
-__version__ = "2.0.12"
+__version__ = "2.1.2"
 import contextlib
 import fcntl
 import logging
@@ -4681,8 +4681,8 @@ def _run_impl(params, context):
         rec = msg if manual else '\n'.join(
             x for x in msg.splitlines()
             if '未到检查间隔' not in x and '已完结已停止' not in x)
-        _record_history(context, rec,
-                        run_id=params.get('_history_run_id'))
+        _record_history(context, rec, run_id=params.get('_history_run_id'),
+                        groups=params.pop('_history_groups', None))
     _tone = 'warning' if _history_status(msg) in ('failed', 'partial') \
         else 'success'
     return {"message": msg, "ui": [{"type": "alert", "text": msg, "style": {"tone": _tone}}]}
@@ -5453,6 +5453,28 @@ def _wait_body_settle(req, sids, started_at, wait_seconds=90,
     return cands, settled, want - settled
 
 
+class _ReportLine(str):
+    """保留实际订阅 ID，文本只供任务日志和旧版解析器使用。"""
+
+
+def _report(lines, sid, text):
+    line = _ReportLine(text)
+    line.sid = sid
+    lines.append(line)
+
+
+def _report_groups(lines, subs):
+    groups = {}
+    for line in lines:
+        sid = getattr(line, 'sid', None)
+        if sid is None or sid not in subs:
+            continue
+        group = groups.setdefault(str(sid), {
+            'title': subs[sid].get('title') or '订阅 #%s' % sid, 'lines': []})
+        group['lines'].append(str(line))
+    return groups
+
+
 def chase_fix(params, context=None):
     """追更：集数由本体识别；115/光鸭/123 多网盘分别转存、分别去重。
 
@@ -5664,7 +5686,7 @@ def chase_fix(params, context=None):
         worker = dict(params, _partial=partial, _closed=closed, _resume=_resume)
         future = _bg.submit(fetch, worker, context, _targets[kind], req, manual)
         _parts[kind] = future, partial, closed
-    run_due_err = None
+    run_due_errors = {}
     _re0_ok = set()
     _re0_skipped = []
     _re0_timeout = []  # run 已发出但超时：本体后台可能还在转
@@ -5691,7 +5713,7 @@ def chase_fix(params, context=None):
             _re0_timeout.append(_sid)
         except Exception as exc:
             # 检索失败不吞：下面只是已有候选，不冒充本轮已检索
-            run_due_err = exc
+            run_due_errors[_sid] = exc
         _batch.append(_sid)
         if len(_batch) >= _step and _sid != _order[-1] and _search_left(params) > 0:
             try:
@@ -6092,11 +6114,11 @@ def chase_fix(params, context=None):
             if got is None:
                 continue
             if got.get('error'):
-                pansou_lines.append('盘搜·《%s》查询失败：%s'
+                _report(pansou_lines, sid, '盘搜·《%s》查询失败：%s'
                                     % (sub.get('title'), got['error']))
                 continue
             if got.get('skipped'):
-                pansou_lines.append('盘搜·《%s》跳过：%s'
+                _report(pansou_lines, sid, '盘搜·《%s》跳过：%s'
                                     % (sub.get('title'), got['skipped']))
                 continue
             rows = got.get('rows') or []
@@ -6204,11 +6226,11 @@ def chase_fix(params, context=None):
             if got.get('error'):
                 _record_issue(context, '聚影', sid, got['error'], title=sub.get('title'),
                               retry_after=got.get('retry_after'))
-                juying_lines.append('聚影·《%s》查询失败：%s'
+                _report(juying_lines, sid, '聚影·《%s》查询失败：%s'
                                     % (sub.get('title'), got['error']))
                 continue
             if got.get('skipped'):
-                juying_lines.append('聚影·《%s》跳过：%s'
+                _report(juying_lines, sid, '聚影·《%s》跳过：%s'
                                     % (sub.get('title'), got['skipped']))
                 continue
             rows = got.get('rows') or []
@@ -6393,7 +6415,7 @@ def chase_fix(params, context=None):
         _left_count = sum(str(sid) in _queue for sid in _ran)
         lines.append('本轮 %d 部，%d 部待续查' % (len(_ran), _left_count))
     for sid in sorted(_incomplete.difference(_re0_skipped)):
-        lines.append('Re0·《%s》→本体：查询失败，候选未查全，本轮未重复转'
+        _report(lines, sid, 'Re0·《%s》→本体：查询失败，候选未查全，本轮未重复转'
                      % subs[sid].get('title'))
     if not subs and only_sub is None:
         # 无订阅/全未到期/全完结停止：各路都没查，明说原因，
@@ -6408,21 +6430,21 @@ def chase_fix(params, context=None):
                          % _srcs)
     # Re0 逐部执行，超时只属于本轮没查到的订阅。
     for sid in _re0_skipped:
-        lines.append('《%s》Re0查询超时，已跳过该路' % subs[sid].get('title'))
+        _report(lines, sid, '《%s》Re0查询超时，已跳过该路' % subs[sid].get('title'))
     for sid in _re0_timeout:
         if sid in _body_pending:
-            lines.append('《%s》Re0查询超时，本体后台仍在处理，'
+            _report(lines, sid, '《%s》Re0查询超时，本体后台仍在处理，'
                          '本轮未重复转，下轮对账'
                          % subs[sid].get('title'))
         else:
-            lines.append('《%s》Re0查询超时，已等本体落定后汇总'
+            _report(lines, sid, '《%s》Re0查询超时，已等本体落定后汇总'
                          % subs[sid].get('title'))
     if manual:
         lines.append('手动立即追更：栖影/盘搜/聚影不受检查间隔限制，'
                      '积分/额度/暂停/去重照常')
-    if run_due_err is not None:
-        lines.append('本体检索失败（%s）：以下为已有候选结果，'
-                     '不代表本轮已检索到最新集' % run_due_err)
+    for sid, exc in run_due_errors.items():
+        _report(lines, sid, 'Re0·《%s》→本体：本体检索失败（%s）：以下为已有候选结果，'
+                '不代表本轮已检索到最新集' % (subs[sid].get('title'), exc))
     transfer_result = {}
     pool_counts = {}
 
@@ -6630,13 +6652,13 @@ def chase_fix(params, context=None):
     for sid in sorted(subs):
         sub = subs[sid]
         if not sub.get('enabled'):
-            lines.append('《%s》已暂停，跳过（未查 Re0、栖影、盘搜、聚影）'
+            _report(lines, sid, '《%s》已暂停，跳过（未查 Re0、栖影、盘搜、聚影）'
                          % sub.get('title'))
             continue
         if sid not in _re0_checked or sid in _incomplete:
             continue
         if not _rules_of(sub):
-            lines.append('Re0·《%s》跳过：网盘规则全部停用，未转存'
+            _report(lines, sid, 'Re0·《%s》跳过：网盘规则全部停用，未转存'
                          % sub.get('title'))
             continue
         for rule in _rules_of(sub):
@@ -6665,7 +6687,7 @@ def chase_fix(params, context=None):
                     '%s%s' % (k, '×%d' % v if v > 1 else '')
                     for k, v in st['reasons'].items()) or '无新集'
                 result = '无新集，跳过：' + why
-            lines.append(
+            _report(lines, sid,
                 'Re0·《%s》→%s：来源%s，候选%d条，最新%s，已有%s，'
                 '%s；%s' % (sub.get('title'), disk_label.get(target, target),
                             src, st['count'], latest, st['have'],
@@ -6687,7 +6709,7 @@ def chase_fix(params, context=None):
                 '%s%s' % (k, '×%d' % v if v > 1 else '')
                 for k, v in st['reasons'].items()) or '无新集'
             result = '无新集，跳过：' + why
-        pansou_lines.append(
+        _report(pansou_lines, sid,
             '盘搜·《%s》→%s：来源盘搜，候选%d条，最新%s，已有%s，'
             '0分；%s' % (sub.get('title'),
                          disk_label.get(target, target),
@@ -6711,7 +6733,7 @@ def chase_fix(params, context=None):
             result = '无新集，跳过：' + why
         _jpts = ('候选最低报价%s分' % st['min_pts']
                  if st.get('min_pts') is not None else '报价未知')
-        juying_lines.append(
+        _report(juying_lines, sid,
             '聚影·《%s》→%s：来源聚影，候选%d条，最新%s，已有%s，'
             '%s；%s' % (sub.get('title'),
                         disk_label.get(target, target),
@@ -6754,7 +6776,7 @@ def chase_fix(params, context=None):
         if entries:
             result = transfer_pool(bkey, entries)
             if result:
-                lines.append('顺位兜底·《%s》→%s：%s'
+                _report(lines, sid, '顺位兜底·《%s》→%s：%s'
                              % (subs[sid].get('title'),
                                 disk_label.get(target, target), result))
     # 仅在检查结束时记跨来源的有效观察，页面刷新绝不增加次数。
@@ -6808,6 +6830,8 @@ def chase_fix(params, context=None):
             _verified_snapshot_write(context, _entries, merge=True)
     except Exception:
         pass
+    if _params_in is not None:
+        _params_in['_history_groups'] = _report_groups(lines, subs)
     return '追更完成：\n' + '\n'.join(lines)
 
 
@@ -6960,7 +6984,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 save_ledger()
             except Exception:
                 pass
-            lines.append(desc + (
+            _report(lines, sid, desc + (
                 ' 复用已解锁链接转存失败（未重复解锁，约%d分钟后重试）：%s'
                 % (backoff // 60, exc) if reused else
                 ' 已解锁但转存失败，链接已保存进待转存队列'
@@ -7007,7 +7031,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 and (_stop_whole(sub or {}, stopped)
                      or _season_stopped(stopped, sid, season)):
             stop_txt = '；已完结，自动停止追更'
-        lines.append(desc + (
+        _report(lines, sid, desc + (
             ' 已复用已解锁链接转存：%s' if reused else ' 已解锁转存：%s')
             % (r.get('message', '已转存') if isinstance(r, dict)
                else '已转存') + ('' if saved else '（账本保存失败）')
@@ -7054,21 +7078,21 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             continue  # 全部分段已完结停止，待转存不再转
         _ent_scope = _ledger_entry_scope(_key, _ent)
         if not scope or _ent_scope != scope:
-            lines.append(_desc + (
+            _report(lines, _sid, _desc + (
                 ' 跳过：旧账本账号归属不明，暂停自动复用，链接保留'
                 if not _ent_scope else
                 ' 跳过：非当前栖影账号的已解锁链接，暂停自动复用，链接保留'))
             continue
         if not _sub or not _sub.get('enabled'):
-            lines.append(_desc + ' 跳过：订阅已暂停或已删除，链接保留')
+            _report(lines, _sid, _desc + ' 跳过：订阅已暂停或已删除，链接保留')
             continue
         if _target not in ('115', '123', 'guangya') or _target not in [
                 r['target_provider'] for r in rules_of(_sub)]:
-            lines.append(_desc + ' 跳过：目标网盘规则已停用，链接保留')
+            _report(lines, _sid, _desc + ' 跳过：目标网盘规则已停用，链接保留')
             continue
         if _all_segments_blocked(_pend_info, '', _sub, stopped,
                                  False):
-            lines.append(_desc + ' 跳过：季号与订阅不符，链接保留')
+            _report(lines, _sid, _desc + ' 跳过：季号与订阅不符，链接保留')
             continue
         if _ep_unknown and _has_complete(complete, _sid, _target,
                                          _season):
@@ -7077,7 +7101,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 save_ledger()
             except Exception:
                 pass
-            lines.append(_desc + ' 跳过：已有全集（集数未知），不再重复转存')
+            _report(lines, _sid, _desc + ' 跳过：已有全集（集数未知），不再重复转存')
             continue
         _pend_eps = {v for v in (_ep_int(x) for x in
                                  _ent.get('episodes') or [])
@@ -7094,10 +7118,10 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 save_ledger()
             except Exception:
                 pass
-            lines.append(_desc + ' 跳过：已有同集，不再重复转存')
+            _report(lines, _sid, _desc + ' 跳过：已有同集，不再重复转存')
             continue
         if int(_ent.get('next_retry_at') or 0) > _now and not manual_force:
-            lines.append(_desc + ' 退避中，约%d分钟后重试'
+            _report(lines, _sid, _desc + ' 退避中，约%d分钟后重试'
                          % max(1, (int(_ent['next_retry_at']) - _now) // 60))
             continue
         _url = str(_ent['share_url'])
@@ -7322,16 +7346,16 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             continue
         tmdb = sub.get('tmdb_id') or sub.get('external_id')
         if not tmdb:
-            lines.append('栖影·%s 跳过：订阅无 TMDB ID' % sub.get('title'))
+            _report(lines, sid, '栖影·%s 跳过：订阅无 TMDB ID' % sub.get('title'))
             continue
         all_rules = rules_of(sub)
         if not all_rules:
-            lines.append('栖影·《%s》跳过：网盘规则全部停用，未解锁'
+            _report(lines, sid, '栖影·《%s》跳过：网盘规则全部停用，未解锁'
                          % sub.get('title'))
             continue
         rules = [r for r in all_rules if r['target_provider'] in pan_of]
         if not rules:
-            lines.append('栖影·《%s》跳过：栖影联动只查 115/123/光鸭，'
+            _report(lines, sid, '栖影·《%s》跳过：栖影联动只查 115/123/光鸭，'
                          '本订阅网盘不在内' % sub.get('title'))
             continue
         try:
@@ -7342,7 +7366,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         last = int(state['last_check'].get(str(sid)) or 0)
         if not manual_force and sid not in prefetched and now - last < interval * 60:
             skipped_not_due += 1
-            lines.append('栖影·《%s》跳过：未到检查间隔（每%d分钟查，'
+            _report(lines, sid, '栖影·《%s》跳过：未到检查间隔（每%d分钟查，'
                          '约%d分钟后再查），本轮未查最新集'
                          % (sub.get('title'), interval,
                             max(0, interval - (now - last) // 60)))
@@ -7353,15 +7377,15 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         hit = state['cache'].get(cache_key) or {}
         pre = prefetched.get(sid)
         if pre is not None and pre.get('skipped'):
-            lines.append('栖影·《%s》跳过：%s'
+            _report(lines, sid, '栖影·《%s》跳过：%s'
                          % (sub.get('title'), pre['skipped']))
             continue
         if pre is not None and pre.get('error'):
             if pre['error'] == 'DAILY_QUOTA':
-                lines.append('栖影·%s 跳过：今日额度已用完（零点重置）'
+                _report(lines, sid, '栖影·%s 跳过：今日额度已用完（零点重置）'
                              % sub.get('title'))
             else:
-                lines.append('栖影·%s 查询失败：%s'
+                _report(lines, sid, '栖影·%s 查询失败：%s'
                              % (sub.get('title'), pre['error']))
             save_state()
             continue
@@ -7373,7 +7397,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         else:
             # 经本体检索栖影：集数由本体解析成结构化字段，插件不解析文本
             if state.get('quota_used', 0) >= budget:
-                lines.append('栖影·%s 跳过：联动子预算已用完' % sub.get('title'))
+                _report(lines, sid, '栖影·%s 跳过：联动子预算已用完' % sub.get('title'))
                 save_state()
                 continue
             state['quota_used'] = state.get('quota_used', 0) + 1
@@ -7384,7 +7408,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                     'tmdb_id': int(tmdb),
                     'sources': ['plugin:ttd-hdhaven:hdhaven']})
             except Exception as exc:
-                lines.append('栖影·%s 查询失败：%s' % (sub.get('title'), exc))
+                _report(lines, sid, '栖影·%s 查询失败：%s' % (sub.get('title'), exc))
                 save_state()
                 continue
             data = resp.get('data') or {}
@@ -7395,10 +7419,10 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                         'DAILY_QUOTA' in str(err.get('error') or ''):
                     state['quota_used'] = budget
                     _mark_sibling_quota(context, scope)
-                    lines.append('栖影·%s 跳过：今日额度已用完（零点重置）'
+                    _report(lines, sid, '栖影·%s 跳过：今日额度已用完（零点重置）'
                                  % sub.get('title'))
                 else:
-                    lines.append('栖影·%s 查询失败：%s'
+                    _report(lines, sid, '栖影·%s 查询失败：%s'
                                  % (sub.get('title'),
                                     err.get('error') or err.get('code') or errs))
                 save_state()
@@ -7414,13 +7438,13 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             target = rule['target_provider']
             label = disk_label.get(target, target)
             if sid in (params.get('_body_pending') or []):
-                lines.append('栖影·《%s》→%s：本体后台转存未落定，'
+                _report(lines, sid, '栖影·《%s》→%s：本体后台转存未落定，'
                              '本轮不重复解锁转存'
                              % (sub.get('title'), label))
                 continue
             if '%s|%s' % (sid, target) in (
                     params.get('_body_done') or []):
-                lines.append('栖影·《%s》→%s：本体本轮已转存，'
+                _report(lines, sid, '栖影·《%s》→%s：本体本轮已转存，'
                              '不重复解锁转存'
                              % (sub.get('title'), label))
                 continue
@@ -7482,7 +7506,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                                     _is_complete_unknown(top[5]),
                                     movie=bool(top[5].get('movie')))
                            if top else '第0集')
-                lines.append('栖影·《%s》→%s：来源栖影，候选%d条，'
+                _report(lines, sid, '栖影·《%s》→%s：来源栖影，候选%d条，'
                              '最新%s，已有%s，上限%s分；无新集，跳过'
                              % (sub.get('title'), label, len(cands),
                                 top_txt, have_txt, cap))
@@ -7570,7 +7594,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                     break
             if chosen is None:
                 season, e = new[0][0], new[0][1]
-                lines.append(
+                _report(lines, sid,
                     '栖影·《%s》→%s：来源栖影，候选%d条，已有%s，'
                     '上限%s分 跳过：%s，未解锁'
                     % (sub.get('title'), label, len(cands), have_txt, cap,
@@ -7639,7 +7663,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 # 尝试记账落不了盘就不发请求，避免扣分后无账可核对
                 unlocked_this_round -= 1
                 state['quota_used'] -= 1
-                lines.append(desc + ' 跳过：账本保存失败，未解锁（%s）' % exc)
+                _report(lines, sid, desc + ' 跳过：账本保存失败，未解锁（%s）' % exc)
                 continue
             save_state()
             try:
@@ -7659,7 +7683,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 ledger[ledger_key]['at'] = int(time.time())
                 save_ledger()
                 save_state()
-                lines.append(desc + (
+                _report(lines, sid, desc + (
                     ' 解锁结果不明（%s），未转存，下轮先核对不盲目重解锁' % exc
                     if unknown else ' 解锁失败（%s），未转存' % exc))
                 continue
@@ -7673,7 +7697,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 ledger[ledger_key]['at'] = int(time.time())
                 save_ledger()
                 save_state()
-                lines.append(desc + ' 解锁未返回分享链接，结果不明，未转存，'
+                _report(lines, sid, desc + ' 解锁未返回分享链接，结果不明，未转存，'
                              '下轮先核对不盲目重解锁')
                 continue
             # 成功后立即保存链接，并按接口实际余额更新（转存成败不影响记账）
@@ -7886,7 +7910,7 @@ def _history_status(message):
     return 'failed'
 
 
-def _record_history(context, message, run_id=None, status=None):
+def _record_history(context, message, run_id=None, status=None, groups=None, sid=None):
     """每轮追更结果记进 data_dir 账本，页面「追更记录」读它。
     手动检查先以 status=running 立即落一条「检查中」，跑完带
     同一 run_id 原地更新为结果，不重复新增。整段读-改-写在
@@ -7899,7 +7923,13 @@ def _record_history(context, message, run_id=None, status=None):
         rid = run_id or uuid.uuid4().hex[:16]
         final = status or _history_status(message)
         text = str(message)
-        stats = _run_stats(text) if len(text) > 8000 else None
+        stats = _run_stats(text) if len(text) > 8000 and not groups else None
+        by_sub = {}
+        for key, group in (groups or {}).items():
+            parsed = _run_stats('\n'.join(group['lines']))
+            if not _heartbeat_only_stats(parsed):
+                by_sub[str(key)] = {'title': group['title'], 'rows': parsed['rows'],
+                                    'notes': parsed['notes'], 'timeout': bool(parsed['timeout_titles'])}
         with _file_lock(path):
             rows = _read_history_rows(path)
             _expire_stale_running(
@@ -7909,6 +7939,8 @@ def _record_history(context, message, run_id=None, status=None):
             for row in rows:
                 if isinstance(row, dict) and row.get('id') == rid:
                     row['message'] = text[:8000]
+                    if by_sub:
+                        row['by_sub'] = by_sub
                     if stats is not None:
                         row['stats'] = stats
                     else:
@@ -7922,6 +7954,10 @@ def _record_history(context, message, run_id=None, status=None):
             rows.insert(0, {'id': rid, 'at': now, 'updated_at': now,
                             'drill': False, 'status': final,
                             'message': text[:8000]})
+            if sid is not None:
+                rows[0]['subscription_id'] = sid
+            if by_sub:
+                rows[0]['by_sub'] = by_sub
             if stats is not None:
                 rows[0]['stats'] = stats
             _write_history_rows(path, rows)
@@ -8837,6 +8873,7 @@ def _history_source_lines(msg):
     import re
     header = re.compile(r'^(Re0|栖影|盘搜|聚影|顺位兜底)·《(.+?)》\s*→\s*(.+?)：(.*)$')
     success = re.compile(r'^(Re0|栖影|盘搜|聚影)已(?:洗版)?(?:转存|离线提交到)')
+    failure = re.compile(r'^(Re0|栖影|盘搜|聚影)([^；：]{0,128}?)转存失败')
     emitted = {}
     for line in msg.splitlines():
         line = line.strip()
@@ -8851,7 +8888,7 @@ def _history_source_lines(msg):
         fallback = source == '顺位兜底'
         if fallback:
             head, tail = '顺位兜底', rest
-        if not success.match(tail):
+        if not (success.match(tail) or failure.match(tail)):
             yield line
             continue
         # Re0 行记录全来源结果，独立盘搜/聚影行可能复述完全相同的结果。
@@ -8864,7 +8901,8 @@ def _history_source_lines(msg):
         emitted[key] = source
         own = False
         for part in tail.split('；'):
-            hit = success.match(part)
+            part = part.removeprefix('顺位兜底，前选失败：')
+            hit = success.match(part) or failure.match(part)
             if not hit:
                 if '失败' in part:
                     yield f'《{title}》{part}'
@@ -8920,7 +8958,14 @@ def _run_stats(message):
         m = _re.match(r'^(Re0|栖影|盘搜|聚影)·《(.+?)》\s*→\s*(.+?)：(.*)$',
                       line)
         if not m:
-            notes.append(line)
+            query = _re.match(r'^(Re0|栖影|盘搜|聚影)·(?:《(.+?)》|(.+?)\s+)查询失败[：:](.*)', line)
+            if query:
+                rows.append({'source': query[1], 'title': query[2] or query[3],
+                             'target': '', 'candidates': 0, 'latest': '', 'have': '',
+                             'result': '失败', 'operation': '查询', 'reason': _reason(query[4]),
+                             'points': 0})
+            else:
+                notes.append(line)
             continue
         source, title, target, rest = m.groups()
         if source == '栖影':
@@ -8940,7 +8985,13 @@ def _run_stats(message):
         done = _re.search(
             r'已(洗版)?(转存|离线提交到(?:115|123|guangya)|解锁转存|复用已解锁链接转存)'
             r'([^，；：:]*)', tail)
-        if done and '无新集' not in tail and '本体本轮已转存' not in tail \
+        failed_transfer = _re.match(r'^(?:Re0|栖影|盘搜|聚影)([^；：]{0,128}?)转存失败', tail)
+        if failed_transfer:
+            row['result'] = '失败'
+            row['operation'] = '转存'
+            row['episode'] = _ep(failed_transfer[1].removeprefix('洗版'))
+            row['reason'] = _reason(_re.sub(r'^（[^）]*分）', '', tail[failed_transfer.end():]))
+        elif done and '无新集' not in tail and '本体本轮已转存' not in tail \
                 and '本体后台转存未落定' not in tail and '跳过' not in tail.split(
                 done.group(0))[0]:
             ep = _ep(done.group(3).split('（补缺口', 1)[0].strip()) or row['latest']
@@ -8971,6 +9022,8 @@ def _run_stats(message):
                              else '本体处理中')
         elif '失败' in tail:
             row['result'] = '失败'
+            if '查询失败' in tail or '检索失败' in tail:
+                row['operation'] = '查询'
             row['reason'] = _reason(_re.sub(r'^.*?失败[：:]?', '', tail))
         elif '无候选' in tail:
             row['result'] = '无候选'
@@ -8991,7 +9044,7 @@ def _run_stats(message):
     # 汇总行先于来源行出现：候选数仍以该来源的独立记录为准。
     winners = {}
     for row in rows:
-        if row['result'].startswith(('转存 ', '洗版 ')):
+        if row.get('operation') == '转存' or row['result'].startswith(('转存 ', '洗版 ')):
             winners.setdefault((row['title'], row['target'], row['source']), row)
     compact = []
     for row in rows:
@@ -9593,22 +9646,157 @@ def _body_details(batch, run, movie_ids, sid):
     return out
 
 
-def _history(params, context):
+def _round_items(record, ids_by_name):
+    """逐订阅拆分；未携带 ID 的旧记录只在名称唯一时关联。"""
+    import re
+    groups = record.get('by_sub')
+    if not groups:
+        # 旧版长消息可能已截断，优先用原有的完整统计重建。
+        text = str(record.get('message') or '')
+        old = record.get('stats') or {}
+        st = _run_stats(text) if not old or len(text) < 8000 else old
+        if _heartbeat_only_stats(st):
+            return
+        names = list(dict.fromkeys(st.get('titles') or re.findall(r'《(.+?)》', text)))
+        for note in st.get('notes') or []:
+            hit = re.search(r'《(.+?)》.*失败', note)
+            if hit and hit[1] not in names:
+                names.append(hit[1])
+        groups = {}
+        for i, name in enumerate(names or ['']):
+            matches = ids_by_name.get(name, [])
+            sid = record.get('subscription_id') or (matches[0] if len(matches) == 1 else None)
+            rows = [r for r in st.get('rows', []) if r.get('title') == name]
+            notes = [n for n in st.get('notes', []) if not name or '《%s》' % name in n
+                     or (len(names) == 1 and '《' not in n)]
+            # 旧统计可能同时保留汇总和来源两份失败，不能证明同笔时不猜来源。
+            if old and len(text) >= 8000:
+                for r in rows:
+                    if r.get('result') == '失败' and r.get('source') == 'Re0' and any(
+                            x.get('source') != 'Re0' and x.get('target') == r.get('target')
+                            and x.get('result') == '失败' and x.get('reason') == r.get('reason')
+                            for x in rows):
+                        r['source'] = '来源待核对'
+            groups[str(sid) if sid else 'legacy:%d' % i] = {
+                'title': name, 'rows': rows, 'notes': notes,
+                'timeout': name in (st.get('timeout_titles') or [])}
+    for key, group in groups.items():
+        title = group.get('title') or ''
+        sid = int(key) if key.isdigit() else None
+        series = 's%d' % sid if sid else ('name:' + title if title else 'global')
+        notes = group.get('notes') or []
+        rows = group.get('rows') or []
+        bad = any(r.get('result') == '失败' for r in rows) or any('失败' in n for n in notes)
+        status = record.get('status', 'done')
+        if status != 'running' and (record.get('by_sub') or len(groups) > 1):
+            status = 'failed' if bad else 'done'
+        yield {'kind': 'chase', 'series': series, 'id': record.get('id') or str(record.get('at')),
+               'subscription_id': sid, 'title': title, 'at': record.get('at'),
+               'message': (record.get('message') or '')[:240] if not record.get('by_sub') and len(groups) == 1 else '',
+               'status': status, 'changed': bool(bad or group.get('timeout') or status != 'done'),
+               'stats': {'titles': [title] if title else [], 'rows': rows, 'notes': notes,
+                         'timeout_titles': [title] if group.get('timeout') else []}}
+
+
+def _history_slice(items, cursor, limit):
+    """使用稳定键翻页，预留宿主包装空间。游标失效时让页面刷新。"""
+    import json
+    page, size = [], 0
+    found = not cursor
+    for item in items:
+        if not found:
+            found = item['cursor'] == cursor
+            continue
+        cost = len(json.dumps(item, ensure_ascii=True).encode())
+        if page and (len(page) >= limit or size + cost > 640 * 1024):
+            return {'items': page, 'next': page[-1]['cursor']}
+        if cost > 640 * 1024:
+            raise ValueError('单条记录过大，请查看本体任务记录')
+        page.append(item)
+        size += cost
+    if not found:
+        raise ValueError('记录已滚动更新，请刷新后重试')
+    return {'items': page, 'next': ''}
+
+
+def _history_page(params, context, payload):
+    """侧栏只取每部最近一轮，展开按订阅取历史；账本单独读取。"""
+    import json
+    view = payload.get('view') or 'overview'
+    cursor = payload.get('cursor') or ''
+    if view in ('ledger', 'candidates'):
+        history = _history(params, context, resources_only=True)
+        if view == 'candidates':
+            sid = str(payload.get('sid') or '')
+            rows = []
+            for b in history['body']:
+                if not sid or str(b.get('subscription_id')) != sid:
+                    continue
+                details = b.get('details') or []
+                for start in range(0, max(1, len(details)), 50):
+                    part = details[start:start + 50]
+                    span = (' %d–%d / %d' % (start + 1, start + len(part), len(details))
+                            if len(details) > 50 else '')
+                    key = '%s:%s' % (b['id'] or b['started_at'], start)
+                    rows.append(dict(b, kind='body', at=_parse_at(b.get('started_at')),
+                                     cursor=key, details=part, range=span))
+            result = _history_slice(rows, cursor, 5)
+        else:
+            rows = []
+            counts = {}
+            for row in history['resource_ledger']:
+                key = hashlib.sha256(json.dumps(row, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:20]
+                counts[key] = counts.get(key, 0) + 1
+                rows.append(dict(row, cursor='%s:%d' % (key, counts[key])))
+            result = _history_slice(rows, cursor, 160)
+            result['resource_ledger'] = result.pop('items')
+        result['body_history_unavailable'] = history['body_history_unavailable']
+        return result
+    _expire_stale_history(context)
+    records = [r for r in _read_history_rows(_history_path(context)) if isinstance(r, dict)]
+    records.sort(key=lambda r: _parse_at(r.get('at')) or 0, reverse=True)
+    ids = {}
+    if any(not r.get('by_sub') for r in records):
+        try:
+            for sub in _rows(_page_req(params, '/api/media/subscriptions', timeout=4)):
+                if sub.get('id') and sub.get('title'):
+                    ids.setdefault(sub['title'], []).append(sub['id'])
+        except Exception:
+            ids = {}  # 缺少映射时只标旧片名，不猜订阅。
+    wanted = payload.get('series') if view == 'series' else None
+    def entries():
+        seen = set()
+        for record in records:
+            if wanted and wanted.startswith('s') and record.get('by_sub') and wanted[1:] not in record['by_sub']:
+                continue
+            for item in _round_items(record, ids):
+                key = item['series']
+                if wanted:
+                    if key != wanted:
+                        continue
+                    item['cursor'] = str(item['id'])
+                else:
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    item['cursor'] = key
+                    # 详情按需加载，摘要只带显示所需的结构化字段。
+                    for row in item['stats']['rows']:
+                        for field in ('receipt', 'sharer', 'latest', 'have'):
+                            row.pop(field, None)
+                yield item
+    return _history_slice(entries(), cursor, 10 if wanted else 100)
+
+
+def _history(params, context, resources_only=False):
     import json
     data_dir = Path((context or {}).get('data_dir') or '.')
-    try:
-        rows = json.loads(
-            (data_dir / 'chase_history.json').read_text(encoding='utf-8'))
-    except Exception:
-        rows = []
-    if not isinstance(rows, list):
-        rows = []
-    # 锁内过期+重读，不拿旧快照覆盖并发刚写的记录
-    _expire_stale_history(context)
-    rows = _read_history_rows(data_dir / 'chase_history.json')
-    rows = sorted([r for r in rows if isinstance(r, dict)],
-                  key=lambda r: _parse_at(r.get('at')) or 0,
-                  reverse=True)
+    rows = []
+    if not resources_only:
+        _expire_stale_history(context)
+        rows = _read_history_rows(data_dir / 'chase_history.json')
+        rows = sorted([r for r in rows if isinstance(r, dict)],
+                      key=lambda r: _parse_at(r.get('at')) or 0, reverse=True)
     movie_ids, titles = {}, {}
     try:
         for _s in _rows(_page_req(params, '/api/media/subscriptions')):
@@ -9713,7 +9901,7 @@ def _history(params, context):
                 candidates, hist, titles, movie_ids),
             'body_history_unavailable': history_unavailable,
             'body': body,
-            'items': _history_items(rows[:30], ledger_rows[:30],
+            'items': [] if resources_only else _history_items(rows[:30], ledger_rows[:30],
                                     body, titles)}
 
 
@@ -10567,7 +10755,7 @@ def _submit_manual(params, context, only_sub=None, title=''):
         _CHECK_STARTED[only_sub] = time.time()
         rid = _record_history(
             context, '%s检查中，%s' % (name, _checking_text(params)),
-            status='running')
+            status='running', sid=only_sub)
     job_params = dict(params or {})
     job_params['manual_force'] = True
     job_params['_manual_flag_consumed'] = True
@@ -10798,5 +10986,5 @@ def handle_page_action(action, payload, context):
         msg = _submit_all(params, context)
         return {'message': msg}
     if action == 'history':
-        return _history(params, context)
+        return _history_page(params, context, payload)
     raise ValueError('未知页面动作：%s' % action)

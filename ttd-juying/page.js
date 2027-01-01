@@ -496,7 +496,15 @@ async function save() {
     const e = new Error(err.msg); e.isValidation = true; throw e;
   }
   const payload = collect();
+  const submitted = JSON.stringify(payload);
   const r = await call('save_settings', payload);
+  // 回执只确认发出的快照，不能把请求期间的编辑覆盖或误记为已保存。
+  if (snapshot() !== submitted) {
+    baseline = submitted;
+    banner('已保存上次提交，后续改动还未保存。');
+    refreshSaveBar();
+    return r;
+  }
   secretSaved = r.secret_saved || secretSaved;
   applyMessageState(r.message_settings);
   if (r.values) { applyValues(r.values); syncSourceFields(r.values); }
@@ -578,6 +586,10 @@ CONFIG.buttons.forEach((b) => {
       await load(true); // 静默刷新已保存/未填，展开不折叠不闪
       if (!secretSaved.api_key) {
         banner('请先在实用工具填写聚影 API Key 并保存。', 'err');
+        return;
+      }
+      if (b.saveFirst && isDirty()) {
+        banner('设置又有改动，请保存后再执行。');
         return;
       }
       const r = await call(b.action, collect());

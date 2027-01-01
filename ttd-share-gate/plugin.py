@@ -1,7 +1,7 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.47"
+__version__ = "0.3.48"
 LOGIC_VERSION = __version__ + "-fpfix"  # 指纹下钻修复：stay/guard缓存跳过前核子目录指纹，旧缓存无quick_fp自动重判
-COMPATIBLE_JUDGMENTS = (LOGIC_VERSION, "0.3.46-merged-share", "0.3.43-merged-share", "0.3.42-perf", "0.3.41-redundant-cleanup")
+COMPATIBLE_JUDGMENTS = (LOGIC_VERSION, "0.3.47-fpfix", "0.3.46-merged-share", "0.3.43-merged-share", "0.3.42-perf", "0.3.41-redundant-cleanup")
 import copy, fcntl, glob, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -56,18 +56,22 @@ class Ctx:
             self.cookie = r.get("cookie") or ""
             if not self.cookie: raise RuntimeError("115 Cookie 不可用，请检查 TgtoDrive 的115登录状态")
         return self.cookie
-    def api115(self, method, url, data=None):
+    def api115(self, method, url, data=None, timeout=60):
         req = urllib.request.Request(url, method=method,
             data=urllib.parse.urlencode(data, doseq=True).encode() if data else None,
             headers={"Cookie":self.get_cookie(),"User-Agent":"Mozilla/5.0","Referer":"https://115.com/"})
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.load(r)
-    def list115(self, cid):
+    def list115(self, cid, *, probe=None):
         """列目录并验证可信：成功标志、列表类型、每项 ID、分页完整性。
         任一不满足抛 List115Error（未知），绝不当空目录。"""
         out, offset, seen = [], 0, set()
         for _page in range(10000):
-            r = self.api115("GET", "https://webapi.115.com/files?aid=1&cid=%s&offset=%d&limit=1000&show_dir=1&format=json" % (cid, offset))
+            url = "https://webapi.115.com/files?aid=1&cid=%s&offset=%d&limit=1000&show_dir=1&format=json" % (cid, offset)
+            if probe is None:
+                r = self.api115("GET", url)
+            else:
+                r = self.api115("GET", url, timeout=probe.take())
             if not isinstance(r, dict):
                 raise List115Error("115列目录响应不是对象（cid尾号%s）" % str(cid)[-4:])
             state = r.get("state")
@@ -1435,34 +1439,89 @@ def _quick_fp_rows(rows):
     return hashlib.sha256(json.dumps(rows,ensure_ascii=False).encode()).hexdigest()
 
 def quick_fp_from_entries(entries):
-    """判定walk清单算两层指纹：片目直属 + 季子目录内文件。
-    新集落在 Season 子目录里时顶层文件夹meta不变，靠这个指纹失效缓存。"""
-    rows=[]
-    for e in entries or []:
-        path=e.get("path") or ""
-        if path.count("/")>1: continue
-        rows.append(["dir" if e.get("is_dir") else "file",path,str(e.get("fid") or ""),
-                     str(e.get("size") or ""),str(e.get("mtime") or "")])
-    return _quick_fp_rows(rows)
+    """记录相对路径及元数据，深层子目录也能与实时清单对比。"""
+    return _quick_fp_rows([
+        ["dir" if e.get("is_dir") else "file", e.get("path") or "",
+         str(e.get("fid") or ""), str(e.get("size") or ""), str(e.get("mtime") or "")]
+        for e in entries or []])
 
-def quick_fp_live(ctx, unit):
-    """缓存跳过前现列两层算指纹，与判定时的quick_fp比对。读取失败抛异常。"""
+
+class _ProbeLimit(Exception):
+    pass
+
+
+class _ProbeBudget:
+    """仅限缓存复核，实际请求按 115 分页计数。"""
+    def __init__(self, deadline, pages=60):
+        self.deadline = deadline
+        self.pages = pages
+
+    def take(self):
+        remaining = self.deadline - time.time()
+        if self.pages <= 0 or remaining < 1:
+            raise _ProbeLimit()
+        self.pages -= 1
+        return min(10, remaining)
+
+
+def quick_fp_live(ctx, unit, probe=None):
     if not unit.get("is_dir"):
-        return ""
-    rows=[]
-    for it in ctx.list115(unit["fid"]):
-        name=it.get("n") or ""; is_dir=not it.get("fid")
-        fid=str(it.get("fid") or it.get("cid") or "")
-        mtime=it.get("t") or it.get("te") or it.get("tu") or it.get("tp") or ""
-        rows.append(["dir" if is_dir else "file",name,fid,str(it.get("s") or ""),str(mtime)])
-        if is_dir:
-            for sub in ctx.list115(fid):
-                sname=sub.get("n") or ""; sdir=not sub.get("fid")
-                smtime=sub.get("t") or sub.get("te") or sub.get("tu") or sub.get("tp") or ""
-                rows.append(["dir" if sdir else "file",name+"/"+sname,
-                             str(sub.get("fid") or sub.get("cid") or ""),
-                             str(sub.get("s") or ""),str(smtime)])
-    return _quick_fp_rows(rows)
+        # 文件自身的大小、时间由分流前 unit_fingerprint 校验。
+        return quick_fp_from_entries([dict(fid=unit["fid"], path=unit["name"])])
+    queue = [(unit["fid"], "")]
+    entries, seen = [], set()
+    while queue:
+        cid, prefix = queue.pop()
+        if cid in seen:
+            raise List115Error("目录层级重复")
+        seen.add(cid)
+        if probe is not None and getattr(ctx.list115, "__func__", None) is Ctx.list115:
+            children = ctx.list115(cid, probe=probe)
+        else:
+            if probe is not None:
+                probe.take()
+            children = ctx.list115(cid)
+        for it in children:
+            path = prefix + (it.get("n") or "")
+            fid = str(it.get("fid") or it.get("cid") or "")
+            is_dir = not it.get("fid")
+            mtime = it.get("t") or it.get("te") or it.get("tu") or it.get("tp")
+            entries.append(dict(path=path, fid=fid, size=it.get("s"), mtime=mtime, is_dir=is_dir))
+            if is_dir:
+                queue.append((fid, path + "/"))
+    return quick_fp_from_entries(entries)
+
+
+def _probe_cached(ctx, pending, cache, candidates, budget):
+    """先复核等待最久的片目。未完成的清单绝不用于放行、删除或更新指纹。"""
+    skipped = deferred = 0
+    pending.sort(key=lambda u: (cache[u["fid"]].get("probed_at", 0), u["fid"]))
+    for i, unit in enumerate(pending):
+        entry = cache[unit["fid"]]
+        if budget.pages <= 0 or time.time() + 1 > budget.deadline:
+            deferred += len(pending) - i
+            break
+        pages_before = budget.pages
+        try:
+            current = quick_fp_live(ctx, unit, budget)
+        except _ProbeLimit:
+            # 大目录耗尽一整轮预算后交给正常判定队列，避免永久堵住后续片目。
+            if i == 0 and budget.pages < pages_before:
+                entry.pop("quick_fp", None)
+            deferred += len(pending) - i
+            break
+        except Exception:
+            entry["probed_at"] = time.time()
+            deferred += 1
+            continue
+        entry["probed_at"] = time.time()
+        if current == entry.get("quick_fp"):
+            skipped += 1
+        else:
+            entry.pop("quick_fp", None)
+            candidates.append((entry.get("judged_at") or 0, unit))
+    return skipped, deferred
+
 
 def collect_units(ctx, staging, staging_name, single_item=False, target_id="", deadline=None):
     """从监控目录递归收集片目单元。返回 (units, stats)。
@@ -4351,7 +4410,7 @@ def _run_check(params, context, ctx):
     cache=led["judge_cache"]
     release_queue=[]   # (judged_at, unit, detail) 已判可放行，含本轮新判
     candidates=[]      # (judged_at, unit) 本轮待判定
-    cache_skipped=0
+    to_probe=[]
     stats={"judged":0,"stay":0,"novideo":0,"guard":0,"new_ok":0,"released":0,"dry_released":0,"unknown":0,"dup_complete":0,"review":0}
     def set_cache(u,result,detail,info=None,video_count=0,entries_fp=""):
         cache[u["fid"]]={"name":u["name"],"path":u["path"],"fp":u["fp"],"result":result,
@@ -4383,18 +4442,18 @@ def _run_check(params, context, ctx):
             release_queue.append((c.get("judged_at") or 0,u,c.get("detail") or ""))
         elif result in ("guard","stay") and now_ts-(c.get("judged_at") or 0) < (
                 CACHE_TTL if result=="guard" else _stay_cache_ttl(c.get("info"))):
-            # 指纹根治：跳过前下钻两层核quick_fp，子目录新集落地立即失效重判；
-            # 旧缓存无quick_fp或读取失败一律重判，不拿旧判定蒙混
-            try:
-                if c.get("quick_fp") and quick_fp_live(ctx,u)==c["quick_fp"]:
-                    cache_skipped+=1
-                else:
-                    candidates.append((c.get("judged_at") or 0,u))
-            except Exception:
+            if c.get("quick_fp"):
+                to_probe.append(u)
+            else:
                 candidates.append((c.get("judged_at") or 0,u))
         else:
             # ok过期、novideo（清理计时逐轮跟）、transient（失败重试）、旧dup：重新判定
             candidates.append((c.get("judged_at") or 0,u))
+    # 为本轮正式判定、放行和落盘预留至少 90 秒。
+    budget = _ProbeBudget(min(round_deadline - 90, time.time() + 45))
+    cache_skipped, deferred = _probe_cached(ctx, to_probe, cache, candidates, budget)
+    if deferred:
+        lines.append("缓存复核待续 %d 个，下轮继续，本轮不移动不删除" % deferred)
     candidates.sort(key=lambda x:(x[0],x[1]["path"]))
     judge_now=candidates[:JUDGE_PER_ROUND]
     judge_queued=len(candidates)-len(judge_now)

@@ -889,3 +889,29 @@ label.cd-choice{cursor:pointer}
 .cd-order-row button{width:40px;background:color-mix(in srgb,var(--ttd-text) 6%,transparent)}
 .cd-order .cd-hint{margin:0;line-height:1.6;overflow-wrap:anywhere}
 #cd-settings-form .cd-timer{grid-column:1/-1}
+
+/* 每部一张摘要，展开后再展示来源和时间线。 */
+.cd-hist-group.cd-recent-note{margin:12px 4px 10px;color:var(--ttd-sub);font-size:12.5px;font-weight:450}
+.cd-series{background:var(--cd-surface);border:1px solid var(--cd-line);border-radius:18px;margin:0 0 10px;min-width:0;overflow-wrap:anywhere}
+.cd-series>summary,.cd-older-body>summary{display:block;list-style:none;cursor:pointer;padding:14px 15px}
+.cd-series>summary::-webkit-details-marker,.cd-older-body>summary::-webkit-details-marker{display:none}
+.cd-series-heading,.cd-series-sub{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.cd-series-heading b{font-size:16px;font-weight:650}
+.cd-series-heading strong{flex:none;font-size:13px;font-weight:600;color:var(--ttd-sub)}
+.cd-series-heading .is-success{color:color-mix(in srgb,#0bab78 70%,var(--ttd-text))}
+.cd-series-heading .is-warn{color:color-mix(in srgb,#ef921c 70%,var(--ttd-text))}
+.cd-series-heading .is-running,.cd-older-body>summary{color:var(--cd-primary)}
+.cd-series-sub{font-size:13px;line-height:1.55;color:var(--ttd-sub);margin-top:5px}
+.cd-series-sub time{flex:none;white-space:nowrap;font-size:12px;font-variant-numeric:tabular-nums}
+.cd-series-sub .cd-chev{display:inline-block;margin:0 3px 3px 9px}
+.cd-series[open]>summary .cd-chev{transform:rotate(225deg);margin-bottom:0}
+.cd-series-inside{border-top:1px solid var(--cd-line);padding:0 12px 10px;min-width:0}
+.cd-series-inside>.cd-chip{margin:10px 6px 0 0;font-size:13px}
+.cd-series-inside .cd-latest-detail{margin:0;padding:3px 0;background:none;border:0}
+.cd-series-inside .cd-older-body>summary{padding:12px 0 4px;font-size:13px}
+@media(max-width:380px){
+ .cd-series>summary{padding:12px}
+ .cd-series-sub{flex-wrap:wrap;gap:3px 10px}
+ .cd-series-sub time{margin-left:auto}
+ .cd-series-inside{padding-inline:8px}
+}

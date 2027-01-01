@@ -443,7 +443,16 @@ async function save() {
   if (err) {
     const e = new Error(err.msg); e.isValidation = true; throw e;
   }
-  const r = await call('save_settings', collect());
+  const payload = collect();
+  const submitted = JSON.stringify(payload);
+  const r = await call('save_settings', payload);
+  // 回执只确认发出的快照，不能把请求期间的编辑覆盖或误记为已保存。
+  if (snapshot() !== submitted) {
+    baseline = submitted;
+    banner('已保存上次提交，后续改动还未保存。');
+    refreshSaveBar();
+    return r;
+  }
   applyMessageState(r.message_settings);
   if (r.values) applyValues(r.values);
   baseline = snapshot(); attempted = false;
@@ -524,6 +533,10 @@ CONFIG.buttons.forEach((b) => {
     busy(btn, true); banner(''); showResult(null);
     try {
       if (b.saveFirst && isDirty()) await save();
+      if (b.saveFirst && isDirty()) {
+        banner('设置又有改动，请保存后再执行。');
+        return;
+      }
       const r = await call(b.action, collect());
       showResult(r);
       banner((r && r.message) || '完成', 'ok');
