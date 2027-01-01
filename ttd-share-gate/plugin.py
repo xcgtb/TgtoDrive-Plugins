@@ -1,8 +1,7 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.41"
-LOGIC_VERSION = __version__ + "-redundant-cleanup"  # 同档冗余清理，旧判定缓存失效重判
-# v0.3.41 洗版同档/更差冗余版清理，判定口径变，旧缓存不兼容。
-COMPATIBLE_JUDGMENTS = (LOGIC_VERSION, "0.3.39-transit-nonblocking") if __version__ == "0.3.40" else (LOGIC_VERSION,)
+__version__ = "0.3.42"
+LOGIC_VERSION = __version__ + "-perf"  # 性能修复：判定口径不变，兼容上一版判定缓存
+COMPATIBLE_JUDGMENTS = (LOGIC_VERSION, "0.3.41-redundant-cleanup")
 import copy, fcntl, glob, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -21,6 +20,8 @@ MAX_DEPTH = 4            # 片目收集下钻深度上限（监控目录为0层�
 JUDGE_PER_ROUND = 60     # 每轮最多新判定片目数
 RELEASE_PER_ROUND = 20   # 每轮最多放行（移动/演练放行）片目数
 ROUND_BUDGET_SECONDS = 360  # 单轮时间预算（插件超时600秒）：到点停本轮剩余判定/放行，下轮继续，防整轮被杀账本不落盘
+PRE_JUDGE_BUDGET_SECONDS = 150  # 判定前阶段（确认清理/空壳）预算：超了先判定放行，剩余下轮，防判定饿死
+SHELL_SWEEP_INTERVAL_SECONDS = 3600  # 空壳清理降频：每小时最多一次
 TRANSIT_RETRIGGER_SECONDS = 900  # 中转扫描未清空时重新触发本体的最小间隔
 MAX_VIDEOS = 1000        # 单片目视频数超过此值疑似分类层/合集，护栏跳过
 CACHE_TTL = 24*3600      # 指纹未变且留监控的判定缓存有效期（秒）
@@ -1052,12 +1053,16 @@ def build_local_index(roots):
     for root in roots:
         if not root.is_dir(): continue
         for dp,dn,fn in os.walk(root):
-            dn[:]=[d for d in dn if d not in SHARE_DIR_NAMES]
+            # 季目录/已定位片目目录不下钻：索引只需片目层，防全库深走
+            dn[:]=[d for d in dn if d not in SHARE_DIR_NAMES
+                   and not SEASON_RE.match(d.strip())]
             base=os.path.basename(dp)
             if base in SHARE_DIR_NAMES: continue
             index["name"].setdefault(base,[]).append(Path(dp))
             m=TMDB_RE.search(base)
-            if m: index["tag"].setdefault(m.group(0),[]).append(Path(dp))
+            if m:
+                index["tag"].setdefault(m.group(0),[]).append(Path(dp))
+                dn[:]=[]  # 片目内部不再索引
     return index
 
 def find_local_dirs(roots, name, index=None):
@@ -1710,10 +1715,10 @@ def _share_entry_new(tag, name):
     return {"eps": set(), "eps_unknown_season": set(), "strm": 0,
             "movie_strm": 0, "extra_strm": 0, "invalid": 0, "unreadable": 0,
             "conflict": 0, "unrecognized": 0, "files": [],
-            "manifests": {},
+            "manifests": {}, "item_dirs": [],
             "tag": tag or "", "name": name or ""}
 
-def share_library_state():
+def share_library_state(wanted=None):
     """分享库现有 strm 状态（只读）：{roots, by_tag, by_name, by_stripped}。
     R1/R8：只数实际分享 STRM（内容含 play115share）；空目录、普通 strm、
     文件名编号与片目目录编号冲突、文件名季号与季目录冲突的都不计入；
@@ -1722,6 +1727,9 @@ def share_library_state():
     调用方区分「扫描失败」与「扫描成功确实缺集」；分享库尚不存在时
     roots 为空（状态不明，首个片目照常放行、旧账本拦截保留）。"""
     roots = share_roots()
+    # wanted=(tags,names,stripped)：只读本轮涉及片目的 strm，其余片目
+    # 只走目录不读文件（12万 strm 全读是整轮超时的主因）；None=全量。
+    want_tags, want_names, want_stripped = wanted or (None, None, None)
     by_tag, by_name, by_stripped = {}, {}, {}
     registry = {}
     def entry_for(tag, item_name):
@@ -1762,18 +1770,16 @@ def share_library_state():
             item_name = parts[idx]
             m = TMDB_ID_RE.search(item_name)
             tag = m.group(1) if m else ""
+            if want_tags is not None and tag not in want_tags \
+                    and item_name not in want_names \
+                    and _stripped_name(item_name) not in want_stripped:
+                continue  # 非本轮片目：不读 strm、不建清单
             entry = entry_for(tag, item_name)
-            # A：扫描时冻结分享产物清单（相对路径+身份/内容依据），
-            # 确认后分享产物新增/替换在删除前核对时拦截保留。
+            # A：分享产物清单懒冻结——只记片目目录，确认成功时才对该
+            # 片目做清单快照（_entry_manifests），不再每轮哈希全库。
             item_dir = Path(root).joinpath(*parts[:idx + 1])
-            if str(item_dir) not in entry["manifests"]:
-                try:
-                    entry["manifests"][str(item_dir)] = _snapshot_dir(
-                        item_dir, only_ext="strm")
-                except Exception as e:
-                    entry["manifests"][str(item_dir)] = {
-                        "dir": str(item_dir), "files": [], "dirs": [],
-                        "error": str(e)}
+            if str(item_dir) not in entry["item_dirs"]:
+                entry["item_dirs"].append(str(item_dir))
             for f in strms:
                 kind = _video_kind({"name": f, "path": os.path.join(rel, f)})
                 # 实际分享 STRM 才算产物；单个主文件读不到只记该片目不可读，
@@ -2047,6 +2053,17 @@ def _per_file_uncovered(local, entry):
     return ""
 
 
+def _entry_manifests(entry):
+    """确认成功时才冻结该片目分享产物清单（懒清单，缓存于 entry）。"""
+    if not entry.get("manifests"):
+        for d in entry.get("item_dirs") or []:
+            try:
+                entry["manifests"][d] = _snapshot_dir(d, only_ext="strm")
+            except Exception as e:
+                entry["manifests"][d] = {"dir": d, "files": [], "dirs": [],
+                                         "error": str(e)}
+    return list((entry.get("manifests") or {}).values())
+
 def share_confirm_detail(name, info, state, local=None):
     """R1 分享确认：验媒体类型、归属、实际分享 STRM、本次目标集号覆盖。
     目标集号=账本本次放行集号 ∪ 本地普通 strm 集号（旧账本无季集信息时
@@ -2120,8 +2137,7 @@ def share_confirm_detail(name, info, state, local=None):
         # A：确认清单随 local 返回，删除阶段只用清单并复核分享产物
         if local is not None:
             local["confirmed_manifest"] = local.get("manifest")
-            local["confirmed_share_manifest"] = list(
-                (entry.get("manifests") or {}).values())
+            local["confirmed_share_manifest"] = _entry_manifests(entry)
         return True, desc
     if uncovered:
         return False, uncovered
@@ -3649,13 +3665,23 @@ def run(params, context):
             _reset_saved_action(context)
 
 def _run_check(params, context, ctx):
-    round_deadline = time.time() + ROUND_BUDGET_SECONDS
+    round_start = time.time()
+    round_deadline = round_start + ROUND_BUDGET_SECONDS
+    pre_judge_deadline = round_start + PRE_JUDGE_BUDGET_SECONDS
+    phase_marks = []  # (阶段, 耗时秒) 汇总里报，下次慢能直接定位
+    _phase_t = [round_start]
+    def mark_phase(name):
+        now = time.time()
+        phase_marks.append((name, now - _phase_t[0])); _phase_t[0] = now
     budget_hit = []  # 本轮是否因时间预算截断（剩余下轮继续）
     def over_budget():
         if time.time() > round_deadline:
             if not budget_hit: budget_hit.append(True)
             return True
         return False
+    def over_pre_budget():
+        # 判定前阶段预算：超了先判定放行，确认清理剩余下轮（防饿死）
+        return time.time() > pre_judge_deadline
     action = (params or {}).get("action") or "scheduled"
     formal = load_ledger(ctx)
     formal.setdefault("judge_cache",{})
@@ -3745,13 +3771,31 @@ def _run_check(params, context, ctx):
         if _local_index[0] is None:
             _local_index[0]=build_local_index(roots) if roots else {"tag":{},"name":{}}
         return _local_index[0]
-    _share_state=[None]; _share_state_err=[None]
+    _share_state=[None]; _share_state_err=[None]; _units_holder=[[]]
+    def _wanted_share():
+        tags, names, stripped = set(), set(), set()
+        def add(name, info=None):
+            if name:
+                names.add(name); stripped.add(_stripped_name(name))
+                m = TMDB_ID_RE.search(name)
+                if m: tags.add(m.group(1))
+            tid = str((info or {}).get("tmdb_id") or "")
+            if tid: tags.add(tid)
+        for u in _units_holder[0]:
+            add(u.get("name"))
+        for src in ("released", "pending_moves"):
+            for info in (led.get(src) or {}).values():
+                add((info or {}).get("name"), (info or {}).get("info"))
+        return (tags, names, stripped)
     def get_share_state():
-        # 本轮只扫一次分享库，清理确认与已集齐判定共用；
-        # 扫描失败与确实缺集分开报（R8）。
+        # 本轮只扫一次分享库（只读本轮涉及片目），清理确认与已集齐
+        # 判定共用；扫描失败与确实缺集分开报（R8）。
         if _share_state[0] is None and _share_state_err[0] is None:
             try:
-                _share_state[0]=share_library_state()
+                try:
+                    _share_state[0]=share_library_state(_wanted_share())
+                except TypeError:
+                    _share_state[0]=share_library_state()
             except Exception as e:
                 _share_state_err[0]=e
         return _share_state[0], _share_state_err[0]
@@ -3774,11 +3818,13 @@ def _run_check(params, context, ctx):
     try:
         units, collect_stats = collect_units(ctx, staging, staging_name,
                                              single_item=single_item, target_id=target,
-                                             deadline=round_deadline)
+                                             deadline=min(round_deadline, round_start + 240))
     except RelationError as e:
         return stop_round(str(e))
     except Exception as e:
         return stop_round("监控目录读取失败，本次未知，停本轮不移动不删除：%s" % e)
+    _units_holder[0] = units
+    mark_phase("收集")
     # R2：中转有账本外项目（按云端ID核对归属，不凭同名认领）就告警，
     # 本轮零触发、零移动、零删除；但不阻塞整轮判定（判定结果进缓存，
     # 复核清掉账本外项目后下轮直接放行）。已知项目不因未知项目被触发扫描。
@@ -3941,8 +3987,8 @@ def _run_check(params, context, ctx):
     if cleanup and not transit_hold_moves:
         pending_confirm=[]
         for fid,info in list(led.get("released",{}).items()):
-            if over_budget():
-                pending_confirm.append("（本轮时间预算已到，剩余确认下轮继续）")
+            if over_pre_budget():
+                pending_confirm.append("（判定前预算已到，剩余确认下轮继续，先判定放行）")
                 break
             if fid in led.get("cleaned_local",{}): continue
             local_hits=find_local_dirs(roots, info.get("name",""), local_index()) if roots else [1]
@@ -4112,7 +4158,10 @@ def _run_check(params, context, ctx):
             if not dry and desc.startswith("已删"):
                 led.setdefault("cleaned_local",{})[fid]={"name":info.get("name"),"time":now_str(),"detail":desc}
     # 空壳清理：只清网盘侧已放行片目只剩mediainfo.json的目录，监控中片目受保护，分享侧不碰
-    if cleanup and not transit_hold_moves and not over_budget():
+    if cleanup and not transit_hold_moves and not over_pre_budget() \
+            and time.time() - int(led.get("last_shell_sweep") or 0) >= SHELL_SWEEP_INTERVAL_SECONDS:
+        if not dry:
+            led["last_shell_sweep"] = int(time.time())
         try:
             shell_n, shell_desc = sweep_local_shells(roots, led, protected_names, protected_tags, dry, local_index(), changed)
         except Exception as e:
@@ -4341,6 +4390,7 @@ def _run_check(params, context, ctx):
         set_cache(u,"ok",detail,info,len(videos),entries_fp)
         stats["new_ok"]+=1
         release_queue.append((cache[fid]["judged_at"],u,detail))
+    mark_phase("判定前+判定")
     # 放行阶段：已判可放行排队，每轮最多 RELEASE_PER_ROUND 个（判定最早优先）。
     # G5 执行前逐个重新核对父目录、完整文件清单与季集，不沿用失效判定。
     release_queue.sort(key=lambda x:(x[0],x[1]["path"]))
@@ -4678,6 +4728,8 @@ def _run_check(params, context, ctx):
         summary+="，归属待核对%d" % stats["review"]
     if release_queued:
         summary+="（如 %s）" % "、".join(u["path"] for u in release_queued[:3])
+    mark_phase("放行+收尾")
+    summary += "；耗时" + "/".join("%s%.0fs" % (n, t) for n, t in phase_marks)
     lines.append(summary)
     led["records"].append({"time":now_str(),"name":"本轮汇总","action":"演练汇总" if dry else "汇总","detail":summary})
     save()
