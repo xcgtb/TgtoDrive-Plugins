@@ -54,18 +54,25 @@ def jy_row(price=None, **kw):
 
 class ChaseCase(unittest.TestCase):
     def run_chase(self, params=None, cands=None, jy_rows=None,
-                  sub_cap=10, receipt=None):
+                  sub_cap=10, receipt=None, haven_rows=None):
         transfers = []
+        self.unlocks = []
 
         def fake(req, timeout=None):
             url = req.full_url
             body = json.loads(req.data.decode()) if req.data else {}
+            if url.endswith('/me'):
+                return FakeResp(json.dumps({'data': {'points': 1000}}).encode())
+            if url.endswith('/unlock'):
+                self.unlocks.append(body)
+                return FakeResp(json.dumps({'data': {'url': 'https://115.com/s/hd'}}).encode())
             if '/candidates' in url:
                 return FakeResp(json.dumps(
                     {'data': cands or []}).encode())
             if url.endswith('/resources/search'):
                 src = str(body.get('sources'))
-                items = jy_rows or [] if 'juying' in src else []
+                items = ((jy_rows or []) if 'juying' in src else
+                         (haven_rows or []) if 'hdhaven' in src else [])
                 return FakeResp(json.dumps(
                     {'data': {'items': items,
                               'errors': []}}).encode())
@@ -88,6 +95,84 @@ class ChaseCase(unittest.TestCase):
             self.jy_entries = (list(json.loads(ledger.read_text(encoding='utf-8')).values())
                                if ledger.exists() else [])
         return msg, transfers
+
+
+class TestStationOrder(ChaseCase):
+    order = 'juying,hdhaven,re0,pansou'
+
+    def test_same_quality_free_then_site_then_price(self):
+        for price, owned, order, cap, winner in (
+                (1, False, '', 10, 're0'),
+                (1, False, self.order, 10, 'juying'),
+                (1, False, self.order, 2, 're0'),
+                (0, False, self.order, 10, 're0'),
+                (8, True, self.order, 10, 're0')):
+            with self.subTest(price=price, owned=owned, order=order, cap=cap):
+                msg, calls = self.run_chase(
+                    {'source_order': order, 'juying_max_points': cap},
+                    [re0_cand(price, season=1, resolution='1080p', is_unlocked=owned)],
+                    [jy_row(5)])
+                self.assertEqual(1, len(calls), msg)
+                self.assertIn(winner, calls[0]['source'], msg)
+
+    def test_haven_precheck_agrees_with_unlock_and_fallback(self):
+        row = {'provider': '115', 'episode_end': 5, 'season': 1, 'slug': 'hd',
+               'title': '测试剧 S01E05', 'resolution': ['1080p'], 'unlock_points': 5}
+        for price, limit, unlock in ((1, 10, True), (0, 10, False), (1, 3, False)):
+            with self.subTest(price=price, limit=limit):
+                msg, calls = self.run_chase(
+                    {'source_order': self.order, 'hdhaven_enabled': True,
+                     'hdhaven_token': 'test', 'hdhaven_max_points': limit},
+                    [re0_cand(price, season=1, resolution='1080p')], haven_rows=[row])
+                self.assertEqual(len(calls), 1, msg)
+                self.assertEqual(bool(self.unlocks), unlock, msg)
+
+    def test_enabled_free_pansou_beats_first_paid_source(self):
+        cand = re0_cand(0, season=1, resolution='1080p', source='plugin:ttd-pansou:pansou')
+        msg, calls = self.run_chase({'source_order': self.order, 'pansou_enabled': True},
+                                    [cand], [jy_row(5)])
+        self.assertEqual(len(calls), 1, msg)
+        self.assertIn('pansou', calls[0]['source'], msg)
+
+    def test_ranking_never_beats_gap_newer_quality_or_share(self):
+        def key(source, price, ep=5, quality=3, size=10, **kw):
+            priority = plugin._source_priority({'source_order': self.order}, {}, '115', source)
+            return plugin._pool_key(1, {'end': ep}, price,
+                                    {'rank': (quality, 0, 0, 0, 0, 0, size)},
+                                    priority=priority, **kw)
+        best = key('juying', 1)
+        self.assertLess(key('re0', 5, ep=2, gap=True), best)
+        self.assertLess(key('re0', 5, ep=6), best)
+        self.assertLess(key('re0', 5, quality=4), best)
+        self.assertLess(key('re0', 0, size=1), best)
+        self.assertLess(key('re0', 1), key('juying', 0, offline=True))
+        self.assertLess(best, key('juying', 2))
+        self.assertLess(key('juying', 5, movie=True), key('re0', 2, movie=True))
+
+    def test_order_save_restore_and_subscription_override(self):
+        with tempfile.TemporaryDirectory() as td:
+            ctx = {'data_dir': str(Path(td) / 'data')}
+            Path(td, 'data').mkdir()
+            plugin._save_settings({'token': 't'}, {'source_order': self.order}, ctx)
+            for invalid in ('re0,re0,juying,pansou', 're0,other', 1):
+                with self.assertRaises(ValueError):
+                    plugin._save_settings({}, {'source_order': invalid}, ctx)
+            params = plugin._merged_params({'source_order': ''}, ctx)
+            self.assertEqual(params['source_order'], self.order)
+            custom = 're0,hdhaven,juying,pansou'
+            current = sub()
+            current.update(plugin._guard_patch_body(current))
+            payload = {'id': 1, 'changed': ['source_order'], 'disks': ['115']}
+            with mock.patch.object(plugin, '_get_sub', return_value=current), \
+                    mock.patch.object(plugin, '_page_req') as request:
+                for override in (custom, ''):
+                    result = plugin._edit_sub(params, dict(payload, source_order=override), ctx)
+                    self.assertEqual(result['source_order'], override)
+                    for restored in (plugin._guard_restore_readonly([current], ctx)[0],
+                                     plugin._enforce_guard([current], request, ctx)[0]):
+                        rank = plugin._source_priority(params, restored, '115', 're0')
+                        self.assertEqual(rank[0], 0 if override else 2)
+                request.assert_not_called()
 
 
 class TestMixedSources(ChaseCase):

@@ -32,15 +32,28 @@ function isBusyRetry(action, e, msg) {
   if (code) return code === 'PLUGIN_BUSY';
   return READ_ACTIONS.has(action) && BUSY_TEXT_RE.test(msg || '');
 }
-function call(action, payload) {
+// 本体会为每次忙响应弹提示，拉开读取间隔，避免短时间叠加。
+const READ_DELAYS = [5000, 12000, 25000];
+function call(action, payload, onWait) {
+  const delays = READ_ACTIONS.has(action) ? READ_DELAYS : [5000];
   const run = async () => {
     for (let i = 0; ; i++) {
-      try { return await TTD.call(action, payload); }
+      try {
+        const result = await TTD.call(action, payload);
+        if (result && (result.error_code === 'PLUGIN_BUSY' || result.code === 'PLUGIN_BUSY')) {
+          throw Object.assign(new Error('正在运行'), {code:'PLUGIN_BUSY'});
+        }
+        if (result && (result.error || result.error_code)) {
+          throw Object.assign(new Error(result.error || result.message || result.error_code),
+            {code: result.error_code || 'ACTION_FAILED'});
+        }
+        return result;
+      }
       catch (e) {
         const msg = String((e && e.message) || e || '');
-        if (isBusyRetry(action, e, msg) && i < 20) {
-          await new Promise((r) =>
-            setTimeout(r, Math.min(500 * (i + 1), 2000)));
+        if (isBusyRetry(action, e, msg) && i < delays.length) {
+          if (onWait) onWait(delays[i]);
+          await new Promise((r) => setTimeout(r, delays[i]));
           continue;
         }
         const code = errCodeOf(e, msg);
@@ -49,7 +62,7 @@ function call(action, payload) {
               || (!code && /timeout|timed out|超时/i.test(msg)))) {
           throw new Error('请求超时，结果可能已提交，请刷新核实，不要重复操作');
         }
-        if ((!code || code === 'PLUGIN_BUSY') && BUSY_TEXT_RE.test(msg)) {
+        if (code === 'PLUGIN_BUSY' || (!code && BUSY_TEXT_RE.test(msg))) {
           throw new Error(!READ_ACTIONS.has(action) && !code
             ? '上一项还在处理中，结果未确认，请刷新核实，不要重复操作'
             : '上一项还在处理中，请稍等几秒再试');
@@ -117,11 +130,36 @@ function showResult(r) {
   }
   el.innerHTML = html; el.hidden = !html;
 }
-async function load() {
-  banner('正在加载设置…');
+let ready = false, loading = false, acting = false;
+function cacheOverview(values) {
+  if (!TTD.setState) return;
+  // 仅缓存开关与时间配置，不写令牌、监控目录或历史。
+  const overview = {};
+  for (const f of CONFIG.fields) {
+    if (f.type === 'boolean' || f.type === 'number') overview[f.name] = values[f.name];
+  }
+  Promise.resolve().then(() => TTD.setState({overview, at: Date.now()})).catch(() => {});
+}
+async function showOverview() {
+  if (!TTD.getState) return;
   try {
-    const r = await call('get_settings');
-    const values = r.values || {}, saved = r.secret_saved || {};
+    const state = await TTD.getState();
+    if (ready || !state?.overview || !Number.isFinite(state.at)) return;
+    const rows = CONFIG.fields.filter(f => f.type === 'boolean').map(f =>
+      '<div class="sp-field sp-switch"><b>' + esc(f.label) + '</b><span>' +
+      (state.overview[f.name] ? '已开启' : '已关闭') + '</span></div>');
+    renderStatus(['上次读取 ' + new Date(state.at).toLocaleString() + ' · 只读',
+      '检查间隔 ' + state.overview.interval_minutes + ' 分钟 · 备份保留 ' +
+      state.overview.backup_retention_days + ' 天']);
+    $('#sp-form').innerHTML = rows.join('');
+    $('#sp-form').hidden = false;
+  } catch (_) { /* 宿主不支持状态缓存时等待实时读取 */ }
+}
+function renderSettings(r) {
+    if (!r?.values || !CONFIG.fields.every(f => Object.prototype.hasOwnProperty.call(r.values, f.name))) {
+      throw new Error('未读到完整设置，请稍后重试');
+    }
+    const values = r.values, saved = r.secret_saved || {};
     const main = CONFIG.fields.filter((f) => !f.once);
     const once = CONFIG.fields.filter((f) => f.once);
     const open = onceOpen || !String(values.staging_folder_id || '').trim();
@@ -140,31 +178,60 @@ async function load() {
       try { sessionStorage.setItem('ttd-share-gate-once', onceOpen ? '1' : '0'); } catch (e) {}
     });
     renderStatus(r.status);
-    banner('');
-  } catch (e) { banner('加载失败：' + ((e && e.message) || e), 'err'); }
+    $('#sp-form').hidden = false;
+    cacheOverview(values);
 }
+async function load() {
+  if (loading || acting || ready) return;
+  loading = true;
+  busy(null, true);
+  $('#sp-retry').hidden = true;
+  banner('正在读取设置…');
+  try {
+    const r = await call('get_settings', {}, ms =>
+      banner('守门正在运行，' + ms / 1000 + ' 秒后自动重试。'));
+    renderSettings(r);
+    ready = true;
+    banner('');
+  } catch (e) {
+    banner(e.message || '暂时无法读取设置，请稍后重试', 'err');
+    $('#sp-retry').hidden = false;
+  } finally {
+    loading = false;
+    busy(null, false);
+  }
+}
+$('#sp-retry').addEventListener('click', load);
 async function save() {
   const r = await call('save_settings', collect());
-  renderStatus(r.status);
+  renderSettings(r);
   banner(r.message || '设置已保存', 'ok');
   return r;
 }
 function busy(btn, on) {
-  root.querySelectorAll('.sp-btn').forEach((b) => { b.disabled = on; });
-  if (btn && on) btn.dataset.old = btn.textContent, btn.textContent = '处理中…';
+  acting = on;
+  $('#sp-form').inert = on || !ready;
+  $('#sp-btns').querySelectorAll('.sp-btn').forEach((b) => { b.disabled = on || !ready; });
+  if (btn && on) {
+    btn.dataset.old = btn.textContent;
+    btn.textContent = '处理中…';
+  }
   if (btn && !on && btn.dataset.old) btn.textContent = btn.dataset.old;
 }
 $('#sp-save').addEventListener('click', async (ev) => {
-  busy(ev.currentTarget, true);
-  try { await save(); await load(); banner('设置已保存', 'ok'); }
+  if (!ready || acting) return;
+  const btn = ev.currentTarget;
+  busy(btn, true);
+  try { await save(); }
   catch (e) { banner('保存失败：' + ((e && e.message) || e), 'err'); }
-  busy(ev.currentTarget, false);
+  busy(btn, false);
 });
 CONFIG.buttons.forEach((b) => {
   const btn = document.createElement('button');
   btn.type = 'button'; btn.className = 'sp-btn' + (b.primary ? ' primary' : '');
   btn.textContent = b.label;
   btn.addEventListener('click', async () => {
+    if (!ready || acting) return;
     if (b.confirm && !confirm(b.confirm)) return;
     busy(btn, true); banner(''); showResult(null);
     try {
@@ -173,10 +240,10 @@ CONFIG.buttons.forEach((b) => {
       showResult(r);
       if (r && r.status) renderStatus(r.status);
       banner((r && r.message) || '完成', 'ok');
-      if (b.reload) await load();
     } catch (e) { banner('失败：' + ((e && e.message) || e), 'err'); }
     busy(btn, false);
   });
   $('#sp-btns').appendChild(btn);
 });
+showOverview();
 load();

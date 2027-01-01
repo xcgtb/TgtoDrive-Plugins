@@ -1,5 +1,5 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.44"
+__version__ = "0.3.45"
 LOGIC_VERSION = __version__ + "-merged-share"  # 合并分享串剧修复：判定口径不变，兼容上一版判定缓存
 COMPATIBLE_JUDGMENTS = (LOGIC_VERSION, "0.3.43-merged-share", "0.3.42-perf", "0.3.41-redundant-cleanup")
 import copy, fcntl, glob, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse

@@ -36,9 +36,8 @@ class SourceAndVersion(unittest.TestCase):
         # 忙文案五式
         for needle in ('正在运行', '请稍候', '正在处理其他操作', '稍后重试', 'busy'):
             self.assertIn(needle, PAGE, needle)
-        # 退避 500ms 递增至 2s、上限 20 次
-        self.assertIn('Math.min(500 * (i + 1), 2000)', PAGE)
-        self.assertIn('isBusyRetry(action, e, msg) && i < 20', PAGE)
+        self.assertIn('const READ_DELAYS = [5000, 12000, 25000]', PAGE)
+        self.assertIn('isBusyRetry(action, e, msg) && i < delays.length', PAGE)
         # 写动作不重发提示
         self.assertIn('结果未确认，请刷新核实，不要重复操作', PAGE)
         self.assertIn('请求超时，结果可能已提交，请刷新核实，不要重复操作', PAGE)
@@ -81,11 +80,16 @@ function reset(steps) {
   assert.strictEqual(errCodeOf(null, '操作暂不可用 (PLUGIN_BUSY)'), 'PLUGIN_BUSY');
   assert.strictEqual(errCodeOf({code: 'VALIDATION'}, '正在运行'), 'VALIDATION');
 
-  // 读忙文案重试：两次忙后成功，退避 500→1000
+  // 读忙文案重试：两次忙后成功，退避 5 秒、12 秒
   reset([fail('正在运行，请稍候'), fail('正在处理其他操作，稍后重试'), {ok: 1}]);
   assert.deepStrictEqual(await call('get_settings'), {ok: 1});
   assert.strictEqual(calls, 3);
-  assert.deepStrictEqual(delays, [500, 1000]);
+  assert.deepStrictEqual(delays, [5000, 12000]);
+
+  reset(Array(6).fill({error_code: 'PLUGIN_BUSY'}));
+  await assert.rejects(call('get_settings'), /稍等/);
+  assert.strictEqual(calls, 4);
+  assert.deepStrictEqual(delays, [5000, 12000, 25000]);
 
   // 写忙文案不重发：只发 1 次，提示结果未确认刷新核实不要重复
   reset([fail('正在处理其他操作，稍后重试'), {ok: 1}]);
@@ -97,7 +101,7 @@ function reset(steps) {
   reset([fail('操作暂不可用', {code: 'PLUGIN_BUSY'}), {ok: 2}]);
   assert.deepStrictEqual(await call('run_now'), {ok: 2});
   assert.strictEqual(calls, 2);
-  assert.deepStrictEqual(delays, [500]);
+  assert.deepStrictEqual(delays, [5000]);
 
   // 写超时不重发：只发 1 次，提示结果可能已提交刷新核实
   reset([fail('请求超时'), {ok: 1}]);

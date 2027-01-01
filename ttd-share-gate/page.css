@@ -114,3 +114,9 @@ box-shadow:0 8px 24px rgba(0,0,0,.25)}
   .sp-card>*{min-width:0}
   .sp-btns{justify-content:flex-end;gap:12px}
 }
+
+.sp [hidden]{display:none!important}
+#sp-retry{margin-top:12px}
+#sp-btns button:disabled{opacity:.5}
+#sp-form[inert] .sp-field b{font-weight:500}
+#sp-form[inert] .sp-field>span{color:var(--ttd-sub);font-size:14px}

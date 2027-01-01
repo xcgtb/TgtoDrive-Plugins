@@ -1,6 +1,6 @@
 """多路检索，自动补集追新并转存到所选网盘。"""
 
-__version__ = "2.0.10"
+__version__ = "2.0.11"
 import contextlib
 import fcntl
 import logging
@@ -816,7 +816,41 @@ def _record_quality(context, quality, key, ep, qual, source,
         pass
 
 
-def _pool_key(season, info, pts, qual, pref_rank=0, gap=False, offline=False, movie=False):
+def _haven_pref_match(row, pref, rule):
+    sharer = (pref.get('sharer') or '').strip()
+    if sharer and sharer not in (row.get('sharer') or ''):
+        return False
+    words = pref.get('must_contain') or rule.get('must_contain') or []
+    text = ' '.join(str(row.get(k) or '') for k in ('title', 'remark')).lower()
+    return all(word.lower() in text for word in words)
+
+
+def _parse_source_order(value, strict=False):
+    """空串沿用原算法；非空必须是所有来源的排列，不能借排序开关来源。"""
+    if value is None or value == '':
+        return ()
+    parts = tuple(value.split(',')) if isinstance(value, str) else ()
+    if len(parts) == len(SOURCE_LABELS) and set(parts) == set(SOURCE_LABELS):
+        return parts
+    if strict:
+        raise ValueError('来源顺序无效，请刷新后重新排列。')
+    return ()
+
+
+def _source_priority(params, sub, target, source):
+    order = _parse_source_order(sub.get('source_order') or params.get('source_order'))
+    if not order or source not in order:
+        return None
+    # 体积不是画质档位。自定义排序时只用于同档、同站、同价的决胜。
+    strategy = _wash_strategy(params, target)
+    enabled = [k for k in strategy.get('order', [])
+               if (strategy['rules'].get(k) or {}).get('enabled')]
+    return (order.index(source),
+            enabled.index('file_size') if 'file_size' in enabled else None)
+
+
+def _pool_key(season, info, pts, qual, pref_rank=0, gap=False, offline=False,
+              movie=False, priority=None):
     """多路统一排序：补缺口优先于追新、集数优先于画质（高画质
     落后集数不选）；同集数按本体洗版画质阶梯（分辨率→动态
     范围杜比/HDR→帧率→色深→音频→编码→体积），再比积分。
@@ -825,22 +859,23 @@ def _pool_key(season, info, pts, qual, pref_rank=0, gap=False, offline=False, mo
     s = _season_key(season)
     rank = (qual or {}).get('rank') or (
         (qual or {}).get('res', 0), (qual or {}).get('tag', 0))
-    if movie:
-        # 电影与剧集同口径：追新第一、画质第二、积分第三。
-        # 分享优先于离线，同片先比画质阶梯、同档才比积分低者；
-        # 积分上限是硬护栏（入池前已过滤），上限内不为省分降画质
-        return (1 if offline else 0,
-                pref_rank,
-                tuple(-x for x in rank),
-                pts if pts is not None else 10 ** 9)
-    return (0 if gap else 1,
-            -(-1 if s is None else s),
-            1 if _is_complete_unknown(info) else 0,
-            -_known_end(info),
-            1 if offline else 0,
-            pref_rank,
-            tuple(-x for x in rank),
-            pts if pts is not None else 10 ** 9)
+    prefix = () if movie else (0 if gap else 1,
+                                -(-1 if s is None else s),
+                                1 if _is_complete_unknown(info) else 0,
+                                -_known_end(info))
+    prefix += (1 if offline else 0, pref_rank)
+    score = tuple(-x for x in rank)
+    price = pts if pts is not None else 10 ** 9
+    if priority is None:
+        return prefix + (score, price)
+    position, size_index = priority
+    size = 0
+    if size_index is not None and size_index < len(score):
+        size = score[size_index]
+        score = score[:size_index] + score[size_index+1:]
+    # 同档先用免费/已解锁，付费按站点、再按价格，未知价格排最后。
+    tier = 2 if pts is None else (0 if pts == 0 else 1)
+    return prefix + (score, tier, position, price, size)
 
 
 def _normalize_share(url, target, code=''):
@@ -4428,7 +4463,7 @@ def _guard_patch_body(sub):
     return body
 
 
-def _enforce_guard(subs, patch, context, intended=None, caps=None):
+def _enforce_guard(subs, patch, context, intended=None, caps=None, orders=None):
     """把本体订阅压成停用+上限0，返回内存里恢复 intended 状态
     与原始上限的订阅列表。patch(sid, body) 由调用方提供；
     intended/caps 为 {sid: 值} 显式覆盖（新增/编辑/暂停时）。
@@ -4458,10 +4493,18 @@ def _enforce_guard(subs, patch, context, intended=None, caps=None):
                 else ent['caps']
         if _needs_guard(sub):
             changes.append((sid, _guard_patch_body(sub)))
-        if ent.get('enabled') != want or ent.get('caps') != snap:
-            updates[str(sid)] = {'enabled': want, 'caps': snap}
+        # 站点偏好只跟随本地订阅保存，不写入本体网盘规则。
+        order = (orders or {}).get(sid, ent.get('source_order', ''))
+        updated = dict(ent, enabled=want, caps=snap)
+        if order:
+            updated['source_order'] = order
+        else:
+            updated.pop('source_order', None)
+        if updated != ent:
+            updates[str(sid)] = updated
         fixed = _restore_caps(sub, snap)
         fixed['enabled'] = want
+        fixed['source_order'] = order
         out.append(fixed)
     if updates:
         # 先记原始上限和启用状态。批量迁移中途断线时，已压成 0 的
@@ -4545,7 +4588,7 @@ def _write_heartbeat(context):
 _SIDEBAR_KEYS = (
     'enabled', 'complete_auto_stop', 'offline_enabled', 'pansou_enabled',
     'juying_enabled', 'hdhaven_enabled', 're0_max_points',
-    'juying_max_points', 'hdhaven_max_points')
+    'juying_max_points', 'hdhaven_max_points', 'source_order')
 
 
 def _settings_doc(context):
@@ -5356,8 +5399,8 @@ def chase_fix(params, context=None):
     """追更：集数由本体识别；115/光鸭/123 多网盘分别转存、分别去重。
 
     多路来源 Re0/栖影/盘搜/聚影同轮检索（聚影串行）、汇总排序：补缺口优先、追新其次
-    （最新集优先），同集零分/免费优先、其次积分低，来源先后不
-    作为判断依据；完结自动停止默认开（从严判定，全集成功转存
+    （最新集优先），同集先比画质，自定义顺序时再比免费、站点、积分；
+    完结自动停止默认开（从严判定，全集成功转存
     才停），关掉后集齐继续追更洗版。
     执行者唯一：本体订阅只搜候选，追更统一解锁转存。
     """
@@ -5964,6 +6007,7 @@ def chase_fix(params, context=None):
                 'source_label': SOURCE_LABELS[_src_kind],
                 'key': _pool_key(_season, info, pts, _qual,
                                  _pref_rank(cand, pref),
+                                 priority=_source_priority(params, subs[sid], target, _src_kind),
                                  gap=_kind == 'gap',
                                  movie=bool(info.get('movie'))),
                 'c': c, 'cand': cand, 'e': e, 'pts': pts,
@@ -6073,6 +6117,7 @@ def chase_fix(params, context=None):
                         'kind': 'pansou', 'source_label': '盘搜',
                         'key': _pool_key(_season, info, 0, _qual,
                                          _pref_rank(row, pref),
+                                         priority=_source_priority(params, sub, target, 'pansou'),
                                          gap=_kind == 'gap', offline=_off,
                                          movie=bool(info.get('movie'))),
                         'row': row, 'url': url, 'e': e, 'pts': 0, 'offline': _off,
@@ -6202,6 +6247,7 @@ def chase_fix(params, context=None):
                         'kind': 'juying', 'source_label': '聚影',
                         'key': _pool_key(_season, info, _jcost, _qual,
                                          _pref_rank(row, pref),
+                                         priority=_source_priority(params, sub, target, 'juying'),
                                          gap=_kind == 'gap', offline=_off,
                                          movie=bool(info.get('movie'))),
                         'row': row, 'url': url, 'e': e, 'pts': _jcost,
@@ -6213,9 +6259,7 @@ def chase_fix(params, context=None):
     for entries in pool.values():
         entries.sort(key=lambda x: x['key'])
 
-    # ---- 栖影优先判断：栖影有更新集、或同集更便宜（含零分）时
-    # Re0/盘搜先让位，栖影转完没转成再顺位兜底；反之 Re0/盘搜
-    # 先转，栖影随后按已有集数去重。排序只看集数与积分。----
+    # 栖影单独解锁，预判和实际选择共用同一套排序。
     haven_best = {}
     for sid, got in (haven_prefetch or {}).items():
         sub = subs.get(sid)
@@ -6254,22 +6298,33 @@ def chase_fix(params, context=None):
                 if cost is not None and cost > cap:
                     continue
                 _hpref = {**_pref_dict(sub), **_pref_dict(rule)}
+                if not _haven_pref_match(row, _hpref, rule):
+                    continue
                 cand_key = _pool_key(info['season'], info, cost,
                                      _qual, _pref_rank(row, _hpref),
+                                     priority=_source_priority(params, sub, target, 'hdhaven'),
                                      gap=_kind == 'gap', offline=_off,
                                      movie=bool(info.get('movie')))
                 bkey = (sid, target)
                 if bkey not in haven_best or \
                         cand_key < haven_best[bkey][0]:
                     haven_best[bkey] = (cand_key, info, cost)
-    defer = set()
+    defer = {}
+    # 一轮可能既补缺又追新。栖影排在中间时，先转比它靠前的候选，
+    # 其余等栖影处理后按实际库存重新判断，防止后面的付费候选抢跑。
     for bkey, entries in pool.items():
         hb = haven_best.get(bkey)
         if not hb or not entries:
             continue
-        # 同口径比排序键：补缺口/最新集/同集高画质/低积分优先
         if hb[0] < entries[0]['key']:
-            defer.add(bkey)
+            defer[bkey] = entries
+        elif _source_priority(params, subs[bkey[0]], bkey[1], 'hdhaven') is not None:
+            later = [e for e in entries if hb[0] < e['key']]
+            if later:
+                defer[bkey] = later
+    params['_alternate_keys'] = {
+        key: later[0]['key'] for key, later in defer.items()
+        if _source_priority(params, subs[key[0]], key[1], 'hdhaven') is not None}
 
     lines = list(not_due_lines)
     if _queue and _ran:
@@ -6307,6 +6362,7 @@ def chase_fix(params, context=None):
         lines.append('本体检索失败（%s）：以下为已有候选结果，'
                      '不代表本轮已检索到最新集' % run_due_err)
     transfer_result = {}
+    pool_counts = {}
 
     def transfer_pool(bkey, entries):
         """按统一排序顺位转存：补缺口优先、再追新/洗版；同轮
@@ -6333,7 +6389,7 @@ def chase_fix(params, context=None):
             return out
 
         for ent in entries:
-            if len(results) >= 4:
+            if pool_counts.get(bkey, 0) >= 4:
                 break
             # 成功一份后重判：已覆盖且非更好画质洗版的跳过
             _kind, _eps, _gaps = _classify_segments(
@@ -6494,6 +6550,7 @@ def chase_fix(params, context=None):
             if _whole_now:
                 result += '；已完结，自动停止追更'
             results.append(result)
+            pool_counts[bkey] = pool_counts.get(bkey, 0) + 1
             _round_eps |= _this_eps
             _round_done.add((sid, target))
             if _whole_now:
@@ -6505,8 +6562,9 @@ def chase_fix(params, context=None):
         return transfer_result.get(bkey)
 
     for bkey in sorted(pool):
-        if bkey not in defer:
-            transfer_pool(bkey, pool[bkey])
+        first = len(pool[bkey]) - len(defer.get(bkey, []))
+        if first:
+            transfer_pool(bkey, pool[bkey][:first])
     for sid in sorted(subs):
         sub = subs[sid]
         if not sub.get('enabled'):
@@ -6537,7 +6595,7 @@ def chase_fix(params, context=None):
             if (sid, target) in transfer_result:
                 result = transfer_result[(sid, target)]
             elif (sid, target) in defer:
-                result = '栖影有更新/更便宜候选，本轮先由栖影转'
+                result = '按资源排序，本轮先由栖影转'
             elif not st['count']:
                 result = '无候选，跳过'
             else:
@@ -6559,7 +6617,7 @@ def chase_fix(params, context=None):
                 transfer_result[(sid, target)].startswith('盘搜'):
             result = transfer_result[(sid, target)]
         elif (sid, target) in defer:
-            result = '栖影有更新/更便宜候选，本轮先由栖影转'
+            result = '按资源排序，本轮先由栖影转'
         elif not st['count']:
             result = '无候选，跳过'
         else:
@@ -6581,7 +6639,7 @@ def chase_fix(params, context=None):
                 transfer_result[(sid, target)].startswith('聚影'):
             result = transfer_result[(sid, target)]
         elif (sid, target) in defer:
-            result = '栖影有更新/更便宜候选，本轮先由栖影转'
+            result = '按资源排序，本轮先由栖影转'
         elif not st['count']:
             result = '无候选，跳过'
         else:
@@ -6612,7 +6670,7 @@ def chase_fix(params, context=None):
     # 栖影让位兜底：栖影没转成（失败/跳过）时顺位转 Re0/盘搜候选
     for bkey in sorted(defer):
         sid, target = bkey
-        entries = [e for e in pool.get(bkey, [])
+        entries = [e for e in defer[bkey]
                    if _classify_segments(
                        e['info'],
                        _candidate_text(e.get('cand')
@@ -7317,8 +7375,6 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                         continue  # 离线开关关/目标不支持不进联动
                 elif (row.get('provider') or '').strip() != pan_of[target]:
                     continue
-                text = ' '.join(str(row.get(k) or '') for k in
-                                ('title', 'remark'))
                 # 只读本体结构化集数；订阅指定季且季号不符跳过
                 info = _movie_info(_row_episode(row), sub)
                 if _all_segments_blocked(info, _candidate_text(row),
@@ -7326,12 +7382,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                     continue
                 e = info['end']
                 price, owned, cost = _price_of(row)
-                sharer = row.get('sharer') or ''
-                want_sharer = (pref.get('sharer') or '').strip()
-                if want_sharer and want_sharer not in sharer:
-                    continue
-                kws = pref.get('must_contain') or rule.get('must_contain') or []
-                if kws and not all(k.lower() in text.lower() for k in kws):
+                if not _haven_pref_match(row, pref, rule):
                     continue
                 season = _season_key(info['season'])
                 cands.append((season, e, _pref_rank(row, pref),
@@ -7345,11 +7396,14 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                     _quality_of(c[4], _wash_strategy(params, target)),
                     quality, complete, stopped=stopped,
                     auto_stop=auto_stop, sub=sub)[0]
-            cands.sort(key=lambda x: _pool_key(
-                x[0], x[5], x[8], _quality_of(x[4], _wash_strategy(params, target)), x[2],
-                gap=_kind_of(x) == 'gap',
-                offline=_haven_offline_row(x[4]),
-                movie=bool(x[5].get('movie'))))
+            def _haven_key(x):
+                return _pool_key(
+                    x[0], x[5], x[8], _quality_of(x[4], _wash_strategy(params, target)), x[2],
+                    priority=_source_priority(params, sub, target, 'hdhaven'),
+                    gap=_kind_of(x) == 'gap',
+                    offline=_haven_offline_row(x[4]),
+                    movie=bool(x[5].get('movie')))
+            cands.sort(key=_haven_key)
             def _is_new(c):
                 _k = _kind_of(c)
                 # 同轮已转一份（盘搜/Re0/聚影先转）：栖影不再叠加洗版
@@ -7375,6 +7429,11 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             skip_reasons = []
             detail_checks = 0
             for cand in new:
+                # 首选栖影不可用时，不能让低顺位的付费候选抢在别站免费资源前。
+                alternate = (params.get('_alternate_keys') or {}).get((sid, target))
+                if alternate is not None and alternate < _haven_key(cand):
+                    skip_reasons.append('其他来源顺位更高')
+                    break
                 season, e, _qr, _sc, row, info, price, owned, cost = cand
                 ep_txt = _range_text(info, _candidate_text(row))
                 slug = str(row.get('slug') or '')
@@ -7868,6 +7927,7 @@ def _settings_dict(params, context):
         'offline_enabled': _source_enabled(params, 'offline_enabled', False),
         'complete_auto_stop': _complete_auto_stop(params),
         'hdhaven_global_max_points': _global_cap(params),
+        'source_order': ','.join(_parse_source_order(params.get('source_order'))),
         're0_max_points': _source_cap(params, 're0'),
         'hdhaven_max_points': _source_cap(params, 'hdhaven'),
         'juying_max_points': _source_cap(params, 'juying'),
@@ -8185,6 +8245,7 @@ def _guard_restore_readonly(subs, context):
             else dict(sub)
         if 'enabled' in ent:
             fixed['enabled'] = bool(ent['enabled'])
+        fixed['source_order'] = ent.get('source_order', '')
         out.append(fixed)
     return out
 
@@ -8637,6 +8698,7 @@ def _list_subs(params, context, light=False):
             'must_contain': ((s.get('rules') or [{}])[0].get('preferences') or
                              s.get('preferences') or {}).get('must_contain') or [],
             'resolutions': _quality_display(s)[1],
+            'source_order': s.get('source_order', ''),
             'quality_mixed': _quality_display(s)[0],
             'quality_values': _quality_display(s)[2],
             'rule_version': _rule_version(
@@ -9711,6 +9773,8 @@ def _save_settings(params, payload, context):
         new['pansou_enabled'] = _source_enabled(payload, 'pansou_enabled', False)
     if 'juying_enabled' in payload:
         new['juying_enabled'] = _source_enabled(payload, 'juying_enabled', False)
+    if 'source_order' in payload:
+        new['source_order'] = ','.join(_parse_source_order(payload['source_order'], strict=True))
     if 'offline_enabled' in payload:
         new['offline_enabled'] = _source_enabled(payload, 'offline_enabled', False)
     if 'complete_auto_stop' in payload:
@@ -9874,36 +9938,42 @@ def _edit_sub(params, payload, context=None):
     sid = payload.get('id')
     if not isinstance(sid, int) or sid <= 0:
         raise ValueError('订阅编号无效，请刷新页面。')
+    orders = None
+    if 'source_order' in payload:
+        orders = {sid: ','.join(_parse_source_order(payload['source_order'], strict=True))}
     cur = _get_sub(params, sid)
     if not cur:
         raise ValueError('订阅不存在，请刷新页面。')
-    # 先恢复 intended 状态/原始上限再组装编辑，未改的上限不被
-    # 本体护栏的 0 覆盖；PATCH 落本体时再压回护栏
+    # 只改站点顺序时不重建本体规则、不覆盖上限或启停状态。
+    only_order = orders is not None and payload.get('changed') == ['source_order']
+
+    def patch(i, body):
+        return _page_req(params, '/api/media/subscriptions/%d' % i,
+                         method='PATCH', data=body)
+
     if context is not None:
-        cur = _enforce_guard(
-            [cur],
-            lambda i, b: _page_req(
-                params, '/api/media/subscriptions/%d' % i,
-                method='PATCH', data=b),
-            context)[0]
-    want = bool(cur.get('enabled'))
-    body = _sub_payload(payload, cur)
-    snap = _cap_snapshot(body)
-    patch_body = dict(body)
-    patch_body.update(_guard_patch_body(body))
-    _page_req(params, '/api/media/subscriptions/%d' % sid,
-              method='PATCH', data=patch_body)
-    after = _get_sub(params, sid) or {}
-    if context is not None:
-        after = _enforce_guard(
-            [after],
-            lambda i, b: _page_req(
-                params, '/api/media/subscriptions/%d' % i,
-                method='PATCH', data=b),
-            context, intended={sid: want}, caps={sid: snap})[0]
+        cur = _enforce_guard([cur], patch, context,
+                             orders=orders if only_order else None)[0]
+    if only_order:
+        after = cur
+    else:
+        body = _sub_payload(payload, cur)
+        snap = _cap_snapshot(body)
+        patch_body = dict(body)
+        patch_body.update(_guard_patch_body(body))
+        patch(sid, patch_body)
+        after = _get_sub(params, sid)
+        if not after:
+            raise ValueError('保存后未找到订阅，请刷新页面。')
+        if context is not None:
+            after = _enforce_guard(
+                [after], patch, context,
+                intended={sid: bool(cur.get('enabled'))}, caps={sid: snap},
+                orders=orders)[0]
     disks = [r.get('target_provider') for r in (after.get('rules') or [])
              if r.get('enabled') is not False]
     return {'message': '已保存修改', 'id': sid,
+            'source_order': after.get('source_order', ''),
             'enabled': bool(after.get('enabled')),
             'interval_minutes': after.get('interval_minutes'),
             'disks': disks,
@@ -9911,6 +9981,7 @@ def _edit_sub(params, payload, context=None):
 
 
 def _add_sub(params, payload, context=None):
+    order = ','.join(_parse_source_order(payload.get('source_order'), strict=True))
     item = payload.get('item') or {}
     tmdb = item.get('tmdb_id')
     if not isinstance(tmdb, int) or tmdb <= 0:
@@ -9950,7 +10021,7 @@ def _add_sub(params, payload, context=None):
             lambda i, b: _page_req(
                 params, '/api/media/subscriptions/%d' % i,
                 method='PATCH', data=b),
-            context, intended={sid: want}, caps={sid: snap})
+            context, intended={sid: want}, caps={sid: snap}, orders={sid: order})
     return {'message': '已加入追更', 'result': created}
 
 
@@ -10577,7 +10648,8 @@ def handle_page_action(action, payload, context):
                 'message': '已继续追更' if enabled else '已暂停追更'}
     if action == 'edit_sub':
         result = _edit_sub(params, payload, context)
-        _verified_snapshot_invalidate(context, payload.get('id'))
+        if payload.get('changed') != ['source_order'] or 'source_order' not in payload:
+            _verified_snapshot_invalidate(context, payload.get('id'))
         return result
     if action == 'add_sub':
         result = _add_sub(params, payload, context)

@@ -1236,8 +1236,63 @@ function validateNonNeg(input) {
   input.setAttribute('aria-invalid', ok ? 'false' : 'true');
   return ok;
 }
+const ORDER_SOURCES = {re0: 'Re0', hdhaven: '栖影', juying: '聚影', pansou: '盘搜'};
+function orderField(id, value, inherited = null) {
+  return '<div class="cd-order" data-inherit="' + esc(inherited || '') + '">' +
+    '<input type="hidden" id="' + id + '" value="' + esc(value || '') + '">' +
+    '<div class="cd-order-head"><strong>站点优先级</strong>' +
+    '<button type="button" class="cd-order-mode" aria-expanded="false"></button></div>' +
+    '<div class="cd-order-list"></div><small class="cd-hint"></small></div>';
+}
+function bindOrder(box, local) {
+  const input = box.querySelector('input'), mode = box.querySelector('.cd-order-mode');
+  const list = box.querySelector('.cd-order-list'), hint = box.querySelector('small');
+  const inherit = box.dataset.inherit;
+  function render() {
+    const custom = !!input.value;
+    mode.setAttribute('aria-expanded', String(custom));
+    mode.textContent = custom ? (local ? '跟随全局' : '恢复自动') : '自定义';
+    const order = (input.value || inherit).split(',').filter(s => Object.prototype.hasOwnProperty.call(ORDER_SOURCES, s));
+    list.hidden = !custom;
+    list.innerHTML = custom ? order.map((id, i) => {
+      const name = ORDER_SOURCES[id];
+      const move = (step, label, disabled) => '<button type="button" aria-label="' + label + name +
+        '" data-move="' + step + '" data-idx="' + i + '"' + (disabled ? ' disabled' : '') +
+        '><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">' +
+        '<path d="' + (step < 0 ? 'M5 12l5-5 5 5' : 'M5 8l5 5 5-5') +
+        '" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>';
+      return '<div class="cd-order-row"><span>' + (i+1) + '</span><b>' + name + '</b>' +
+        move(-1,'上移',i === 0) + move(1,'下移',i === order.length-1) + '</div>';
+    }).join('') : '';
+    hint.textContent = custom
+      ? '同画质先用免费或已解锁资源。付费时按上面顺序选，同站选低分。已关闭或超限的站点会跳过。'
+      : local ? '跟随全局 · ' + (order.length ? order.map(id=>ORDER_SOURCES[id]).join(' › ') : '自动排序')
+      : '自动排序 · 先补缺再追新，同集优先画质，再选低分。';
+  }
+  function change(value) {
+    input.value = value;
+    render();
+    input.dispatchEvent(new Event('input', {bubbles:true}));
+  }
+  mode.addEventListener('click', () => change(input.value ? '' : inherit || Object.keys(ORDER_SOURCES).join(',')));
+  list.addEventListener('click', e => {
+    const btn = e.target.closest('[data-move]');
+    if (!btn || btn.disabled || !input.value) return;
+    const order = input.value.split(','), i = Number(btn.dataset.idx), j = i + Number(btn.dataset.move);
+    if (j < 0 || j >= order.length) return;
+    [order[i], order[j]] = [order[j], order[i]];
+    change(order.join(','));
+    const row = list.children[j];
+    (row.querySelector('[data-move="' + btn.dataset.move + '"]:enabled') ||
+      row.querySelector('button:enabled'))?.focus({preventScroll:true});
+  });
+  input.addEventListener('change', render);
+  render();
+}
+
 function wireFormEnhancements(scope) {
   const box = scope || root;
+  box.querySelectorAll('.cd-order').forEach(el => bindOrder(el, !!el.closest('#cd-edit-form')));
   box.querySelectorAll('[data-pw-toggle]').forEach((btn) => {
     const pwInput = root.querySelector('#' + btn.dataset.pwToggle);
     if (pwInput) pwInput.addEventListener('input', () => {
@@ -1316,6 +1371,7 @@ function renderSettings() {
     pointsField('set-jy-points', '聚影', s.juying_max_points ?? '', '', '继承') +
     '<small class="cd-hint">留空继承全局/订阅原上限，设置后取较低值。<br>' +
     '填 0 只转免费/已解锁资源。盘搜始终免费。</small></section>' +
+    '<section class="cd-group cd-priority">' + orderField('set-order', s.source_order) + '</section>' +
     timerCard(s) +
     // 令牌配置只在实用工具，侧栏隐藏令牌区；隐藏字段保留保存 payload
     '<input type="hidden" id="set-token" value="">' +
@@ -1340,7 +1396,7 @@ function renderSettings() {
   const snap=()=>JSON.stringify([snapToggles.map((id)=>$('#'+id).checked),
     snapPoints.map((id)=>{const el=$('#'+id);
       return (el.validity && el.validity.badInput ? '!' : '')
-        + el.value.trim();})]);
+        + el.value.trim();}), $('#set-order').value]);
   const inherit = $('#cd-inherit');
   for (const id of snapPoints) {
     const input = $('#' + id);
@@ -1384,6 +1440,8 @@ function renderSettings() {
   refreshSaveBar();
   $('#cd-save-revert').addEventListener('click',()=>{
     const vals=JSON.parse(savedSnap);
+    $('#set-order').value=vals[2];
+    $('#set-order').dispatchEvent(new Event('change'));
     snapToggles.forEach((id,i)=>{$('#'+id).checked=vals[0][i];});
     snapPoints.forEach((id,i)=>{$('#'+id).value=vals[1][i];
       validateNonNeg($('#'+id));});
@@ -1425,6 +1483,7 @@ function renderSettings() {
       offline_enabled: $('#set-offline-enabled').checked,
       complete_auto_stop: $('#set-complete-stop').checked,
       // 全局上限只由工具箱维护，侧栏不回写隐藏字段的旧值。
+      source_order: $('#set-order').value,
       re0_max_points: srcCap('set-re0-points'),
       hdhaven_max_points: srcCap('set-hd-src-points'),
       juying_max_points: srcCap('set-jy-points'),
@@ -1435,7 +1494,7 @@ function renderSettings() {
     saveLabel.textContent = '正在保存并核对…';
     const lockEls=[...snapToggles,...snapPoints].map((id)=>$('#'+id))
       .concat(Array.from(form.querySelectorAll(
-        '#cd-save-bar button, #cd-inherit, [data-step]')));
+        '#cd-save-bar button, #cd-inherit, [data-step], .cd-order button:enabled')));
     lockEls.forEach((el)=>{ if (el) el.disabled=true; });
     try {
       const saved = await call('save_settings', payload);
@@ -1443,7 +1502,8 @@ function renderSettings() {
       const keys = ['enabled','hdhaven_enabled','pansou_enabled',
         'juying_enabled','offline_enabled','complete_auto_stop',
         're0_max_points','hdhaven_max_points','juying_max_points'];
-      if (!r?.settings || !saved?.settings || keys.some((key) =>
+      if (!r?.settings || !saved?.settings ||
+          (r.settings.source_order || '') !== payload.source_order || keys.some((key) =>
         (payload[key] === '' ? null : payload[key]) !== (r.settings[key] ?? null))) {
         throw new Error('设置回读与提交内容不同，请刷新后核对');
       }
@@ -1635,6 +1695,7 @@ function editForm(x, item, meta) {
     '<input type="text" id="ed-keywords" ' +
     'placeholder="例如：中字,REMUX，逗号分隔" value="' +
     esc(x ? (x.must_contain || []).join(',') : '') + '"></div>' +
+    orderField('ed-order', x?.source_order, (data?.settings || settingsData || {}).source_order || '') +
     pointsField('ed-points', '积分上限', points,
       '每次自动解锁上限，每个网盘单独算。') +
     '<p class="cd-hint">保存后下次检查生效；没改的项保留各网盘原设置。</p></form>';
@@ -1651,6 +1712,7 @@ function collectEdit(x) {
     sharer: $('#ed-sharer').value,
     keywords: $('#ed-keywords').value,
     points: Number($('#ed-points').value || 0) };
+  const order = $('#ed-order').value;
   if (x) {
     // 只报明确改过的字段，后端据此保留各网盘独立设置
     const normKw = (t) => String(t || '').replace(/，/g, ',').split(',')
@@ -1660,6 +1722,10 @@ function collectEdit(x) {
       : x.resolutions && x.resolutions[0] === '2160p' ? '2160p' : 'keep';
     const initDisks = (x.targets || []).map((t) => t.provider).sort().join(',');
     v.changed = [];
+    if (order !== (x.source_order || '')) {
+      v.source_order = order;
+      v.changed.push('source_order');
+    }
     if (v.enabled !== !!x.enabled) v.changed.push('enabled');
     if (v.season !== (x.season || 0)) v.changed.push('season');
     if (v.disks.slice().sort().join(',') !== initDisks) v.changed.push('disks');
@@ -1673,7 +1739,7 @@ function collectEdit(x) {
     if (v.sharer.trim() !== (x.sharer || '')) v.changed.push('sharer');
     if (normKw(v.keywords) !== normKw((x.must_contain || []).join(','))) v.changed.push('keywords');
     if (v.points !== (x.max_points != null ? x.max_points : 0)) v.changed.push('points');
-  }
+  } else v.source_order = order;
   return v;
 }
 
@@ -1739,6 +1805,7 @@ function openEdit(id) {
         x.interval_minutes = r.interval_minutes || payload.interval;
         x.max_points = r.max_points != null ? r.max_points : payload.points;
         x.sharer = payload.sharer;
+        x.source_order = r.source_order ?? payload.source_order ?? x.source_order;
         x.season = payload.season;
         x.must_contain = String(payload.keywords || '')
           .replace(/，/g, ',').split(',').map((v) => v.trim()).filter(Boolean);
