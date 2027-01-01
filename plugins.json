@@ -74,7 +74,7 @@
       "category": "分享整理",
       "homepage": "https://github.com/xcgtb/TgtoDrive-Plugins",
       "download_url": "https://github.com/xcgtb/TgtoDrive-Plugins/releases/download/ttd-share-gate-v0.3.42/ttd-share-gate-v0.3.42.zip",
-      "sha256": "67a02a2bca536a620634bbd6aed45d8cc21bf767a4c3d02e137fba8e250c4cce",
+      "sha256": "fbca5e40b5704f1c19ac39695cd2fd53b8edfbeac110b73eb0c6b8344bd6f1f4",
       "size": 89158,
       "python_requires": ">=3.11",
       "requirements": [],
