@@ -1,7 +1,7 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.46"
-LOGIC_VERSION = __version__ + "-merged-share"  # 合并分享串剧修复：判定口径不变，兼容上一版判定缓存
-COMPATIBLE_JUDGMENTS = (LOGIC_VERSION, "0.3.43-merged-share", "0.3.42-perf", "0.3.41-redundant-cleanup")
+__version__ = "0.3.47"
+LOGIC_VERSION = __version__ + "-fpfix"  # 指纹下钻修复：stay/guard缓存跳过前核子目录指纹，旧缓存无quick_fp自动重判
+COMPATIBLE_JUDGMENTS = (LOGIC_VERSION, "0.3.46-merged-share", "0.3.43-merged-share", "0.3.42-perf", "0.3.41-redundant-cleanup")
 import copy, fcntl, glob, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -26,7 +26,8 @@ TRANSIT_RETRIGGER_SECONDS = 900  # 中转扫描未清空时重新触发本体的
 MAX_VIDEOS = 1000        # 单片目视频数超过此值疑似分类层/合集，护栏跳过
 CACHE_TTL = 24*3600      # 指纹未变且留监控的判定缓存有效期（秒）
 OK_CACHE_TTL = 24*3600   # 已判可放行缓存有效期（秒），过期重新判定；未过期放行前也复核
-STAY_COMPLETE_CACHE_TTL = 3600  # 已集齐却留监控（多为TMDB滞后）只缓存1小时，guard仍24小时
+STAY_COMPLETE_CACHE_TTL = 3600  # 已集齐却留监控（多为TMDB滞后）只缓存1小时
+STAY_INCOMPLETE_CACHE_TTL = 3600  # 未集齐stay也只缓存1小时：新集落地靠quick_fp即时失效，TTL只作深层嵌套兜底，guard仍24小时
 
 class List115Error(RuntimeError):
     """115 目录读取结果不可信（失败/格式异常/分页不完整）：本次未知，禁止移动删除。"""
@@ -847,7 +848,7 @@ def _stay_cache_ttl(info):
         have = total = 0
     if (have > 0 and have == total) or info.get("season_complete"):
         return STAY_COMPLETE_CACHE_TTL
-    return CACHE_TTL
+    return STAY_INCOMPLETE_CACHE_TTL
 
 def _season_conflict(rel, release_seasons):
     """整夹移动/按季清理前，逐层检查目录与文件，不能只看最近的季目录。"""
@@ -1428,6 +1429,40 @@ def _item_meta(it):
 def unit_fingerprint(unit):
     rows=[unit.get("path",""),unit.get("name",""),unit.get("parent_id","")]+list(unit.get("meta") or [])
     return hashlib.sha256(json.dumps(rows,ensure_ascii=False).encode()).hexdigest()
+
+def _quick_fp_rows(rows):
+    rows=sorted(rows)
+    return hashlib.sha256(json.dumps(rows,ensure_ascii=False).encode()).hexdigest()
+
+def quick_fp_from_entries(entries):
+    """判定walk清单算两层指纹：片目直属 + 季子目录内文件。
+    新集落在 Season 子目录里时顶层文件夹meta不变，靠这个指纹失效缓存。"""
+    rows=[]
+    for e in entries or []:
+        path=e.get("path") or ""
+        if path.count("/")>1: continue
+        rows.append(["dir" if e.get("is_dir") else "file",path,str(e.get("fid") or ""),
+                     str(e.get("size") or ""),str(e.get("mtime") or "")])
+    return _quick_fp_rows(rows)
+
+def quick_fp_live(ctx, unit):
+    """缓存跳过前现列两层算指纹，与判定时的quick_fp比对。读取失败抛异常。"""
+    if not unit.get("is_dir"):
+        return ""
+    rows=[]
+    for it in ctx.list115(unit["fid"]):
+        name=it.get("n") or ""; is_dir=not it.get("fid")
+        fid=str(it.get("fid") or it.get("cid") or "")
+        mtime=it.get("t") or it.get("te") or it.get("tu") or it.get("tp") or ""
+        rows.append(["dir" if is_dir else "file",name,fid,str(it.get("s") or ""),str(mtime)])
+        if is_dir:
+            for sub in ctx.list115(fid):
+                sname=sub.get("n") or ""; sdir=not sub.get("fid")
+                smtime=sub.get("t") or sub.get("te") or sub.get("tu") or sub.get("tp") or ""
+                rows.append(["dir" if sdir else "file",name+"/"+sname,
+                             str(sub.get("fid") or sub.get("cid") or ""),
+                             str(sub.get("s") or ""),str(smtime)])
+    return _quick_fp_rows(rows)
 
 def collect_units(ctx, staging, staging_name, single_item=False, target_id="", deadline=None):
     """从监控目录递归收集片目单元。返回 (units, stats)。
@@ -4321,7 +4356,7 @@ def _run_check(params, context, ctx):
     def set_cache(u,result,detail,info=None,video_count=0,entries_fp=""):
         cache[u["fid"]]={"name":u["name"],"path":u["path"],"fp":u["fp"],"result":result,
                          "detail":detail,"info":info or {},"video_count":video_count,
-                         "entries_fp":entries_fp,
+                         "entries_fp":entries_fp,"quick_fp":u.get("_quick_fp") or "",
                          "judged_at":int(time.time()),"logic_version":LOGIC_VERSION,
                          "check_completeness":check_comp,"cleanup_enabled":cleanup,
                          "quality_wash":params.get("quality_wash") is not False}
@@ -4346,11 +4381,17 @@ def _run_check(params, context, ctx):
         result=c.get("result")
         if result=="ok" and now_ts-(c.get("judged_at") or 0) < OK_CACHE_TTL:
             release_queue.append((c.get("judged_at") or 0,u,c.get("detail") or ""))
-        elif result=="guard" and now_ts-(c.get("judged_at") or 0) < CACHE_TTL:
-            cache_skipped+=1
-        elif result=="stay" and now_ts-(c.get("judged_at") or 0) < _stay_cache_ttl(c.get("info")):
-            # 已集齐 stay 只缓存1小时（TMDB滞后尽快重判），其余24小时
-            cache_skipped+=1
+        elif result in ("guard","stay") and now_ts-(c.get("judged_at") or 0) < (
+                CACHE_TTL if result=="guard" else _stay_cache_ttl(c.get("info"))):
+            # 指纹根治：跳过前下钻两层核quick_fp，子目录新集落地立即失效重判；
+            # 旧缓存无quick_fp或读取失败一律重判，不拿旧判定蒙混
+            try:
+                if c.get("quick_fp") and quick_fp_live(ctx,u)==c["quick_fp"]:
+                    cache_skipped+=1
+                else:
+                    candidates.append((c.get("judged_at") or 0,u))
+            except Exception:
+                candidates.append((c.get("judged_at") or 0,u))
         else:
             # ok过期、novideo（清理计时逐轮跟）、transient（失败重试）、旧dup：重新判定
             candidates.append((c.get("judged_at") or 0,u))
@@ -4398,6 +4439,7 @@ def _run_check(params, context, ctx):
         files=[f for f in entries if not f.get("is_dir")]
         videos=[f for f in files if f["name"].rsplit(".",1)[-1].lower() in VIDEO_EXTS]
         entries_fp=content_fingerprint(name,entries)
+        u["_quick_fp"]=quick_fp_from_entries(entries)
         guard=guard_reason(u,entries,videos,staging,target,single_item)
         if guard:
             stats["guard"]+=1

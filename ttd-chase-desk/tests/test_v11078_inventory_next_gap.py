@@ -4,7 +4,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import plugin as M
 
-TODAY = datetime.date.today()
+TODAY = datetime.date.fromisoformat(M._today_cst())  # 与插件CST口径一致，UTC运行器午夜边界不 flake
 def dstr(off): return (TODAY + datetime.timedelta(days=off)).isoformat()
 
 # 《广州风云》实况：TMDB E31/E32=今天、E33/E34=明天、E35/E36=后天

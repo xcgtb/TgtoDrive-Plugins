@@ -101,12 +101,11 @@ class StayCacheTtl(unittest.TestCase):
             M._stay_cache_ttl({"have": 36, "total": 36,
                                "season_complete": True}), 3600)
 
-    def test_incomplete_stay_24h(self):
-        self.assertEqual(M._stay_cache_ttl({"have": 30, "total": 36}),
-                         M.CACHE_TTL)
-        self.assertEqual(M._stay_cache_ttl({}), M.CACHE_TTL)
-        self.assertEqual(M._stay_cache_ttl({"have": 0, "total": 0}),
-                         M.CACHE_TTL)
+    def test_incomplete_stay_one_hour(self):
+        # v0.3.47：未集齐 stay 也只缓存1小时，新集靠 quick_fp 即时失效
+        self.assertEqual(M._stay_cache_ttl({"have": 30, "total": 36}), 3600)
+        self.assertEqual(M._stay_cache_ttl({}), 3600)
+        self.assertEqual(M._stay_cache_ttl({"have": 0, "total": 0}), 3600)
         self.assertEqual(M.CACHE_TTL, 24 * 3600)  # guard 仍 24 小时
 
     def test_cache_expiry_rejudge_window(self):
