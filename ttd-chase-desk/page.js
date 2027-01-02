@@ -254,10 +254,10 @@ function cardHtml(x) {
       (t.have_ep > 0
         ? (x.media_type === 'movie' ? '正片 · 全集'
           : '已到 ' + (t.have_season ? 'S' + String(t.have_season).padStart(2, '0') + 'E' + t.have_ep + (t.season_total ? '/' + t.season_total : '') : '第 ' + t.have_ep + ' 集')) +
-          (x.media_type === 'movie' ? '' : t.have_complete_unknown && !t.season_total ? ' · 全集（集数未知）' : t.have_complete ? ' · 全集' : '')
+          (x.media_type === 'movie' ? '' : t.have_complete_unknown && !t.season_total ? ' · 资源标注全集 · 集数待核实' : t.have_complete ? ' · 全集' : '')
           + ((t.missing_eps || []).length ? ' · 缺 E' + t.missing_eps.join('、E') : '')
           + ((t.waiting_eps || []).length ? ' · 等待落地 E' + t.waiting_eps.join('、E') : '')
-        : t.have_complete_unknown ? '全集（集数未知）'
+        : t.have_complete_unknown ? '资源标注全集 · 集数待核实'
         : t.have_complete ? '全集' : t.season_total && t.have_season
           ? '第 ' + Number(t.have_season) + ' 季 · 共 ' + Number(t.season_total) + ' 集' : '暂无转存') + '</span>').join('');
   const idle = subFilter === 'idle' && x.idle_checks;
