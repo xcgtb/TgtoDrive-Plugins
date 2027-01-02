@@ -14,7 +14,7 @@ def detail(status="Ended", next_ep=36):
       "last_episode_to_air":{"season_number":1,"episode_number":36,"air_date":days(0)}}
 def judge(d, final_air=0):
     final={"season":1,"episode":40,"air_date":days(final_air)}
-    with mock.patch.object(M,"tmdb_season_final_episode",return_value=final):
+    with mock.patch.object(M,"tmdb_tv_seasons",return_value=None), mock.patch.object(M,"tmdb_season_final_episode",return_value=final):
         return M._judge_tv("新聊斋","284200",d,EPS40)
 class EndedNext(unittest.TestCase):
     def test_ended_complete_lagging_next_releases_today(self):
@@ -28,6 +28,6 @@ class EndedNext(unittest.TestCase):
     def test_next_beyond_have_stays(self):
         ok,_,_=judge(detail("Returning Series",next_ep=41),30); self.assertFalse(ok)
     def test_version(self):
-        self.assertEqual(M.__version__,"0.3.50"); self.assertIn("0.3.50",M.LOGIC_VERSION)
+        self.assertEqual(M.__version__,"0.3.51"); self.assertIn("0.3.51",M.LOGIC_VERSION)
         self.assertNotIn("0.3.49-fpfix",M.COMPATIBLE_JUDGMENTS)
 if __name__=="__main__": unittest.main()

@@ -81,7 +81,7 @@
   ],
   "layout": "stack"
  },
- "version": "0.3.50",
+ "version": "0.3.51",
  "sidebar": {
   "label": "守门分享",
   "icon": "plugin://icons/sidebar.svg",

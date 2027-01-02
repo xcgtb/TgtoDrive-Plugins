@@ -1,6 +1,6 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.50"
-LOGIC_VERSION = __version__ + "-ended-next"  # Ended/Canceled集齐不被滞后next拦，旧stay缓存自动重判
+__version__ = "0.3.51"
+LOGIC_VERSION = __version__ + "-tmdb-status-first"  # 状态/next直连TMDB优先覆盖本体旧Returning，旧stay缓存自动重判
 COMPATIBLE_JUDGMENTS = (LOGIC_VERSION, "0.3.48-fpfix", "0.3.47-fpfix", "0.3.46-merged-share", "0.3.43-merged-share", "0.3.42-perf", "0.3.41-redundant-cleanup")
 import copy, fcntl, glob, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
@@ -897,14 +897,16 @@ def _judge_tv(title, tmdb_id, d, eps):
         except (TypeError,ValueError): pass
     nxt = d.get("next_episode_to_air")
     last = d.get("last_episode_to_air")
-    if not seasons:
-        # 本体详情接口不给季数据：直连TMDB拿季数据（Key读本体user.env，不写进插件包）
-        td = tmdb_tv_seasons(tmdb_id)
-        if td:
-            seasons = td["seasons"]; nxt = td.get("next_episode_to_air")
-            last = td.get("last_episode_to_air") or last
-            if not status: status = td.get("status") or ""
-            if not total: total = int(td.get("number_of_episodes") or 0)
+    # 状态/next/季数据直连TMDB优先（Key读本体user.env，不写进插件包）：
+    # 本体详情可能缓存旧Returning与滞后next，盖住TMDB已完结（新聊斋40/40仍留监控）；
+    # 直连拿得到就覆盖本体，拿不到（无Key/网络失败）才退回本体判定，不猜。
+    td = tmdb_tv_seasons(tmdb_id)
+    if td:
+        if td.get("seasons"): seasons = td["seasons"]
+        if td.get("status"): status = td["status"]
+        nxt = td.get("next_episode_to_air")
+        last = td.get("last_episode_to_air") or last
+        if td.get("number_of_episodes"): total = int(td.get("number_of_episodes") or 0)
     info = {"title":d.get("title") or d.get("name") or title,"tmdb_id":tmdb_id,"type":"剧集",
             "status":status,"total":total,"have":len(set(eps)),
             "eps":[[s,e] for s,e in sorted(set(eps), key=lambda x:(x[0] is None, x[0] or 0, x[1]))]}
