@@ -110,9 +110,18 @@ box-shadow:0 8px 24px rgba(0,0,0,.25)}
 /* 桌面宽屏：内容居中，窄侧栏沿用原布局。 */
 @media(min-width:760px){
   .sp{max-width:1240px;margin-inline:auto}
-  .sp-card{align-items:start;gap:12px 24px}
   .sp-card>*{min-width:0}
-  .sp-btns{justify-content:flex-end;gap:12px}
+  .sp-btns{position:static;display:flex;justify-content:flex-end;gap:12px;box-shadow:none;border:0;background:none;padding:0}
+  .sp-btns .sp-btn{min-width:132px;padding:11px 20px}
+  .sp-btns #sp-save{order:3}
+}
+@media(min-width:900px){
+  .sp-card{align-items:stretch;gap:0 28px;padding:8px 20px}
+  .sp-card .sp-token{grid-column:auto;display:flex;flex-direction:column;justify-content:center}
+  .sp-card>.sp-field{padding:17px 0}
+  .sp-once{padding:16px 0 10px}
+  .sp-once[open]::details-content{display:grid;grid-template-columns:1.5fr 1fr 1fr;gap:22px}
+  .sp-once .sp-field{border-bottom:0}
 }
 
 .sp [hidden]{display:none!important}

@@ -1,7 +1,7 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.48"
+__version__ = "0.3.49"
 LOGIC_VERSION = __version__ + "-fpfix"  # 指纹下钻修复：stay/guard缓存跳过前核子目录指纹，旧缓存无quick_fp自动重判
-COMPATIBLE_JUDGMENTS = (LOGIC_VERSION, "0.3.47-fpfix", "0.3.46-merged-share", "0.3.43-merged-share", "0.3.42-perf", "0.3.41-redundant-cleanup")
+COMPATIBLE_JUDGMENTS = (LOGIC_VERSION, "0.3.48-fpfix", "0.3.47-fpfix", "0.3.46-merged-share", "0.3.43-merged-share", "0.3.42-perf", "0.3.41-redundant-cleanup")
 import copy, fcntl, glob, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
