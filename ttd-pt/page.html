@@ -9,6 +9,16 @@
     <div class="pt-card-head"><h2>面板</h2><button id="pt-refresh" type="button">刷新</button></div>
     <div id="pt-panel" class="pt-panel">读取中…</div>
   </section>
+  <section class="pt-card" id="pt-login-card">
+    <div class="pt-card-head"><h2>PT 登录</h2></div>
+    <p id="pt-login-state">填好设置里的 PT 用户名/密码后，获取验证码输一次即可。</p>
+    <div class="pt-bar">
+      <img id="pt-captcha-img" alt="验证码" hidden>
+      <input id="pt-captcha" placeholder="验证码" enterkeyhint="done" hidden>
+      <button id="pt-captcha-go" type="button">获取验证码</button>
+      <button id="pt-login-go" type="button" hidden>登录</button>
+    </div>
+  </section>
   <div id="pt-list"></div>
   <div id="pt-empty" class="pt-empty" hidden>没搜到，换个关键词试试。</div>
   <p id="pt-config-note"></p>

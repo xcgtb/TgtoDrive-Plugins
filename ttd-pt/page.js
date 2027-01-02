@@ -7,7 +7,9 @@
   function esc(s) { var d = document.createElement('div'); d.textContent = s == null ? '' : s; return d.innerHTML; }
   function renderNote(st) {
     if (!st || typeof st.cookie_saved !== 'boolean') return;
-    note.textContent = 'Cookie：' + (st.cookie_saved ? '已保存 ✓' : '未填') +
+    note.textContent = 'PT账号：' + (st.pt_login_saved ? '已保存 ✓' : '未填') +
+      ' · 登录态：' + (st.cookie_cached ? '已缓存 ✓' : '未登录') +
+      ' · Cookie：' + (st.cookie_saved ? '已保存 ✓' : '未填') +
       ' · qB 密码：' + (st.qb_password_saved ? '已保存 ✓' : '未填') +
       ' · RSS：' + (st.rss_saved ? '已保存 ✓' : '未填') +
       ' · 站点：' + (st.pt_base || '') +
@@ -23,7 +25,7 @@
       '</b><br>下载 <b>' + esc(p.dl_speed) + '</b> · 上传 <b>' + esc(p.up_speed) +
       '</b> · 端口 <b>' + esc(p.listen_port) + (p.port_ok ? ' ✓' : '（偏离守卫，心跳会改回）') + '</b>');
     var a = p.account || {};
-    if (!a.configured) lines.push('考核：未配置 Cookie');
+    if (!a.configured) lines.push('考核：' + esc(a.message || '未登录'));
     else if (a.message) lines.push('考核：' + esc(a.message));
     else lines.push('考核：上传 <b>' + esc(a.uploaded || '-') + '</b> · 下载 <b>' +
       esc(a.downloaded || '-') + '</b> · 分享率 <b>' + esc(a.ratio || '-') +
@@ -40,6 +42,39 @@
   }
   root.querySelector('#pt-refresh').addEventListener('click', refreshPanel);
   TTD.call('status', {}).then(renderNote).catch(function () {});
+  var capImg = root.querySelector('#pt-captcha-img'),
+      capIn = root.querySelector('#pt-captcha'),
+      capGo = root.querySelector('#pt-captcha-go'),
+      loginGo = root.querySelector('#pt-login-go'),
+      loginState = root.querySelector('#pt-login-state'), imagehash = '';
+  capGo.addEventListener('click', async function () {
+    capGo.disabled = true; loginState.textContent = '取验证码中…';
+    try {
+      var r = await TTD.call('captcha', {});
+      if (r.error) { loginState.textContent = r.error; }
+      else if (!r.need_captcha) {
+        loginState.textContent = '站点不要验证码，直接点登录';
+        loginGo.hidden = false; imagehash = '';
+      } else {
+        imagehash = r.imagehash; capImg.src = r.image; capImg.hidden = false;
+        capIn.hidden = false; loginGo.hidden = false; capIn.focus();
+        loginState.textContent = '输图里的验证码，点登录';
+      }
+    } catch (e) { loginState.textContent = '取验证码失败：' + e.message; }
+    capGo.disabled = false;
+  });
+  loginGo.addEventListener('click', async function () {
+    loginGo.disabled = true; loginState.textContent = '登录中…';
+    try {
+      var r = await TTD.call('login', { imagestring: capIn.value.trim(), imagehash: imagehash });
+      if (r.error) { loginState.textContent = r.error + '（验证码可能已过期，重新获取）'; }
+      else {
+        loginState.textContent = r.message; renderNote(r); refreshPanel();
+        TTD.notify(r.message, 'success');
+      }
+    } catch (e) { loginState.textContent = '登录失败：' + e.message; }
+    loginGo.disabled = false;
+  });
   refreshPanel();
   var searching = false, doneIds = {};
   async function search() {

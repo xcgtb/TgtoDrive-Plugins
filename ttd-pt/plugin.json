@@ -41,7 +41,23 @@
     },
     {
       "default": "",
-      "help": "浏览器登录后复制整段 Cookie；有掩码=已保存。",
+      "help": "填了就不用复制 Cookie，侧边栏输一次验证码登录。",
+      "label": "PT 用户名",
+      "name": "pt_username",
+      "required": false,
+      "type": "text"
+    },
+    {
+      "default": "",
+      "help": "有掩码=已保存，空=未填。只存本机。",
+      "label": "PT 密码",
+      "name": "pt_password",
+      "required": false,
+      "type": "password"
+    },
+    {
+      "default": "",
+      "help": "可选，填了优先用它；不填就用上面的账号密码登录。",
       "label": "PT Cookie",
       "name": "pt_cookie",
       "required": false,
@@ -109,7 +125,12 @@
       "status",
       "search",
       "add",
-      "panel"
+      "panel",
+      "captcha",
+      "login"
+    ],
+    "assets": [
+      "icons/sidebar.svg"
     ],
     "group": "影视发现",
     "icon": "plugin://icons/sidebar.svg",
@@ -117,11 +138,8 @@
     "order": 17,
     "page_css": "page.css",
     "page_html": "page.html",
-    "page_js": "page.js",
-    "assets": [
-      "icons/sidebar.svg"
-    ]
+    "page_js": "page.js"
   },
   "timeout": 60,
-  "version": "0.1.0"
+  "version": "0.1.1"
 }

@@ -1,8 +1,8 @@
-import hashlib, html as _html, http.cookiejar, json, os, re
+import base64, hashlib, html as _html, http.cookiejar, json, os, re
 import urllib.error, urllib.parse, urllib.request
 from datetime import datetime
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 DEFAULT_PT_BASE = "https://hhanclub.net"
 CATEGORY = "pt"
 FREE_TAG = "pt-free"
@@ -324,10 +324,26 @@ def guard_port(params, qb=None):
             "message": "做种端口 %s 正常" % current if target > 0
                        else "端口守卫已关闭"}
 
-# ---------- PT 请求 ----------
+# ---------- PT 请求 / 账号密码登录 ----------
 
-def _pt_get(params, path, timeout=20):
-    cookie = (params.get("pt_cookie") or "").strip()
+def _pt_configured(params, context=None):
+    return bool((params.get("pt_cookie") or "").strip()
+                or ((params.get("pt_username") or "").strip()
+                    and (params.get("pt_password") or ""))
+                or _cached_cookie(params, context))
+
+def _cached_cookie(params, context=None):
+    state = _load_state(context)
+    if state.get("pt_cookie_base") == _pt_base(params):
+        return (state.get("pt_cookie_cache") or "").strip()
+    return ""
+
+def _pt_cookie(params, context=None):
+    # 手填 Cookie 优先，其次账号密码登录后缓存的 Cookie
+    return (params.get("pt_cookie") or "").strip() or _cached_cookie(params, context)
+
+def _pt_get(params, path, timeout=20, context=None):
+    cookie = _pt_cookie(params, context)
     headers = {"User-Agent": UA}
     if cookie:
         headers["Cookie"] = cookie
@@ -335,14 +351,101 @@ def _pt_get(params, path, timeout=20):
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read(), r.headers.get_content_type()
 
-def pt_search(params, kw):
-    if not (params.get("pt_cookie") or "").strip():
-        raise ValueError("未配置 PT Cookie：到实用工具「PT资源」填 Cookie 保存后再搜")
+def parse_login_form(page_html):
+    """解析 NexusPHP login.php：是否要图形验证码 + imagehash。"""
+    page = page_html or ""
+    m = re.search(r'name=["\']imagehash["\'][^>]*value=["\']([^"\']*)', page) or \
+        re.search(r'value=["\']([^"\']*)["\'][^>]*name=["\']imagehash', page)
+    return {"need_captcha": "imagestring" in page,
+            "imagehash": m.group(1) if m else ""}
+
+def build_login_fields(params, imagestring="", imagehash=""):
+    return {"username": (params.get("pt_username") or "").strip(),
+            "password": params.get("pt_password") or "",
+            "secret": "", "two_step_code": "",
+            "imagestring": (imagestring or "").strip(),
+            "imagehash": imagehash or "",
+            "securelogin": "yes", "ssl": "yes"}
+
+def _pt_login(params, context=None, imagestring="", imagehash=""):
+    """账号密码 POST takelogin.php 拿 Cookie 并缓存。站点要验证码时
+    必须带 imagestring/imagehash（侧边栏输一次），否则抛错提示去输。"""
+    user = (params.get("pt_username") or "").strip()
+    if not user or not (params.get("pt_password") or ""):
+        raise ValueError("未填 PT 用户名/密码：到实用工具「PT资源」填好保存")
+    base = _pt_base(params)
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    if not imagehash:
+        req = urllib.request.Request(base + "/login.php",
+                                     headers={"User-Agent": UA})
+        with opener.open(req, timeout=20) as r:
+            form = parse_login_form(r.read().decode("utf-8", "replace"))
+        if form["need_captcha"] and not (imagestring or "").strip():
+            raise ValueError("站点要图形验证码：打开侧边栏「PT资源」点获取验证码，"
+                             "输一次即可，之后 Cookie 自动缓存")
+        imagehash = form["imagehash"]
+    body = urllib.parse.urlencode(
+        build_login_fields(params, imagestring, imagehash)).encode()
+    req = urllib.request.Request(base + "/takelogin.php", data=body, headers={
+        "User-Agent": UA, "Referer": base + "/login.php",
+        "Content-Type": "application/x-www-form-urlencoded"})
+    with opener.open(req, timeout=20) as r:
+        page = r.read().decode("utf-8", "replace")
+    cookie = "; ".join("%s=%s" % (c.name, c.value) for c in jar)
+    if "c_secure_uid" not in cookie:
+        if "imagestring" in page or "验证码" in page:
+            raise ValueError("验证码不对或已过期，重新获取验证码再登录")
+        raise ValueError("PT 登录失败，核对用户名/密码（开了两步验证的站请改用 Cookie）")
+    state = _load_state(context)
+    state["pt_cookie_cache"] = cookie
+    state["pt_cookie_base"] = base
+    state["pt_login_at"] = datetime.now().isoformat(timespec="seconds")
+    _save_state(context, state)
+    try:
+        os.chmod(_state_path(context), 0o600)
+    except Exception:
+        pass
+    return cookie
+
+def _pt_captcha(params):
+    """取登录验证码图（base64 data URI）给侧边栏显示，不落盘。"""
+    base = _pt_base(params)
+    req = urllib.request.Request(base + "/login.php", headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        form = parse_login_form(r.read().decode("utf-8", "replace"))
+    if not form["need_captcha"]:
+        return {"need_captcha": False, "imagehash": "", "image": ""}
+    url = (base + "/image.php?action=regimage&imagehash="
+           + urllib.parse.quote(form["imagehash"]) + "&secret=")
+    req = urllib.request.Request(url, headers={"User-Agent": UA,
+                                               "Referer": base + "/login.php"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        raw, ctype = r.read(), r.headers.get_content_type() or "image/png"
+    return {"need_captcha": True, "imagehash": form["imagehash"],
+            "image": "data:%s;base64,%s" % (ctype, base64.b64encode(raw).decode())}
+
+def _is_login_page(page):
+    return "takelogin.php" in page or ("login.php" in page
+                                        and "download.php?id=" not in page
+                                        and "logout.php" not in page)
+
+def pt_search(params, kw, context=None):
+    if not _pt_configured(params, context):
+        raise ValueError("未登录 PT：到实用工具「PT资源」填 PT 用户名/密码，"
+                         "再到侧边栏输验证码登录（或直接填 Cookie）")
     q = urllib.parse.quote(kw)
-    raw, _ = _pt_get(params, "/torrents.php?search=%s&search_area=0&incldead=1" % q)
+    path = "/torrents.php?search=%s&search_area=0&incldead=1" % q
+    raw, _ = _pt_get(params, path, context=context)
     page = raw.decode("utf-8", "replace")
-    if "login.php" in page and "download.php?id=" not in page:
-        raise ValueError("PT Cookie 已失效，重新登录站点复制 Cookie 再填")
+    if _is_login_page(page):
+        if (params.get("pt_cookie") or "").strip():
+            raise ValueError("PT Cookie 已失效，重新复制 Cookie，或改用账号密码登录")
+        _pt_login(params, context)  # 无验证码时自动重登，有验证码抛错提示侧边栏输
+        raw, _ = _pt_get(params, path, context=context)
+        page = raw.decode("utf-8", "replace")
+        if _is_login_page(page):
+            raise ValueError("PT 登录态失效，打开侧边栏「PT资源」重新登录")
     items = parse_nexusphp(page, _pt_base(params))
     return sort_items(items, _truthy(params.get("free_first"), True))
 
@@ -416,10 +519,10 @@ def run(params, context):
 
 def search_resources(query, params, context):
     kw = ((query or {}).get("title") or "").strip()
-    if not kw or not (params.get("pt_cookie") or "").strip():
+    if not kw or not _pt_configured(params, context):
         return {"items": []}
     try:
-        found = pt_search(params, kw)
+        found = pt_search(params, kw, context)
     except Exception:
         return {"items": []}
     out = []
@@ -434,7 +537,7 @@ def search_resources(query, params, context):
         })
     return {"items": out}
 
-def _status(params):
+def _status(params, context=None):
     return {
         "version": VERSION,
         "qb_configured": bool(_qb_base(params)),
@@ -442,6 +545,9 @@ def _status(params):
         "qb_password_saved": bool((params.get("qb_password") or "").strip()),
         "pt_base": _pt_base(params),
         "cookie_saved": bool((params.get("pt_cookie") or "").strip()),
+        "pt_login_saved": bool((params.get("pt_username") or "").strip()
+                               and (params.get("pt_password") or "")),
+        "cookie_cached": bool(_cached_cookie(params, context)),
         "rss_saved": bool((params.get("pt_rss") or "").strip()),
         "only_free": _truthy(params.get("only_free"), True),
         "free_first": _truthy(params.get("free_first"), True),
@@ -450,7 +556,7 @@ def _status(params):
     }
 
 def _panel(params, context):
-    out = {"status": _status(params)}
+    out = {"status": _status(params, context)}
     try:
         qb = _qb(params)
         out["qb_version"] = qb.version()
@@ -472,15 +578,16 @@ def _panel(params, context):
         })
     except Exception as e:
         out["qb_error"] = str(e)[:200]
-    if not (params.get("pt_cookie") or "").strip():
-        out["account"] = {"configured": False, "message": "未配置 Cookie"}
+    if not _pt_configured(params, context):
+        out["account"] = {"configured": False,
+                          "message": "未登录：填 PT 用户名/密码后侧边栏输验证码登录"}
     else:
         try:
-            raw, _ = _pt_get(params, "/userdetails.php")
+            raw, _ = _pt_get(params, "/userdetails.php", context=context)
             acct = parse_userdetails(raw.decode("utf-8", "replace"))
             out["account"] = ({"configured": True, **acct} if acct else
                               {"configured": True,
-                               "message": "账号数据解析不到，核对 Cookie 是否失效"})
+                               "message": "账号数据解析不到，登录可能失效，侧边栏重新登录"})
         except Exception as e:
             out["account"] = {"configured": True,
                               "message": "账号数据读取失败：%s" % str(e)[:120]}
@@ -507,12 +614,12 @@ def _add(params, payload, context):
         if not free:
             return {"error": "只下免费已开启：该种子非免费，未加入"}
     try:
-        data, _ = _pt_get(params, "/download.php?id=" + tid, timeout=30)
+        data, _ = _pt_get(params, "/download.php?id=" + tid, timeout=30, context=context)
     except Exception as e:
         return {"error": "下载 .torrent 失败：%s" % str(e)[:140]}
     name, infohash = torrent_info(data)
     if not name or not infohash:
-        return {"error": "种子文件解析不了（可能 Cookie 失效返回了网页），未加入"}
+        return {"error": "种子文件解析不了（可能登录失效返回了网页），未加入"}
     if not torrent_name_matches(name, title):
         return {"error": "种子名与目标不符（防 ID 错位），未加入：%s" % name[:120]}
     try:
@@ -535,7 +642,21 @@ def handle_page_action(action, payload, context):
     payload = payload or {}
     params = _params(context)
     if action == "status":
-        return _status(params)
+        return _status(params, context)
+    if action == "captcha":
+        try:
+            return _pt_captcha(params)
+        except Exception as e:
+            return {"error": "取验证码失败：%s" % str(e)[:140]}
+    if action == "login":
+        try:
+            _pt_login(params, context,
+                      imagestring=payload.get("imagestring") or "",
+                      imagehash=payload.get("imagehash") or "")
+        except Exception as e:
+            return {"error": str(e)[:200]}
+        return {"ok": True, "message": "PT 登录成功，Cookie 已缓存",
+                **_status(params, context)}
     if action == "panel":
         return _panel(params, context)
     if action == "search":
@@ -543,12 +664,12 @@ def handle_page_action(action, payload, context):
         if not kw:
             return {"items": [], "error": "先输入关键词"}
         try:
-            items = pt_search(params, kw)
+            items = pt_search(params, kw, context)
         except Exception as e:
             return {"items": [], "error": str(e)[:200]}
         for it in items:
             it["remark"] = _remark(it)
-        return {"items": items[:60], "kw": kw, **_status(params)}
+        return {"items": items[:60], "kw": kw, **_status(params, context)}
     if action == "add":
         return _add(params, payload, context)
     raise ValueError("未知页面动作：" + str(action))

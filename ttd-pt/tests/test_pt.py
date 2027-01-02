@@ -103,7 +103,7 @@ class TestGuardAndAdd(unittest.TestCase):
 
     def test_only_free_rejects_nonfree(self):
         orig = pt.pt_search
-        pt.pt_search = lambda params, kw: [
+        pt.pt_search = lambda params, kw, context=None: [
             {"id": "102", "title": "Some Show", "free": False}]
         try:
             r = pt._add({"only_free": True},
@@ -124,6 +124,27 @@ class TestGuardAndAdd(unittest.TestCase):
         pend = pt._pending_completed(torrents, {"uploaded": []})
         self.assertEqual([p["hash"] for p in pend], ["a"])
         self.assertEqual(pend[0]["status"], "待上传确认")
+
+
+    def test_login_form_and_fields(self):
+        page = ('<form method="post" action="takelogin.php">'
+                '<input name="username"><input name="password">'
+                '<input name="imagestring">'
+                '<input type="hidden" name="imagehash" value="abc123" /></form>')
+        form = pt.parse_login_form(page)
+        self.assertTrue(form["need_captcha"])
+        self.assertEqual(form["imagehash"], "abc123")
+        f = pt.build_login_fields({"pt_username": " u ", "pt_password": "p"},
+                                  "xy", "abc123")
+        self.assertEqual(f["username"], "u")
+        self.assertEqual(f["imagestring"], "xy")
+        self.assertEqual(f["imagehash"], "abc123")
+        self.assertFalse(pt.parse_login_form("<form>")["need_captcha"])
+
+    def test_cookie_priority_and_configured(self):
+        self.assertTrue(pt._pt_configured({"pt_username": "u", "pt_password": "p"}))
+        self.assertFalse(pt._pt_configured({"pt_username": "u"}))
+        self.assertEqual(pt._pt_cookie({"pt_cookie": " manual "}), "manual")
 
 
 if __name__ == "__main__":
