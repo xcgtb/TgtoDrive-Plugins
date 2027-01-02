@@ -103,3 +103,34 @@ def test_profile_ambiguity_keeps_icons_only(monkeypatch):
 def test_subtitle_cannot_grant_free(monkeypatch):
     page = card(15, "promotion-tag-50pctdown").replace("免费下载 Freeleech", "免费至 2099-01-01")
     assert not search(monkeypatch, page)["items"][0]["free"]
+
+
+def test_seeders_anchor_does_not_replace_title():
+    page = """<div class="torrent-table-sub-info"><div>
+      <a href='details.php?id=38513&hit=1'>Secretly Greatly 2013 1080p</a></div>
+      <div class="torrent-info-text torrent-info-text-size">10.00 GB</div>
+      <div class="torrent-info-text torrent-info-text-seeders">
+      <a href="details.php?id=38513&dllist=1#seeders">37</a></div>
+      <div class="torrent-info-text torrent-info-text-leechers">0</div>
+      <a href="download.php?id=38513">下载</a></div>"""
+    items = pt.parse_nexusphp(page, "https://hhanclub.net")
+    assert len(items) == 1
+    assert items[0]["title"].startswith("Secretly Greatly")
+    assert items[0]["seeders"] == 37
+
+
+def test_user_info_panel_stats():
+    page = """<div id="user-info-panel">
+      <a href="userdetails.php?id=28825"><b>u</b></a>
+      <img src="styles/HHan/icons/icon-ratio.svg" alt="分享率">
+      <div>[分享率]:&nbsp;<font>0.360</font></div>
+      <div>[签到得憨豆]</div><div>[邀请]: 0</div>
+      <img src="styles/HHan/icons/icon-bean.svg" alt="憨豆">
+      <a href="mybonus.php"><div>11,409</div></a>
+      <div><img alt="上传">&nbsp;60.48 GB</div>
+      <div><img alt="下载">&nbsp;167.80 GB</div>
+      <a href="logout.php">退出登录</a></div>"""
+    h = pt._AccountHeader(True); h.feed(page); h.close()
+    stats = pt.parse_userdetails(pt._html.escape(" ".join(h.parts + h.icon_parts)))
+    assert stats == {"uploaded": "60.48 GB", "downloaded": "167.80 GB",
+                     "ratio": "0.360", "bonus": "11,409"}

@@ -4,7 +4,7 @@ import ssl, tempfile
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 
-VERSION = "0.1.6"
+VERSION = "0.1.7"
 DEFAULT_PT_BASE = "https://hhanclub.net"
 CATEGORY = "pt"
 FREE_TAG = "pt-free"
@@ -243,8 +243,10 @@ class _TorrentCards(HTMLParser):
             if row["children"] or card:
                 parent["children"] += 1
             else:
-                for key in ("ids", "titles", "fields"):
+                for key in ("ids", "fields"):
                     parent[key].update(row[key])
+                for k, v in row["titles"].items():
+                    parent["titles"].setdefault(k, v)
                 for key in ("badges", "cells"):
                     parent[key].extend(row[key])
 
@@ -313,7 +315,7 @@ def parse_userdetails(page_html):
     }
     out = {}
     for key, (label, value) in fields.items():
-        m = re.search(rf"(?:^|\s)(?:{label})\s*[:：]?\s*(?:\[[^\]]{{0,24}}\]\s*[:：]?\s*)?"
+        m = re.search(rf"(?:^|\s)(?:{label})\s*\]?\s*[:：]?\s*(?:\[[^\]]{{0,24}}\]\s*[:：]?\s*)?"
                       rf"({value})(?![\d.,])", text, re.I)
         if m:
             out[key] = m[1]
@@ -322,7 +324,7 @@ def parse_userdetails(page_html):
 
 class _AccountHeader(HTMLParser):
     """只用当前用户区域的个人链接，忽略首页新闻、种子列表等其他用户。"""
-    regions = {"info_block", "userinfo", "user_info", "user-info", "userbar", "user-info-block"}
+    regions = {"info_block", "userinfo", "user_info", "user-info", "userbar", "user-info-block", "user-info-panel"}
     labels = {"color_uploaded": "上传量", "color_downloaded": "下载量", "color_ratio": "分享率"}
 
     def __init__(self, hh=False):
@@ -356,7 +358,7 @@ class _AccountHeader(HTMLParser):
                 src = (a.get("src") or "").lower()
                 self.icon = next((label for token, label in (
                     ("icon-user-upload", "上传量"), ("icon-user-download", "下载量"),
-                    ("icon-user-ratio", "分享率"), ("icon-user-bonus", "憨豆"))
+                    ("icon-ratio", "分享率"), ("icon-bean", "憨豆"))
                     if token in src), "")
             if tag == "b" and self.candidate:
                 self.hh_links.add(self.candidate)
@@ -379,6 +381,8 @@ class _AccountHeader(HTMLParser):
                         self.candidate = uid
                         if "_name" in (a.get("class") or "").lower():
                             self.hh_links.add(uid)
+        if self.scope and tag == "img" and (a.get("alt") or "").strip():
+            self.parts.append(a["alt"].strip())
         if self.scope:
             for token in (a.get("class") or "").lower().split():
                 label = self.labels.get(token)
