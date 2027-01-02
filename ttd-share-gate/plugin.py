@@ -1,5 +1,5 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.51"
+__version__ = "0.3.52"
 LOGIC_VERSION = __version__ + "-tmdb-status-first"  # 状态/next直连TMDB优先覆盖本体旧Returning，旧stay缓存自动重判
 COMPATIBLE_JUDGMENTS = (LOGIC_VERSION, "0.3.48-fpfix", "0.3.47-fpfix", "0.3.46-merged-share", "0.3.43-merged-share", "0.3.42-perf", "0.3.41-redundant-cleanup")
 import copy, fcntl, glob, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
@@ -729,6 +729,26 @@ def judge(ctx, top_name, videos, is_root=False, path_hint=""):
         return False, "TMDB剧集详情为空，留监控待复核", {"title":title}
     return _judge_tv(title, tmdb_id, d, eps)
 
+def _positive_count(value):
+    try:
+        count = int(str(value))
+        return count if count > 0 else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def _season_counts(rows):
+    counts = {}
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        try:
+            counts[int(row.get("season_number"))] = _positive_count(row.get("episode_count"))
+        except (TypeError, ValueError):
+            continue
+    return counts
+
+
 _TMDB_CACHE = {}
 def tmdb_tv_seasons(tmdb_id):
     """本体详情接口不给季数据：读本体 user.env 已配的 TMDB Key 直连 TMDB 拿每季集数/下一集。
@@ -748,14 +768,19 @@ def tmdb_tv_seasons(tmdb_id):
             d = json.load(r)
     except Exception:
         return None
-    seasons = {}
-    for sd in d.get("seasons") or []:
-        try: seasons[int(sd.get("season_number"))] = int(sd.get("episode_count") or 0)
-        except (TypeError,ValueError): pass
-    out = {"seasons":seasons, "next_episode_to_air":d.get("next_episode_to_air"),
-           "last_episode_to_air":d.get("last_episode_to_air"),
-           "status":d.get("status") or "", "number_of_episodes":d.get("number_of_episodes"),
-           "number_of_seasons":d.get("number_of_seasons")}
+    if not isinstance(d, dict) or d.get("success") is False or not isinstance(d.get("status") or "", str):
+        return None
+    if d.get("id") is not None and str(d["id"]) != str(tmdb_id):
+        return None
+    out = {"seasons": _season_counts(d.get("seasons")),
+           "last_episode_to_air": d.get("last_episode_to_air"),
+           "status": d.get("status") or "", "number_of_episodes": d.get("number_of_episodes"),
+           "number_of_seasons": d.get("number_of_seasons")}
+    # 缺字段不等同于明确返回 null，前者必须保留本体已有的下一集。
+    if "next_episode_to_air" in d:
+        out["next_episode_to_air"] = d["next_episode_to_air"]
+    if not (out["seasons"] or out["status"]):
+        return None
     _TMDB_CACHE[tmdb_id] = out
     return out
 
@@ -890,11 +915,8 @@ def _judge_tv(title, tmdb_id, d, eps):
     """剧集按季核对：已入库每一季集号集合必须恰为 1..该季总集数，
     缺号/越界/季号不明/无每季集数元数据一律留监控。单季完整可放行，不要求整部完结。"""
     status = str(d.get("status") or "")
-    total = int(d.get("number_of_episodes") or 0)
-    seasons = {}
-    for sd in d.get("seasons") or []:
-        try: seasons[int(sd.get("season_number"))] = int(sd.get("episode_count") or 0)
-        except (TypeError,ValueError): pass
+    total = _positive_count(d.get("number_of_episodes"))
+    seasons = _season_counts(d.get("seasons"))
     nxt = d.get("next_episode_to_air")
     last = d.get("last_episode_to_air")
     # 状态/next/季数据直连TMDB优先（Key读本体user.env，不写进插件包）：
@@ -904,9 +926,15 @@ def _judge_tv(title, tmdb_id, d, eps):
     if td:
         if td.get("seasons"): seasons = td["seasons"]
         if td.get("status"): status = td["status"]
-        nxt = td.get("next_episode_to_air")
-        last = td.get("last_episode_to_air") or last
-        if td.get("number_of_episodes"): total = int(td.get("number_of_episodes") or 0)
+        direct_next = td.get("next_episode_to_air")
+        if "next_episode_to_air" in td and direct_next is None and td.get("status") and td.get("seasons"):
+            nxt = None
+        elif (isinstance(direct_next, dict) and _positive_count(direct_next.get("season_number"))
+              and _positive_count(direct_next.get("episode_number"))):
+            nxt = direct_next
+        if isinstance(td.get("last_episode_to_air"), dict) and td["last_episode_to_air"]:
+            last = td["last_episode_to_air"]
+        total = _positive_count(td.get("number_of_episodes")) or total
     info = {"title":d.get("title") or d.get("name") or title,"tmdb_id":tmdb_id,"type":"剧集",
             "status":status,"total":total,"have":len(set(eps)),
             "eps":[[s,e] for s,e in sorted(set(eps), key=lambda x:(x[0] is None, x[0] or 0, x[1]))]}
@@ -944,7 +972,7 @@ def _judge_tv(title, tmdb_id, d, eps):
             incomplete.append((s, missing, want))
         else:
             complete.append(s)
-    nxt = nxt or {}
+    nxt = nxt if isinstance(nxt, dict) else {}
     try: nxt_season = int(nxt.get("season_number")) if nxt else None
     except (TypeError,ValueError): nxt_season = None
     try: nxt_ep = int(nxt.get("episode_number")) if nxt else None

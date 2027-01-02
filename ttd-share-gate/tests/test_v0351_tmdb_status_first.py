@@ -42,8 +42,42 @@ class TmdbStatusFirst(unittest.TestCase):
         self.assertTrue(ok, msg)
         ok, _, _ = judge(body("Returning Series"), None, final_air=0)
         self.assertFalse(ok)
+    def test_missing_or_bad_next_keeps_known_future_episode(self):
+        d = body()
+        d["next_episode_to_air"]["episode_number"] = 41
+        td = direct("Returning Series")
+        del td["next_episode_to_air"]
+        td["number_of_episodes"] = "n/a"
+        for patch in ({}, {"next_episode_to_air": {}},
+                      {"next_episode_to_air": {"season_number": 1, "episode_number": "?"}}):
+            ok, msg, info = judge(d, {**td, **patch})
+            self.assertFalse(ok, msg)
+            self.assertIn("E41", msg)
+            self.assertEqual(info["total"], 40)
+
+    def test_direct_payload_preserves_missing_vs_explicit_null(self):
+        for patch in ({}, {"next_episode_to_air": None}):
+            payload = {**body(), **patch}
+            if not patch:
+                del payload["next_episode_to_air"]
+            with mock.patch.object(M, "_TMDB_CACHE", {}), \
+                 mock.patch.object(M, "_env_value", return_value="https://example.invalid"), \
+                 mock.patch.object(M.urllib.request, "urlopen"), \
+                 mock.patch.object(M.json, "load", return_value=payload):
+                result = M.tmdb_tv_seasons("284200")
+                self.assertEqual("next_episode_to_air" in result, bool(patch))
+                self.assertEqual(judge(body(), result)[0], bool(patch))
+
+    def test_bad_response_does_not_override_body(self):
+        for payload in ([], {}, {"success": False}, {"id": 999, "status": "Ended"}):
+            with mock.patch.object(M, "_TMDB_CACHE", {}), \
+                 mock.patch.object(M, "_env_value", return_value="https://example.invalid"), \
+                 mock.patch.object(M.urllib.request, "urlopen"), \
+                 mock.patch.object(M.json, "load", return_value=payload):
+                self.assertIsNone(M.tmdb_tv_seasons("284200"))
+
     def test_logic_version_invalidates_old_stay(self):
-        self.assertEqual(M.__version__, "0.3.51")
+        self.assertEqual(M.__version__, "0.3.52")
         self.assertIn("tmdb-status-first", M.LOGIC_VERSION)
         self.assertNotIn("0.3.50-ended-next", M.COMPATIBLE_JUDGMENTS)
 if __name__ == "__main__": unittest.main()
