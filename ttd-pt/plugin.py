@@ -4,7 +4,7 @@ import ssl, tempfile
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 
-VERSION = "0.1.5"
+VERSION = "0.1.6"
 DEFAULT_PT_BASE = "https://hhanclub.net"
 CATEGORY = "pt"
 FREE_TAG = "pt-free"
@@ -154,13 +154,116 @@ class _Listing(HTMLParser):
                                   [" ".join(c) for c in row["cells"]]))
 
 
+class _TorrentCards(HTMLParser):
+    """HHClub 的卡片没有表格行。只在单张卡片内配对标题和下载 ID。"""
+    def __init__(self):
+        super().__init__()
+        self.stack = []
+        self.rows = []
+        self.anchor = None
+        self.skip = False
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        classes = set((a.get("class") or "").lower().split())
+        if tag in ("script", "style"):
+            self.skip = True
+        if tag == "div":
+            self.stack.append({
+                "classes": classes, "ids": set(), "titles": {}, "cells": [],
+                "fields": {}, "badges": [], "text": [], "children": 0,
+            })
+        if not self.stack:
+            return
+        row = self.stack[-1]
+        if tag == "a":
+            path, _, query = (a.get("href") or "").split("#", 1)[0].partition("?")
+            target = path.rsplit("/", 1)[-1].lower()
+            uid = urllib.parse.parse_qs(query).get("id", [""])[0]
+            if re.fullmatch(r"[1-9]\d*", uid):
+                if target == "download.php":
+                    row["ids"].add(uid)
+                elif target == "details.php":
+                    self.anchor = (uid, a.get("title") or "", [])
+        if tag in ("span", "img", "div"):
+            if classes.intersection({"promotion-tag-free", "promotion-tag-free2up"}):
+                row["badges"].extend(("free", a.get("title") or ""))
+
+    def handle_data(self, data):
+        if not self.stack or self.skip or not data.strip():
+            return
+        if self.anchor:
+            self.anchor[2].append(data)
+        elif re.match(r"^(?:剩余|免费(?:至|到期)|free until)", data.strip(), re.I):
+            self.stack[-1]["badges"].append(data.strip())
+        for frame in reversed(self.stack):
+            if any(c == "torrent-info-text" or c.startswith("torrent-info-text-")
+                   for c in frame["classes"]):
+                frame["text"].append(data.strip())
+                break
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style"):
+            self.skip = False
+        if not self.stack:
+            return
+        if tag == "a" and self.anchor:
+            uid, tooltip, text = self.anchor
+            label = " ".join("".join(text).split())
+            if not label or label.endswith(("...", "…")):
+                label = tooltip.strip() or label
+            if label:
+                self.stack[-1]["titles"].setdefault(uid, label)
+            self.anchor = None
+        if tag != "div":
+            return
+        row = self.stack.pop()
+        classes, fields = row["classes"], row["fields"]
+        value = " ".join(row["text"])
+        if "torrent-info-text" in classes:
+            row["cells"].append(value)
+        for key in ("size", "seeders", "leechers"):
+            if "torrent-info-text-" + key in classes:
+                fields[key] = value
+        card = "torrent-table-sub-info" in classes
+        boundary = card or "w-full" in classes
+        if boundary and not row["children"] and len(row["ids"]) == len(row["titles"]) == 1:
+            uid = next(iter(row["ids"]))
+            if uid in row["titles"] and (card or fields or row["cells"]):
+                # 老版无字段名，列顺序为大小、发布时间、做种、下载、完成。
+                cells = row["cells"] + [""] * 4
+                values = [fields.get(k, cells[i]) for k, i in
+                          (("size", 0), ("seeders", 2), ("leechers", 3))]
+                # 副标题内的“免费至…”不能替代站点促销标记。
+                badges = row["badges"] if "free" in row["badges"] else []
+                self.rows.append((uid, row["titles"][uid], badges, values))
+                row["children"] += 1
+        if self.stack:
+            parent = self.stack[-1]
+            if row["children"] or card:
+                parent["children"] += 1
+            else:
+                for key in ("ids", "titles", "fields"):
+                    parent[key].update(row[key])
+                for key in ("badges", "cells"):
+                    parent[key].extend(row[key])
+
+
 def parse_nexusphp(page_html, base):
     base = (base or DEFAULT_PT_BASE).rstrip("/")
-    parser = _Listing()
-    parser.feed(page_html or "")
-    parser.close()
+    page = page_html or ""
+    parsers = []
+    if re.search(r"torrent-table-sub-info|torrent-info-text|torrent-title", page, re.I):
+        parsers.append(_TorrentCards())
+    if not parsers or re.search(r"<tr\b", page, re.I):
+        parsers.append(_Listing())
+    rows = []
+    for parser in parsers:
+        parser.feed(page)
+        parser.close()
+        rows.extend(parser.rows)
     items = {}
-    for tid, title, badges, cells in parser.rows:
+    for tid, title, badges, cells in rows:
         size, size_b, size_idx = "", 0, -1
         for i, c in enumerate(cells):
             s, b = _size_bytes(c)
@@ -222,8 +325,14 @@ class _AccountHeader(HTMLParser):
     regions = {"info_block", "userinfo", "user_info", "user-info", "userbar", "user-info-block"}
     labels = {"color_uploaded": "上传量", "color_downloaded": "下载量", "color_ratio": "分享率"}
 
-    def __init__(self):
+    def __init__(self, hh=False):
         super().__init__()
+        self.hh = hh
+        self.icon = ""
+        self.icon_parts = []
+        self.hh_links = set()
+        self.candidate = ""
+        self.in_content = False
         self.scope = []
         self.parts = []
         self.ids = set()
@@ -240,6 +349,17 @@ class _AccountHeader(HTMLParser):
             classes = (a.get("class") or "").lower().split()
             if self.scope or region in self.regions or self.regions.intersection(classes):
                 self.scope.append(tag)
+        if self.hh and not self.skip:
+            if (a.get("id") or "").lower() == "maincontent":
+                self.in_content = True
+            if tag == "img":
+                src = (a.get("src") or "").lower()
+                self.icon = next((label for token, label in (
+                    ("icon-user-upload", "上传量"), ("icon-user-download", "下载量"),
+                    ("icon-user-ratio", "分享率"), ("icon-user-bonus", "憨豆"))
+                    if token in src), "")
+            if tag == "b" and self.candidate:
+                self.hh_links.add(self.candidate)
         if tag == "form" and "takelogin.php" in (a.get("action") or "").lower():
             self.login_form = True
         if (tag == "input" and (a.get("type") or "").lower() == "password"
@@ -250,11 +370,15 @@ class _AccountHeader(HTMLParser):
             target = path.rsplit("/", 1)[-1].lower()
             if target == "logout.php":
                 self.logged_in = True
-            if (self.scope and target == "userdetails.php" and not path.startswith("//")
-                    and ":" not in path):
-                uid = urllib.parse.parse_qs(query).get("id", [""])[0]
+            if target == "userdetails.php" and not path.startswith("//") and ":" not in path:
+                uid = urllib.parse.parse_qs(query.split("#", 1)[0]).get("id", [""])[0]
                 if re.fullmatch(r"[1-9][0-9]{0,18}", uid):
-                    self.ids.add(uid)
+                    if self.scope:
+                        self.ids.add(uid)
+                    elif self.hh and not self.in_content:
+                        self.candidate = uid
+                        if "_name" in (a.get("class") or "").lower():
+                            self.hh_links.add(uid)
         if self.scope:
             for token in (a.get("class") or "").lower().split():
                 label = self.labels.get(token)
@@ -264,12 +388,25 @@ class _AccountHeader(HTMLParser):
     def handle_data(self, data):
         if self.scope and not self.skip:
             self.parts.append(data)
+        if self.icon and data.strip() and not self.skip:
+            self.icon_parts.extend((self.icon, data.strip()))
+            self.icon = ""
 
     def handle_endtag(self, tag):
+        if tag == "a":
+            self.candidate = ""
+        if tag in ("div", "td", "li"):
+            self.icon = ""
         if tag in ("style", "script"):
             self.skip = False
         if self.scope and self.scope[-1] == tag:
             self.scope.pop()
+
+
+def _is_hh(params):
+    return urllib.parse.urlsplit(_pt_base(params)).hostname in {
+        "hhanclub.net", "www.hhanclub.net", "hhanclub.top", "www.hhanclub.top"
+    }
 
 
 def _account_summary(params, context, status):
@@ -291,12 +428,14 @@ def _account_summary(params, context, status):
                 "message": "暂时无法连接站点，请稍后刷新状态"}
 
     page = raw.decode("utf-8", "replace")
-    header = _AccountHeader()
+    header = _AccountHeader(_is_hh(params))
     header.feed(page)
     header.close()
     if header.login_form and not header.logged_in:
         return expired
-    stats = parse_userdetails(_html.escape(" ".join(header.parts)))
+    stats = parse_userdetails(_html.escape(" ".join(header.parts + header.icon_parts)))
+    if not header.ids and header.logged_in and len(header.hh_links) == 1:
+        header.ids = header.hh_links
     if not header.logged_in and not (stats and (header.ids or len(stats) >= 2)):
         return {"configured": True, "session": "unknown",
                 "message": "未识别到账号栏，暂时无法确认登录状态"}
@@ -311,7 +450,10 @@ def _account_summary(params, context, status):
         except OSError:
             pass  # 详情请求失败不抹掉首页已确认的数据。
     if not stats:
-        stats["message"] = "站点未显示可识别的账号统计，可尝试搜索资源"
+        if len(header.ids) == 1:
+            stats["message"] = "已识别个人入口，暂未读到统计数据"
+        else:
+            stats["message"] = "已登录，未定位到唯一的个人入口或账号统计栏"
     return {"configured": True, "session": "active", **stats}
 
 
@@ -675,8 +817,11 @@ def pt_search(params, kw, context=None):
     if not _pt_configured(params, context):
         raise ValueError("未登录 PT：到实用工具「PT资源」填 PT 用户名/密码，"
                          "再到侧边栏输验证码登录（或直接填 Cookie）")
-    q = urllib.parse.quote(kw)
-    path = "/torrents.php?search=%s&search_area=0&incldead=1" % q
+    args = {"search": kw, "search_area": 0, "incldead": 1}
+    if _is_hh(params):
+        # 使用站内完整结果，是否只看有做种的资源由页面筛选决定。
+        args.update(incldead=0, search_mode=0, spstate=0, notnewword=1, inclbookmarked=0, tag="")
+    path = "/torrents.php?" + urllib.parse.urlencode(args, quote_via=urllib.parse.quote)
     raw, _ = _pt_get(params, path, context=context)
     page = raw.decode("utf-8", "replace")
     if _is_login_page(page):
@@ -688,6 +833,15 @@ def pt_search(params, kw, context=None):
         if _is_login_page(page):
             raise ValueError("PT 登录态失效，打开侧边栏「PT资源」重新登录")
     items = parse_nexusphp(page, _pt_base(params))
+    if not items:
+        links = re.findall(r"""href\s*=\s*["'][^"']*?(details|download)\.php\?[^"']*?\bid=\d+""", page.lower())
+        if links or re.search(r"""(?i)class=["'][^"']*\btorrent-table-sub-info\b""", page):
+            raise ValueError("站点有资源记录，未能配对种子信息（详情 %d，下载 %d），请核对站内结果" %
+                             (links.count("details"), links.count("download")))
+        if _is_hh(params) and not re.search(
+                r"没有找到|没有符合|无匹配|没有种子|暂无种子|未找到|未搜索到|搜索无结果|"
+                r"nothing found|no (?:matching )?(?:torrents|results)|torrents-table", page, re.I):
+            raise ValueError("站点返回的页面未识别为搜索结果，请检查站内提示或稍后重试")
     now = time.time()
     for item in items:
         item["checked_at"] = now
