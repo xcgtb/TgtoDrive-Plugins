@@ -1,4 +1,4 @@
-# PT资源 ttd-pt v0.1.1（作者 β）
+# PT资源 ttd-pt v0.1.2（作者 β）
 
 PT 站（NexusPHP，如憨憨 hhanclub）资源接入 TgtoDrive 影视探索和侧边栏「PT资源」：
 搜种看免费标记与免费到期，一键加入 qBittorrent 下载做种；心跳守做种端口、

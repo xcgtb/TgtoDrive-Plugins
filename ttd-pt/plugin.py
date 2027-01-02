@@ -2,7 +2,7 @@ import base64, hashlib, html as _html, http.cookiejar, json, os, re
 import urllib.error, urllib.parse, urllib.request
 from datetime import datetime
 
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 DEFAULT_PT_BASE = "https://hhanclub.net"
 CATEGORY = "pt"
 FREE_TAG = "pt-free"
@@ -257,7 +257,8 @@ class QB:
                  "password": self.params.get("qb_password") or ""}).encode()
             out = self._req("/api/v2/auth/login", data=body, headers={
                 "Content-Type": "application/x-www-form-urlencoded"})
-            if b"Ok" not in out:
+            # qB 5.x 登录成功返回 204 空响应，旧版返回 Ok.；只有 Fails. 才算失败
+            if b"Fails" in out:
                 raise ValueError("qB 登录失败，核对用户名/密码")
         self._logged = True
 
@@ -632,7 +633,7 @@ def _add(params, payload, context):
         resp = qb.add_torrent_file(data, tid + ".torrent", fields)
     except Exception as e:
         return {"error": "加入 qB 失败：%s" % str(e)[:160]}
-    if resp and "Ok" not in resp:
+    if resp and "Ok" not in resp and "Fails" in resp:
         return {"error": "qB 返回：%s" % resp[:120]}
     return {"ok": True, "hash": infohash,
             "message": "已加入 qB（分类 %s%s）：%s"
