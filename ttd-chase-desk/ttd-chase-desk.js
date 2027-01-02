@@ -1,7 +1,10 @@
 /* ttd-chase-desk v1 */
-/* 追更订阅 v1.9.5 详情页按钮：只在影视发现作品详情的
+/* 追更订阅 详情页按钮：只在影视发现作品详情的
    #media-work-detail-section .md-work-detail-actions 里、频道监控按钮旁
-   加一个「追更订阅」按钮。点击后把片名/年份/类型经插件页面动作
+   加一个「追更订阅」按钮；资源卡 .md-resource-card 里有发布者
+   .md-resource-publisher 时，在 .md-resource-actions 加「追更绑分享者」，
+   带分享者+来源。原生订阅是本体频道监控，不改。结构对不上不注入。
+   点击后把片名/年份/类型经插件页面动作
    pending_add 交给追更订阅侧栏页，并跳到该页自动搜索添加。
    订阅管理本体仍是声明式侧栏页，本脚本不挂载自己的页面、不劫持
    MediaDiscovery。由 plugin.py 注入 templates/index.html + static/，
@@ -62,8 +65,8 @@ async function recordPending(info) {
   if (!res.ok) throw new Error('pending_add HTTP ' + res.status);
 }
 
-async function onClick(section, monitor, btn) {
-  const info = detailInfo(section, monitor);
+async function onClick(section, monitor, btn, extra) {
+  const info = { ...detailInfo(section, monitor), ...(extra || {}) };
   if (!info.title) { toast('没读到片名，请到追更订阅页手动搜索添加'); return; }
   const label = btn.innerHTML;
   btn.disabled = true;
@@ -108,9 +111,48 @@ function insert(section) {
   monitor.after(btn);
 }
 
+function cardInfo(card) {
+  const pub = card.querySelector('.md-resource-publisher strong');
+  const sharer = (pub?.textContent || '').trim();
+  if (!sharer) return null;
+  const badge = card.querySelector(
+    '.md-resource-meta--identity .md-resource-brand-badge.is-accent');
+  const spans = badge ? badge.querySelectorAll('span') : [];
+  const source = (spans.length
+    ? spans[spans.length - 1].textContent : '').trim();
+  return { sharer, source };
+}
+
+function insertCards(section) {
+  const monitor = section.querySelector(
+    '.md-work-detail-actions [data-md-action="monitor"]');
+  if (!monitor) return;
+  section.querySelectorAll('.md-resource-card').forEach((card) => {
+    const actions = card.querySelector('.md-resource-actions');
+    const info = cardInfo(card);
+    if (!actions || !info) return; // 无发布者/结构对不上不注入
+    const existing = actions.querySelector('.cd-card-btn');
+    if (existing && existing.__cdBound) return;
+    if (existing) existing.remove();
+    const btn = document.createElement('button');
+    btn.__cdBound = true;
+    btn.type = 'button';
+    btn.className = 'md-btn cd-card-btn';
+    btn.innerHTML = BELL + '<span>追更绑分享者</span>';
+    btn.title = '追更并绑定分享者「' + info.sharer + '」';
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      void onClick(section, monitor, btn, cardInfo(card) || info);
+    });
+    actions.append(btn);
+  });
+}
+
 function watch(section) {
-  insert(section);
-  new MutationObserver(() => insert(section))
+  const run = () => { insert(section); insertCards(section); };
+  run();
+  new MutationObserver(run)
     .observe(section, { childList: true, subtree: true });
 }
 

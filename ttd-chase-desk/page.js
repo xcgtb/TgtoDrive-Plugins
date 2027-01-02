@@ -1763,7 +1763,7 @@ function seasonField(x, meta) {
       '</option>').join('') + '</select></div>';
 }
 
-function editForm(x, item, meta) {
+function editForm(x, item, meta, bind) {
   meta = meta || {};
   const disks = x ? (x.targets || []).map((t) => t.provider) : ['115'];
   const points = x ? (x.max_points != null ? x.max_points : 0) : 10;
@@ -1827,7 +1827,20 @@ function editForm(x, item, meta) {
     '<div class="cd-field"><label class="cd-field-label" ' +
     'for="ed-sharer">分享者</label>' +
     '<input type="text" id="ed-sharer" placeholder="留空不限制，默认追最新" ' +
-    'value="' + esc(x ? x.sharer || '' : '') + '"></div>' +
+    'value="' + esc(x ? x.sharer || '' : (bind && bind.sharer) || '') + '">' +
+    '<select class="cd-select" id="ed-sharer-mode" aria-label="分享者模式">' +
+    '<option value="global"' +
+    (((x && x.sharer_mode) || 'global') === 'global' ? ' selected' : '') +
+    '>全局优先（绑定者优先，他人更新集照样转）</option>' +
+    '<option value="exclusive"' +
+    ((x && x.sharer_mode) === 'exclusive' ? ' selected' : '') +
+    '>独占巡检（只认该分享者）</option></select>' +
+    (bind && bind.sharer
+      ? '<small class="cd-hint">已从资源卡带入分享者「' + esc(bind.sharer) +
+        '」' + (bind.source ? '（来源 ' + esc(bind.source) + '）' : '') +
+        '，保存后生效；清空分享者即不绑定。</small>'
+      : '<small class="cd-hint">全局优先不漏集；独占只巡检该分享者，停更会漏。</small>') +
+    '</div>' +
     '<div class="cd-field"><label class="cd-field-label" ' +
     'for="ed-keywords">必含关键词</label>' +
     '<input type="text" id="ed-keywords" ' +
@@ -1848,6 +1861,7 @@ function collectEdit(x) {
     quality: $('#ed-quality').value,
     interval: Number($('#ed-interval').value),
     sharer: $('#ed-sharer').value,
+    sharer_mode: $('#ed-sharer-mode') ? $('#ed-sharer-mode').value : 'global',
     keywords: $('#ed-keywords').value,
     points: Number($('#ed-points').value || 0) };
   const order = $('#ed-order').value;
@@ -1874,7 +1888,9 @@ function collectEdit(x) {
          $('#ed-quality').dataset.touched === '1' &&
          v.quality !== 'mixed')) v.changed.push('quality');
     if (v.interval !== (x.interval_minutes || 360)) v.changed.push('interval');
-    if (v.sharer.trim() !== (x.sharer || '')) v.changed.push('sharer');
+    if (v.sharer.trim() !== (x.sharer || '') ||
+        (v.sharer.trim() && v.sharer_mode !== (x.sharer_mode || 'exclusive')))
+      v.changed.push('sharer');
     if (normKw(v.keywords) !== normKw((x.must_contain || []).join(','))) v.changed.push('keywords');
     if (v.points !== (x.max_points != null ? x.max_points : 0)) v.changed.push('points');
   } else v.source_order = order;
@@ -1943,6 +1959,7 @@ function openEdit(id) {
         x.interval_minutes = r.interval_minutes || payload.interval;
         x.max_points = r.max_points != null ? r.max_points : payload.points;
         x.sharer = payload.sharer;
+        x.sharer_mode = payload.sharer_mode;
         x.source_order = r.source_order ?? payload.source_order ?? x.source_order;
         x.season = payload.season;
         x.must_contain = String(payload.keywords || '')
@@ -2110,6 +2127,10 @@ async function openAdd(prefill) {
     (prefill && prefill.year
       ? '<p class="cd-hint">来自详情页：' + esc(prefill.title) + '（' +
         esc(prefill.year) + '），请核对年份。</p>' : '') +
+    (prefill && prefill.sharer
+      ? '<p class="cd-hint">将绑定分享者「' + esc(prefill.sharer) + '」' +
+        (prefill.source ? '（来源 ' + esc(prefill.source) + '）' : '') +
+        '，选作品后在表单确认，可清空。</p>' : '') +
     '<div><button type="button" id="cd-search-now" class="cd-btn primary">搜索</button></div></form>' +
     '<div id="add-results" class="cd-results"></div>', '');
   const doSearch = async () => {
@@ -2131,7 +2152,11 @@ async function openAdd(prefill) {
           .filter(Boolean).join(' · ')) + '</small></span></button>').join('')
         : '<div class="cd-empty">没有找到作品</div>';
       box.querySelectorAll('[data-pick]').forEach((b) =>
-        b.addEventListener('click', () => openAddForm(items[Number(b.dataset.pick)])));
+        b.addEventListener('click', () => openAddForm(
+          items[Number(b.dataset.pick)],
+          prefill && prefill.sharer
+            ? { sharer: prefill.sharer, source: prefill.source || '' }
+            : null)));
     } catch (err) {
       if (seq !== searchSeq || $('#cd-modal').hidden) return;
       box.innerHTML = '<div class="cd-empty">' + esc(err.message || '搜索失败') + '</div>';
@@ -2161,9 +2186,9 @@ async function openAdd(prefill) {
   if (prefill && prefill.title) doSearch();
 }
 
-async function openAddForm(item) {
+async function openAddForm(item, bind) {
   const [meta] = await Promise.all([loadEditMeta(item), loadProviders()]);
-  modal('确认订阅', editForm(null, item, meta),
+  modal('确认订阅', editForm(null, item, meta, bind),
     '<button type="button" class="cd-btn" id="add-cancel">取消</button>' +
     '<button type="button" class="cd-btn primary" id="add-save">开启自动追更</button>');
   wireFormEnhancements($('#cd-modal-body'));

@@ -1,6 +1,6 @@
 """多路检索，自动补集追新并转存到所选网盘。"""
 
-__version__ = "2.1.6"
+__version__ = "2.1.7"
 import contextlib
 import fcntl
 import logging
@@ -424,6 +424,49 @@ def _pref_rank(obj, pref):
     return want.index(res) if res in want else len(want)
 
 
+def _sharer_mode(pref):
+    """分享者绑定模式：global=全局优先（默认，绑定者加权、他人更新集
+    照样转），exclusive=独占巡检（只认绑定者硬过滤）。
+    存量订阅只有 sharer 没 mode 时按独占保旧行为，不静默放宽。"""
+    pref = pref or {}
+    mode = str(pref.get('sharer_mode') or '').strip().lower()
+    if mode in ('global', 'exclusive'):
+        return mode
+    return 'exclusive' if str(pref.get('sharer') or '').strip() else 'global'
+
+
+def _sharer_of(row):
+    row = row or {}
+    name = str(row.get('sharer') or '').strip()
+    if name:
+        return name
+    raw = row.get('raw') or {}
+    user = raw.get('user') if isinstance(raw, dict) else None
+    if isinstance(user, dict):
+        return str(user.get('nickname') or '').strip()
+    return ''
+
+
+def _sharer_match(row, pref):
+    sharer = str((pref or {}).get('sharer') or '').strip()
+    if not sharer:
+        return True
+    return sharer in _sharer_of(row)
+
+
+def _sharer_rank(row, pref):
+    """全局优先排序档：绑定分享者 0、他人/字段缺失 1；没绑恒 0。
+    只排同集数先后，追新集数仍在前面，他人更新集照样先转。"""
+    if not str((pref or {}).get('sharer') or '').strip():
+        return 0
+    return 0 if _sharer_match(row, pref) else 1
+
+
+def _sharer_blocked(row, pref):
+    """独占模式才硬过滤；全局模式字段缺失不误杀。"""
+    return _sharer_mode(pref) == 'exclusive' and not _sharer_match(row, pref)
+
+
 def _size_bytes(obj):
     """候选体积（字节）：结构化 size/size_bytes/file_size。本体
     size 常见写法「128.08G」「165.9」「34」「1.11 GB」：带 G/M/K/T
@@ -817,8 +860,7 @@ def _record_quality(context, quality, key, ep, qual, source,
 
 
 def _haven_pref_match(row, pref, rule):
-    sharer = (pref.get('sharer') or '').strip()
-    if sharer and sharer not in (row.get('sharer') or ''):
+    if _sharer_blocked(row, pref):
         return False
     words = pref.get('must_contain') or rule.get('must_contain') or []
     text = ' '.join(str(row.get(k) or '') for k in ('title', 'remark')).lower()
@@ -850,7 +892,7 @@ def _source_priority(params, sub, target, source):
 
 
 def _pool_key(season, info, pts, qual, pref_rank=0, gap=False, offline=False,
-              movie=False, priority=None):
+              movie=False, priority=None, sharer_rank=0):
     """多路统一排序：补缺口优先于追新、集数优先于画质（高画质
     落后集数不选）；同集数按本体洗版画质阶梯（分辨率→动态
     范围杜比/HDR→帧率→色深→音频→编码→体积），再比积分。
@@ -863,7 +905,7 @@ def _pool_key(season, info, pts, qual, pref_rank=0, gap=False, offline=False,
                                 -(-1 if s is None else s),
                                 1 if _is_complete_unknown(info) else 0,
                                 -_known_end(info))
-    prefix += (1 if offline else 0, pref_rank)
+    prefix += (sharer_rank, 1 if offline else 0, pref_rank)
     score = tuple(-x for x in rank)
     price = pts if pts is not None else 10 ** 9
     if priority is None:
@@ -6888,9 +6930,8 @@ def chase_fix(params, context=None):
                         if auto_stop else '季号不符')
                 continue
             pref = {**_pref_dict(subs[sid]), **_pref_dict(rule)}
-            sharer = (pref.get('sharer') or '').strip()
-            if sharer and sharer not in (cand.get('sharer') or (cand.get('raw') or {}).get('user', {}).get('nickname', '')):
-                _reason(st, '分享者不符')
+            if _sharer_blocked(cand, pref):
+                _reason(st, '分享者不符（独占）')
                 continue
             kws = pref.get('must_contain') or rule.get('must_contain') or []
             if kws and not all(k.lower() in (cand.get('remark') or '').lower() for k in kws):
@@ -6931,6 +6972,7 @@ def chase_fix(params, context=None):
                 'source_label': SOURCE_LABELS[_src_kind],
                 'key': _pool_key(_season, info, pts, _qual,
                                  _pref_rank(cand, pref),
+                                 sharer_rank=_sharer_rank(cand, pref),
                                  priority=_source_priority(params, subs[sid], target, _src_kind),
                                  gap=_kind == 'gap',
                                  movie=bool(info.get('movie'))),
@@ -7015,9 +7057,8 @@ def chase_fix(params, context=None):
                     if _dead_link_blocked(dead_links, url):
                         _reason(st, '分享已失效，已跳过')
                         continue
-                    sharer = (pref.get('sharer') or '').strip()
-                    if sharer and sharer not in (row.get('sharer') or ''):
-                        _reason(st, '分享者不符')
+                    if _sharer_blocked(row, pref):
+                        _reason(st, '分享者不符（独占）')
                         continue
                     kws = pref.get('must_contain') or \
                         rule.get('must_contain') or []
@@ -7050,6 +7091,7 @@ def chase_fix(params, context=None):
                         'kind': 'pansou', 'source_label': '盘搜',
                         'key': _pool_key(_season, info, 0, _qual,
                                          _pref_rank(row, pref),
+                                         sharer_rank=_sharer_rank(row, pref),
                                          priority=_source_priority(params, sub, target, 'pansou'),
                                          gap=_kind == 'gap', offline=_off,
                                          movie=bool(info.get('movie'))),
@@ -7133,9 +7175,8 @@ def chase_fix(params, context=None):
                     if _dead_link_blocked(dead_links, url):
                         _reason(st, '分享已失效，已跳过')
                         continue
-                    sharer = (pref.get('sharer') or '').strip()
-                    if sharer and sharer not in (row.get('sharer') or ''):
-                        _reason(st, '分享者不符')
+                    if _sharer_blocked(row, pref):
+                        _reason(st, '分享者不符（独占）')
                         continue
                     kws = pref.get('must_contain') or \
                         rule.get('must_contain') or []
@@ -7187,6 +7228,7 @@ def chase_fix(params, context=None):
                         'kind': 'juying', 'source_label': '聚影',
                         'key': _pool_key(_season, info, _jcost, _qual,
                                          _pref_rank(row, pref),
+                                         sharer_rank=_sharer_rank(row, pref),
                                          priority=_source_priority(params, sub, target, 'juying'),
                                          gap=_kind == 'gap', offline=_off,
                                          movie=bool(info.get('movie'))),
@@ -7247,6 +7289,7 @@ def chase_fix(params, context=None):
                     continue
                 cand_key = _pool_key(info['season'], info, cost,
                                      _qual, _pref_rank(row, _hpref),
+                                     sharer_rank=_sharer_rank(row, _hpref),
                                      priority=_source_priority(params, sub, target, 'hdhaven'),
                                      gap=_kind == 'gap', offline=_off,
                                      movie=bool(info.get('movie')))
@@ -8419,6 +8462,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             def _haven_key(x):
                 return _pool_key(
                     x[0], x[5], x[8], _quality_of(x[4], _wash_strategy(params, target)), x[2],
+                    sharer_rank=_sharer_rank(x[4], pref),
                     priority=_source_priority(params, sub, target, 'hdhaven'),
                     gap=_kind_of(x) == 'gap',
                     offline=_haven_offline_row(x[4]),
@@ -9752,6 +9796,9 @@ def _list_subs(params, context, light=False):
             'transfer_mode': s.get('transfer_mode'),
             'sharer': ((s.get('rules') or [{}])[0].get('preferences') or
                        s.get('preferences') or {}).get('sharer') or '',
+            'sharer_mode': _sharer_mode(
+                ((s.get('rules') or [{}])[0].get('preferences')
+                 or s.get('preferences') or {})),
             'must_contain': ((s.get('rules') or [{}])[0].get('preferences') or
                              s.get('preferences') or {}).get('must_contain') or [],
             'resolutions': _quality_display(s)[1],
@@ -11092,6 +11139,9 @@ def _sub_payload(payload, current=None):
         return changed is None or field in changed
     quality = payload.get('quality') or 'keep'
     sharer = str(payload.get('sharer') or '').strip()
+    sharer_mode = str(payload.get('sharer_mode') or '').strip().lower()
+    if sharer_mode not in ('global', 'exclusive'):
+        sharer_mode = 'global'
     kw = payload.get('keywords')
     if isinstance(kw, str):
         kw = [x.strip() for x in kw.replace('，', ',').split(',') if x.strip()]
@@ -11103,6 +11153,7 @@ def _sub_payload(payload, current=None):
         sub_pref['max_points'] = points
     if _changed('sharer'):
         sub_pref['sharer'] = sharer
+        sub_pref['sharer_mode'] = sharer_mode if sharer else 'global'
     if _changed('keywords'):
         sub_pref['must_contain'] = keywords
     # 明确改画质选「跟随洗版策略」(keep)：清掉旧 resolutions 偏好，
@@ -11134,6 +11185,7 @@ def _sub_payload(payload, current=None):
             pref['max_points'] = points
         if not kept or _changed('sharer'):
             pref['sharer'] = sharer
+            pref['sharer_mode'] = sharer_mode if sharer else 'global'
         if not kept or _changed('keywords'):
             pref['must_contain'] = keywords
         if _quality_explicit:
@@ -11393,6 +11445,8 @@ def _pending_add(payload, context):
                'media_type': payload.get('media_type')
                if payload.get('media_type') in ('tv', 'movie') else 'tv',
                'entity_key': str(payload.get('entity_key') or '')[:200],
+               'sharer': str(payload.get('sharer') or '').strip()[:80],
+               'source': str(payload.get('source') or '').strip()[:40],
                'at': int(time.time())}
         data_dir.mkdir(parents=True, exist_ok=True)
         atomic(path, json.dumps(doc, ensure_ascii=False).encode(), 0o600)
@@ -11408,7 +11462,8 @@ def _pending_add(payload, context):
     if isinstance(doc, dict) and doc.get('title') \
             and int(time.time()) - int(doc.get('at') or 0) < 600:
         return {'pending': {k: doc.get(k) for k in
-                            ('title', 'year', 'media_type', 'entity_key')}}
+                            ('title', 'year', 'media_type', 'entity_key',
+                             'sharer', 'source')}}
     return {'pending': None}
 
 
