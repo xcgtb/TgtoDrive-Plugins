@@ -1,6 +1,6 @@
 """剧集按季集齐后生成分享 STRM。"""
-__version__ = "0.3.49"
-LOGIC_VERSION = __version__ + "-fpfix"  # 指纹下钻修复：stay/guard缓存跳过前核子目录指纹，旧缓存无quick_fp自动重判
+__version__ = "0.3.50"
+LOGIC_VERSION = __version__ + "-ended-next"  # Ended/Canceled集齐不被滞后next拦，旧stay缓存自动重判
 COMPATIBLE_JUDGMENTS = (LOGIC_VERSION, "0.3.48-fpfix", "0.3.47-fpfix", "0.3.46-merged-share", "0.3.43-merged-share", "0.3.42-perf", "0.3.41-redundant-cleanup")
 import copy, fcntl, glob, hashlib, json, os, re, shutil, time, urllib.request, urllib.parse
 from pathlib import Path
@@ -950,9 +950,12 @@ def _judge_tv(title, tmdb_id, d, eps):
     # 集齐季逐季过 next 滞后关：被真未完结 next 拦下的季不放行，
     # 不连累其他已集齐季（按季拆分放行）。
     release, blocked = [], []
+    ended = status.strip().lower() in ENDED
     for s in complete:
-        if nxt_season == s:
+        if nxt_season == s and not ended:
             want = seasons.get(s) or 0
+            # next集号<=该季总集数（已有集数）是滞后数据，不按真未完结拦，
+            # 但Returning仍须末集播出满24小时；next>总集数才是真有下一集。
             lagging_ok = (nxt_ep is not None and 1 <= nxt_ep <= want
                           and _lagging_next_finished(tmdb_id, s, want, last))
             if not lagging_ok:
