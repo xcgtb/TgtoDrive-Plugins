@@ -1,8 +1,8 @@
-import base64, hashlib, html as _html, http.cookiejar, json, os, re
+import base64, hashlib, html as _html, http.cookiejar, json, os, re, time
 import urllib.error, urllib.parse, urllib.request
 from datetime import datetime
 
-VERSION = "0.1.2"
+VERSION = "0.1.3"
 DEFAULT_PT_BASE = "https://hhanclub.net"
 CATEGORY = "pt"
 FREE_TAG = "pt-free"
@@ -239,7 +239,7 @@ class QB:
             urllib.request.HTTPCookieProcessor(jar))
         self._logged = False
 
-    def _req(self, path, data=None, headers=None, timeout=15):
+    def _req(self, path, data=None, headers=None, timeout=6):
         req = urllib.request.Request(
             self.base + path, data=data,
             headers={"User-Agent": UA, "Referer": self.base + "/",
@@ -349,8 +349,16 @@ def _pt_get(params, path, timeout=20, context=None):
     if cookie:
         headers["Cookie"] = cookie
     req = urllib.request.Request(_pt_base(params) + path, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read(), r.headers.get_content_type()
+    last = None
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read(), r.headers.get_content_type()
+        except Exception as e:
+            last = e
+            if attempt < 2:
+                time.sleep(0.6)
+    raise last
 
 def parse_login_form(page_html):
     """解析 NexusPHP login.php：是否要图形验证码 + imagehash。"""
@@ -366,7 +374,7 @@ def build_login_fields(params, imagestring="", imagehash=""):
             "secret": "", "two_step_code": "",
             "imagestring": (imagestring or "").strip(),
             "imagehash": imagehash or "",
-            "securelogin": "yes", "ssl": "yes"}
+            "securelogin": "no", "ssl": "no"}
 
 def _pt_login(params, context=None, imagestring="", imagehash=""):
     """账号密码 POST takelogin.php 拿 Cookie 并缓存。站点要验证码时
@@ -398,6 +406,17 @@ def _pt_login(params, context=None, imagestring="", imagehash=""):
         if "imagestring" in page or "验证码" in page:
             raise ValueError("验证码不对或已过期，重新获取验证码再登录")
         raise ValueError("PT 登录失败，核对用户名/密码（开了两步验证的站请改用 Cookie）")
+    try:
+        req = urllib.request.Request(base + "/index.php",
+                                     headers={"User-Agent": UA, "Cookie": cookie})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            home = r.read().decode("utf-8", "replace")
+        if _is_login_page(home):
+            raise ValueError("PT 登录未生效（站点没认登录态），重新获取验证码再登录")
+    except ValueError:
+        raise
+    except Exception:
+        pass  # 网络抖动时不误判，搜索时还会再验
     state = _load_state(context)
     state["pt_cookie_cache"] = cookie
     state["pt_cookie_base"] = base
@@ -584,7 +603,7 @@ def _panel(params, context):
                           "message": "未登录：填 PT 用户名/密码后侧边栏输验证码登录"}
     else:
         try:
-            raw, _ = _pt_get(params, "/userdetails.php", context=context)
+            raw, _ = _pt_get(params, "/userdetails.php", timeout=8, context=context)
             acct = parse_userdetails(raw.decode("utf-8", "replace"))
             out["account"] = ({"configured": True, **acct} if acct else
                               {"configured": True,

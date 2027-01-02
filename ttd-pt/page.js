@@ -4,6 +4,20 @@
       list = root.querySelector('#pt-list'), go = root.querySelector('#pt-go'),
       empty = root.querySelector('#pt-empty'), panel = root.querySelector('#pt-panel'),
       note = root.querySelector('#pt-config-note');
+  var chain = Promise.resolve();
+  function call(action, payload) {
+    function run() {
+      return TTD.call(action, payload).catch(function (e) {
+        if (/正在运行|409/.test(e.message || '')) {
+          return new Promise(function (res) { setTimeout(res, 1600); })
+            .then(function () { return TTD.call(action, payload); });
+        }
+        throw e;
+      });
+    }
+    chain = chain.then(run, run);
+    return chain;
+  }
   function esc(s) { var d = document.createElement('div'); d.textContent = s == null ? '' : s; return d.innerHTML; }
   function renderNote(st) {
     if (!st || typeof st.cookie_saved !== 'boolean') return;
@@ -36,12 +50,11 @@
     panel.innerHTML = lines.join('<br>');
   }
   function refreshPanel() {
-    return TTD.call('panel', {}).then(renderPanel).catch(function (e) {
+    return call('panel', {}).then(renderPanel).catch(function (e) {
       panel.textContent = '面板读取失败：' + e.message;
     });
   }
   root.querySelector('#pt-refresh').addEventListener('click', refreshPanel);
-  TTD.call('status', {}).then(renderNote).catch(function () {});
   var capImg = root.querySelector('#pt-captcha-img'),
       capIn = root.querySelector('#pt-captcha'),
       capGo = root.querySelector('#pt-captcha-go'),
@@ -50,7 +63,7 @@
   capGo.addEventListener('click', async function () {
     capGo.disabled = true; loginState.textContent = '取验证码中…';
     try {
-      var r = await TTD.call('captcha', {});
+      var r = await call('captcha', {});
       if (r.error) { loginState.textContent = r.error; }
       else if (!r.need_captcha) {
         loginState.textContent = '站点不要验证码，直接点登录';
@@ -66,7 +79,7 @@
   loginGo.addEventListener('click', async function () {
     loginGo.disabled = true; loginState.textContent = '登录中…';
     try {
-      var r = await TTD.call('login', { imagestring: capIn.value.trim(), imagehash: imagehash });
+      var r = await call('login', { imagestring: capIn.value.trim(), imagehash: imagehash });
       if (r.error) { loginState.textContent = r.error + '（验证码可能已过期，重新获取）'; }
       else {
         loginState.textContent = r.message; renderNote(r); refreshPanel();
@@ -84,7 +97,7 @@
     searching = true; go.disabled = true; go.textContent = '搜索中…';
     status.textContent = '搜索中…';
     try {
-      var r = await TTD.call('search', { kw: q });
+      var r = await call('search', { kw: q });
       renderNote(r);
       if (r.error) { status.textContent = r.error; list.innerHTML = ''; empty.hidden = true; }
       else {
@@ -108,7 +121,7 @@
             if (btn.disabled) return;
             btn.disabled = true; btn.textContent = '加入中…';
             try {
-              var rr = await TTD.call('add', { id: it.id, title: it.title, free: !!it.free });
+              var rr = await call('add', { id: it.id, title: it.title, free: !!it.free });
               TTD.notify(rr.error || rr.message || '已加入 qB', rr.error ? 'error' : 'success');
               if (rr.error) { btn.textContent = '加入 qB'; btn.disabled = false; }
               else { doneIds[it.id] = 1; btn.textContent = '已加入'; btn.classList.add('done'); refreshPanel(); }
