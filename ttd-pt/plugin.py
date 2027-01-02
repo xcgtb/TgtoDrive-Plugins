@@ -4,7 +4,7 @@ import ssl, tempfile
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 
-VERSION = "0.1.7"
+VERSION = "0.1.8"
 DEFAULT_PT_BASE = "https://hhanclub.net"
 CATEGORY = "pt"
 FREE_TAG = "pt-free"
@@ -965,23 +965,31 @@ def run(params, context):
             "不自动上传、不删本地）。" % (guard["message"], len(torrents), len(pending)))
 
 def search_resources(query, params, context):
+    """影视探索只读检索：PT 详情页按本体 page 契约返回。
+
+    PT 种子不是网盘分享、也不是磁力/ED2K 离线链接，不能标
+    provider=115/link_type=offline（本体校验会整批过滤）。
+    登录失效、解析失败、网络异常直接抛错由本体按来源显示，
+    与真无结果（空列表）分开；加入 qB 仍走侧边栏原逻辑。
+    """
     kw = ((query or {}).get("title") or "").strip()
-    if not kw or not _pt_configured(params, context):
+    if not kw:
         return {"items": []}
-    try:
-        found = pt_search(params, kw, context)
-    except Exception:
-        return {"items": []}
+    if ((query or {}).get("provider") or "").strip():
+        return {"items": []}  # 按网盘筛选时 PT 页面条目不冒充网盘资源
+    if not _pt_configured(params, context):
+        raise ValueError("PT 未登录：打开侧边栏「PT资源」登录后再看")
+    found = pt_search(params, kw, context)
     out = []
     for it in found[:60]:
-        out.append({
-            "title": it["title"], "url": it["detail_url"],
-            "size": it["size"], "seeders": it["seeders"], "free": it["free"],
-            "free_until": it["free_until"], "remark": _remark(it),
-            "provider": "115", "target_provider": "115",
-            "link_type": "offline", "resource_type": "pt", "pan_type": "pt",
-            "pt_id": it["id"], "download_url": it["download_url"],
-        })
+        title = (it.get("title") or "").strip()
+        url = (it.get("detail_url") or "").strip()
+        if not title or not url.startswith(("http://", "https://")):
+            continue
+        out.append({"title": title, "url": url, "link_type": "page",
+                    "size": it.get("size") or "", "remark": _remark(it)})
+    if found and not out:
+        raise ValueError("PT 返回格式异常：种子缺少标题或详情页链接")
     return {"items": out}
 
 def _status(params, context=None):
