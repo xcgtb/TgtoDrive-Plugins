@@ -1,6 +1,6 @@
 """多路检索，自动补集追新并转存到所选网盘。"""
 
-__version__ = "2.1.10"
+__version__ = "2.1.11"
 import contextlib
 import fcntl
 import logging
@@ -6000,13 +6000,14 @@ def _pansou_fetch(params, context, subs, req, manual):
                 sub.get('interval_minutes') or 360), 10080))
         except (TypeError, ValueError):
             interval = 360
-        resuming = sid in params.get('_resume', ())
-        hit = {} if resuming else cache.get(str(sid)) or {}
+        force_search = (manual or sid in params.get('_resume', ())
+                        or sid in params.get('_gap_recheck', ()))
+        hit = {} if force_search else cache.get(str(sid)) or {}
         if not manual and hit.get('rows') is not None and now - int(
                 hit.get('at') or 0) < 1800:
             out[sid] = {'rows': hit['rows'], 'cached': True}
             continue
-        if not manual and not resuming and now - int(last_check.get(str(sid)) or 0) \
+        if not force_search and now - int(last_check.get(str(sid)) or 0) \
                 < interval * 60:
             out[sid] = {'rows': [], 'skipped':
                         '未到检查间隔（每%d分钟查），本轮未查' % interval}
@@ -6126,13 +6127,14 @@ def _juying_fetch(params, context, subs, req, manual):
                 sub.get('interval_minutes') or 360), 10080))
         except (TypeError, ValueError):
             interval = 360
-        resuming = sid in params.get('_resume', ())
-        hit = {} if resuming else cache.get(str(sid)) or {}
+        force_search = (manual or sid in params.get('_resume', ())
+                        or sid in params.get('_gap_recheck', ()))
+        hit = {} if force_search else cache.get(str(sid)) or {}
         if not manual and hit.get('rows') is not None and now - int(
                 hit.get('at') or 0) < 1800:
             out[sid] = {'rows': hit['rows'], 'cached': True}
             continue
-        if not manual and not resuming and now - int(last_check.get(str(sid)) or 0) \
+        if not force_search and now - int(last_check.get(str(sid)) or 0) \
                 < interval * 60:
             out[sid] = {'rows': [], 'skipped':
                         '未到检查间隔（每%d分钟查），本轮未查' % interval}
@@ -6276,7 +6278,8 @@ def _hdhaven_prefetch(params, context, subs, req, manual):
                 sub.get('interval_minutes') or 360), 10080))
         except (TypeError, ValueError):
             interval = 360
-        force = manual or sid in params.get('_resume', ())
+        force = (manual or sid in params.get('_resume', ())
+                 or sid in params.get('_gap_recheck', ()))
         if not force and now - int(
                 state['last_check'].get(str(sid)) or 0) < interval * 60:
             continue
@@ -6610,6 +6613,7 @@ def chase_fix(params, context=None):
     _resume = {sid: set(_queue[str(sid)]) for sid in subs
                if str(sid) in _queue and only_sub is None}
     _active = {}
+    _gap_triggered = []
     _not_due_subs = []
     _not_due_line_by_sid = {}
     for _sid in sorted(subs):
@@ -6721,7 +6725,10 @@ def chase_fix(params, context=None):
         if not _targets[kind]:
             continue
         partial, closed = {}, threading.Event()
-        worker = dict(params, _partial=partial, _closed=closed, _resume=_resume)
+        # 已通过库存复核和缺口冷却的补查只跳过来源间隔和旧缓存。
+        # 不改手动状态、来源选择、预算和转存护栏。
+        worker = dict(params, _partial=partial, _closed=closed, _resume=_resume,
+                      _gap_recheck=frozenset(_gap_triggered))
         future = _bg.submit(fetch, worker, context, _targets[kind], req, manual)
         _parts[kind] = future, partial, closed
     run_due_errors = {}

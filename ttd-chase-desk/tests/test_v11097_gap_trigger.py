@@ -47,6 +47,45 @@ class GapTrigger(T.Case):
                 cands or [], [], td, the_sub=s, **kw)
         return msg, transfers, searches, runs, inv_mock
 
+    def test_gap_rechecks_all_enabled_sources_before_interval(self):
+        # 卡片已到 E90，缺 E64–75 和 E87–89，近期来源缓存为空。
+        with tempfile.TemporaryDirectory() as td:
+            ctx = {'data_dir': td}
+            s = T.sub(title='欲望的陷阱')
+            now = int(time.time())
+            missing = set(range(64, 76)) | {87, 88, 89}
+            seen = set(range(1, 91)) - missing
+            key = (17, '115', 1)
+            T.plugin._save_progress(ctx, {key: 90})
+            T.plugin._save_episodes(ctx, {key: {
+                'eps': seen, 'floor': 0, 'baseline': True, 'pending': {}}})
+            state = {'last_check': {'17': now - 600},
+                     'cache': {'17': {'at': now - 600, 'rows': []}}}
+            for src in ('chase', 'pansou', 'juying'):
+                Path(td, src + '_state.json').write_text(json.dumps(state))
+            scope = T.plugin._haven_account_scope('mock')
+            Path(td, 'hdhaven_state.json').write_text(json.dumps(
+                {'accounts': {scope: state}}))
+            rows = [T.pansou_row(end, title='欲望的陷阱 S01E%d-E%d' % (start, end),
+                                 episode_start=start)
+                    for start, end in [(64, 75), (87, 89)]]
+            params = {'juying_enabled': True, 'hdhaven_enabled': True,
+                      'hdhaven_token': 'mock'}
+            with mock.patch.object(T.plugin, '_inventory_eps',
+                                   return_value={(1, '115'): {1: seen}}), \
+                    mock.patch.object(T.plugin, '_tmdb_detail', return_value={
+                        'number_of_seasons': 1, 'number_of_episodes': 100}), \
+                    mock.patch.object(T.plugin, '_hdhaven_relay_available', return_value=True), \
+                    mock.patch.object(T.plugin, '_hdhaven_token', return_value='mock'), \
+                    mock.patch.object(T.plugin, '_sibling_quota_exceeded', return_value=False):
+                msg, transfers, searches, runs = self.run_chase(
+                    [], rows, td, the_sub=s, params=params)
+            self.assertEqual(len(runs), 1, msg)
+            self.assertCountEqual([v['sources'][0].split(':')[-1] for v in searches],
+                                  ['pansou', 'juying', 'hdhaven'], msg)
+            self.assertEqual(len(transfers), 2, msg)
+            self.assertTrue(missing <= T.plugin._load_episodes(ctx)[key]['eps'])
+
     def test_not_due_missing_triggers_fill_once(self):
         with tempfile.TemporaryDirectory() as td:
             ctx, s = self._setup(td)
