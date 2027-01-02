@@ -1,6 +1,6 @@
 """多路检索，自动补集追新并转存到所选网盘。"""
 
-__version__ = "2.1.3"
+__version__ = "2.1.4"
 import contextlib
 import fcntl
 import logging
@@ -4097,6 +4097,136 @@ def _err_text(err):
     return str(err or '')
 
 
+def _http_error_text(exc):
+    """解析本体 HTTP 错误响应体原话（message/error/detail，含嵌套
+    data）；解析不到返回空，调用方退回状态码。不外带响应里的
+    链接/提取码类长文本：只取短消息字段。"""
+    import json
+    try:
+        raw = exc.read().decode('utf-8', 'replace')
+    except Exception:
+        return ''
+    try:
+        doc = json.loads(raw)
+    except Exception:
+        text = ' '.join(str(raw or '').split())
+        return text[:120] if text and '://' not in text else ''
+    if isinstance(doc, dict):
+        for node in (doc, doc.get('data')):
+            if isinstance(node, dict):
+                msg = str(node.get('message') or node.get('detail')
+                          or _err_text(node.get('error')) or '').strip()
+                if msg:
+                    return msg[:200]
+    return ''
+
+
+# 分享本身已死（转存再试多少次都一样）才拉黑；超时/队列满/限流/
+# 网络等临时失败不在此列，下轮照常重试。
+_DEAD_SHARE_MARKERS = (
+    '分享已取消', '已取消分享', '分享已失效', '分享失效',
+    '分享不存在', '分享已删除', '分享已过期', '分享过期',
+    '链接已失效', '链接不存在', '资源已删除', '文件已删除',
+    'share cancelled', 'share canceled', 'share expired',
+    'share not found')
+
+
+def _is_dead_share_error(exc):
+    text = str(exc or '').lower()
+    return any(k in text for k in _DEAD_SHARE_MARKERS)
+
+
+_DEAD_LINK_TTL = 30 * 86400  # 死链退避 30 天，过期自动放行复查
+_DEAD_LINK_MAX = 500
+
+
+def _dead_link_key(url):
+    """死链键：归一化分享链接（去提取码参数/尾斜杠，主机小写），
+    同一分享换提取码写法也认得出。磁力按 infohash 归一。"""
+    import urllib.parse
+    text = str(url or '').strip()
+    if not text:
+        return ''
+    low = text.lower()
+    if low.startswith('magnet:'):
+        m = re.search(r'btih:([a-z0-9]+)', low)
+        return 'magnet:' + m.group(1) if m else low.split('&')[0]
+    try:
+        u = urllib.parse.urlsplit(text)
+    except Exception:
+        return low.rstrip('/')
+    if not u.netloc:
+        return low.rstrip('/')
+    query = urllib.parse.urlencode([
+        (k, v) for k, v in urllib.parse.parse_qsl(u.query)
+        if k.lower() not in ('password', 'pwd', 'code', 'access_code')])
+    return urllib.parse.urlunsplit(
+        (u.scheme.lower(), u.netloc.lower(),
+         u.path.rstrip('/'), query, ''))
+
+
+def _dead_links_path(context):
+    return Path((context or {}).get('data_dir') or '.') \
+        / 'chase_dead_links.json'
+
+
+def _load_dead_links(context, now=None):
+    """读死链黑名单 {键: {at, reason}}，顺手清过期/超量旧条目；
+    文件不存在/损坏/旧格式一律当空，不挡追更。"""
+    import json, time
+    now = int(now or time.time())
+    try:
+        doc = json.loads(_dead_links_path(context).read_text(
+            encoding='utf-8'))
+    except Exception:
+        return {}
+    if not isinstance(doc, dict):
+        return {}
+    out = {}
+    for key, ent in doc.items():
+        at = ent.get('at') if isinstance(ent, dict) else ent
+        try:
+            at = int(at or 0)
+        except (TypeError, ValueError):
+            continue
+        if key and at and now - at < _DEAD_LINK_TTL:
+            out[str(key)] = {'at': at,
+                             'reason': str(
+                                 (ent or {}).get('reason') or '')[:80]
+                             if isinstance(ent, dict) else ''}
+    if len(out) > _DEAD_LINK_MAX:
+        out = dict(sorted(out.items(),
+                          key=lambda kv: kv[1]['at'],
+                          reverse=True)[:_DEAD_LINK_MAX])
+    return out
+
+
+def _dead_link_blocked(dead, url):
+    return bool(url) and _dead_link_key(url) in (dead or {})
+
+
+def _mark_dead_link(context, dead, url, reason):
+    """分享已死才记黑名单并落盘；返回是否已记。dead 为本轮
+    内存副本，同步更新免得同轮重复试同一条。"""
+    import time
+    key = _dead_link_key(url)
+    if not key:
+        return False
+    dead[key] = {'at': int(time.time()),
+                 'reason': str(reason or '')[:80]}
+    if len(dead) > _DEAD_LINK_MAX:
+        for old in sorted(dead, key=lambda k: dead[k]['at'])[
+                :len(dead) - _DEAD_LINK_MAX]:
+            dead.pop(old, None)
+    try:
+        path = _dead_links_path(context)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _save_json_locked(path, dead)
+    except Exception:
+        pass
+    return True
+
+
 def _check_envelope(payload):
     """本体接口错误信封（HTTP 200 + success:false/code/message）必须抛错，
     不能被 .get('data') or [] 吞成空列表——否则令牌失效/无权限时
@@ -5484,7 +5614,7 @@ def chase_fix(params, context=None):
     才停），关掉后集齐继续追更洗版。
     执行者唯一：本体订阅只搜候选，追更统一解锁转存。
     """
-    import json, urllib.request
+    import json, urllib.error, urllib.request
     context = context or {}
     params = params or {}
     _params_in = params if isinstance(params, dict) else None
@@ -5510,8 +5640,15 @@ def chase_fix(params, context=None):
                 if _left <= 0:
                     raise TimeoutError('查询超时，已跳过该路')
                 _timeout = min(_timeout, max(1, _left))
-        return _check_envelope(
-            json.load(urllib.request.urlopen(r, timeout=_timeout)))
+        try:
+            return _check_envelope(
+                json.load(urllib.request.urlopen(r, timeout=_timeout)))
+        except urllib.error.HTTPError as exc:
+            # 本体 502 等错误带原话（如「分享已取消」）：解析出来
+            # 显示原话，不再裸抛 HTTP Error 502 误导成服务器故障。
+            raise RuntimeError(
+                _http_error_text(exc)
+                or '本体接口返回 %d' % exc.code) from None
     # 先压本体护栏（停用+上限0）再检索：本体 auto 会按候选条目
     # 抢先转存整包、绕过插件集数去重和积分上限。护栏失败整轮
     # 停，不在本体可能自动转存时继续。
@@ -5977,6 +6114,7 @@ def chase_fix(params, context=None):
             _save_complete(context, complete)
         except Exception:
             pass
+    dead_links = _load_dead_links(context)
     pool = {}  # (sid,target) -> [候选条目]，多路统一排序
     # 追更记录详细明细：每部剧每个网盘查了多少候选、最新集、跳过原因、积分
     detail = {}
@@ -6035,6 +6173,11 @@ def chase_fix(params, context=None):
             st.setdefault('caps', {}).setdefault(label, set()).add(cap)
             if _reject:
                 _reason(st, _reject)
+                continue
+            if _dead_link_blocked(
+                    dead_links,
+                    cand.get('share_url') or cand.get('url')):
+                _reason(st, '分享已失效，已跳过')
                 continue
             e = info['end']
             _season = _season_key(info['season'])
@@ -6166,6 +6309,9 @@ def chase_fix(params, context=None):
                     if _url_ledger_transferred(pansou_ledger, sid, target, url):
                         _reason(st, '该链接已转存')
                         continue
+                    if _dead_link_blocked(dead_links, url):
+                        _reason(st, '分享已失效，已跳过')
+                        continue
                     sharer = (pref.get('sharer') or '').strip()
                     if sharer and sharer not in (row.get('sharer') or ''):
                         _reason(st, '分享者不符')
@@ -6276,6 +6422,9 @@ def chase_fix(params, context=None):
                         continue
                     if _url_ledger_transferred(juying_ledger, sid, target, url):
                         _reason(st, '该链接已转存')
+                        continue
+                    if _dead_link_blocked(dead_links, url):
+                        _reason(st, '分享已失效，已跳过')
                         continue
                     sharer = (pref.get('sharer') or '').strip()
                     if sharer and sharer not in (row.get('sharer') or ''):
@@ -6504,6 +6653,11 @@ def chase_fix(params, context=None):
                     ep_txt += '（补缺口第%s集）' % '、'.join(
                         str(x) for x in _miss[:10])
             wash_txt = '洗版' if ent['wash'] else ''
+            _ent_url = ent.get('url') or (
+                (ent.get('cand') or {}).get('share_url')
+                or (ent.get('cand') or {}).get('url'))
+            if _dead_link_blocked(dead_links, _ent_url):
+                continue  # 本轮刚拉黑的死链不重复试，顺位试下一条
             if ent['kind'] in ('pansou', 'juying') and \
                     ent.get('url') and _url_ledger_transferred(
                         pansou_ledger if ent['kind'] == 'pansou'
@@ -6563,6 +6717,9 @@ def chase_fix(params, context=None):
                             body)
                 _check_transfer_receipt(r)
             except Exception as exc:
+                if _is_dead_share_error(exc):
+                    _mark_dead_link(context, dead_links,
+                                    _ent_url, exc)
                 if ent['kind'] in ('pansou', 'juying') and ent.get('row'):
                     _record_issue(context, ent['source_label'], sid, exc, title=subs[sid].get('title'),
                                   target=target, entry=ent)
@@ -6975,8 +7132,22 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             _check_transfer_receipt(r)
         except Exception as exc:
             ent['transferred'] = False
-            ent['transfer_state'] = 'failed'
             ent['transfer_reason'] = _issue_reason(exc)
+            if _is_dead_share_error(exc):
+                # 分享已死：拉黑且不再进待转存重试，免得每轮刷屏；
+                # 临时失败（超时/队列满等）仍走下面退避重试。
+                ent['transfer_state'] = 'dead'
+                ent.pop('next_retry_at', None)
+                _mark_dead_link(context, _load_dead_links(context),
+                                url, exc)
+                try:
+                    save_ledger()
+                except Exception:
+                    pass
+                _report(lines, sid, desc
+                        + ' 转存失败，分享已失效不再重试：%s' % exc)
+                return
+            ent['transfer_state'] = 'failed'
             backoff = (300, 900, 1800, 3600)[
                 min(ent['transfer_attempts'] - 1, 3)]
             ent['next_retry_at'] = int(time.time()) + backoff
@@ -7048,7 +7219,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         if not isinstance(_ent, dict) or not _ent.get('share_url') \
                 or _ent.get('transferred') \
                 or _ent.get('unlock_state') not in (None, 'unlocked') \
-                or _ent.get('transfer_state') == 'superseded':
+                or _ent.get('transfer_state') in ('superseded', 'dead'):
             continue
         _slug = _ledger_entry_slug(_key, _ent)
         _sid, _target = _ent.get('subscription_id'), _ent.get('target')
