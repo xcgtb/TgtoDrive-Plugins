@@ -283,6 +283,7 @@ function cardHtml(x) {
     '<span class="cd-more-wrap"><button type="button" class="cd-btn small" data-act="more" data-id="' + x.id + '" aria-label="更多操作">···</button>' +
     '<span class="cd-menu" hidden>' +
     '<button type="button" data-act="toggle" data-id="' + x.id + '">' + (x.finished_stopped || !x.enabled ? '继续追更' : '暂停追更') + '</button>' +
+    '<button type="button" data-act="clear" data-id="' + x.id + '">清除转存记录</button>' +
     '<button type="button" class="danger" data-act="delete" data-id="' + x.id + '">取消订阅</button>' +
     '</span></span></div></div></article>';
 }
@@ -2074,6 +2075,40 @@ function confirmDelete(id) {
   });
 }
 
+function confirmClear(id) {
+  const x = (data.subs || []).find((v) => v.id === id);
+  if (!x) return;
+  modal('清除转存记录', '<p>清除《' + esc(x.title) +
+    '》的全部转存账本（进度/集数/完结/画质/各来源记录，清前自动备份）。' +
+    '网盘和 strm 文件保留，订阅不取消；串剧、季号错乱时用这个，' +
+    '清完点「立即检查」按真实库存重建。</p>',
+    '<button type="button" class="cd-btn" id="clr-cancel">取消</button>' +
+    '<button type="button" class="cd-btn danger" id="clr-ok">确认清除记录</button>');
+  $('#clr-cancel').addEventListener('click', closeModal);
+  $('#clr-ok').addEventListener('click', async (ev) => {
+    if (ev.currentTarget.disabled) return;
+    ev.currentTarget.disabled = true;
+    activeOps++;
+    let cleared = false;
+    try {
+      const r = await call('clear_records', { id: id });
+      closeModal();
+      mutationSeq++;
+      // 本地旧卡进度同步清零，防轻量刷新弱合并把错季进度带回
+      x.targets = (x.targets || []).map((t) => (
+        { provider: t.provider, have_ep: 0, have_season: null,
+          missing_eps: [], waiting_eps: [] }));
+      x.finished_stopped = false; x.finished_confirmed = false;
+      x.pending_finish = false; x.finished_seasons = [];
+      x.pending = 0;
+      cleared = true;
+      TTD.notify(r.message, 'success');
+    } catch (e) { TTD.notify(e.message || '清除失败', 'error'); }
+    finally { activeOps--; }
+    if (cleared) refreshSubs({ force: true });
+  });
+}
+
 function confirmCheck(id) {
   const x = (data.subs || []).find((v) => v.id === id);
   if (!x) return;
@@ -2615,6 +2650,7 @@ $('#cd-main').addEventListener('click', (e) => {
   if (act === 'edit') openEdit(id);
   else if (act === 'check') confirmCheck(id);
   else if (act === 'delete') confirmDelete(id);
+  else if (act === 'clear') confirmClear(id);
   else if (act === 'toggle') toggle(b, id);
 });
 $('#cd-main').addEventListener('keydown', (e) => {

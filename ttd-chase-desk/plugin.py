@@ -1,6 +1,6 @@
 """多路检索，自动补集追新并转存到所选网盘。"""
 
-__version__ = "2.1.7"
+__version__ = "2.1.8"
 import contextlib
 import fcntl
 import logging
@@ -2095,11 +2095,29 @@ def _tmdb_total_counts(detail):
     return total, counts, (counts.get(total) or 0) if total else 0
 
 
+def _suspected_new_season(start, end, last):
+    """疑似 TMDB 未收录真新季：集号重新计数才跳过归一。
+    长篇国漫绝对集数包起始集高（S03E81-110、单集 S03E110
+    起始即 110）或整包跨度大且终点高（S03E01-110），即使
+    终点不超过 TMDB 单季总集数也不是新季重排，必须归一；
+    只有起始集小、跨度小的 S03E01-10 这类才疑似真新季。"""
+    end = _ep_int(end) or 0
+    if not last or not end or end == COMPLETE_UNKNOWN_EP \
+            or end > last:
+        return False
+    start = _ep_int(start) or end
+    if start > 30:
+        return False
+    if end - start >= 30 and end > 60:
+        return False
+    return True
+
+
 def _normalize_season_info(info, detail, guard=True):
     """季号乱标归一化：候选季号超过 TMDB 总季数时归到最后一
     季，集号绝对保留（S03E110 -> S01E110，TMDB 只有 1 季）。
-    护栏：集号不超过最后一季 TMDB 总集数时疑似 TMDB 还没收录
-    的真新季（集号重新计数），跳过不归一，免得并进旧季撞集；
+    护栏：集号重新计数疑似 TMDB 还没收录的真新季才跳过
+    不归一（见 _suspected_new_season），绝对集数包照常归一；
     TMDB 读不到/总季数未知原样返回；真多季（季号不超总季数）
     与跨季包各分段逐段判，不受影响。归一后分段写回 info，
     后续分类/记账/文案都用归一季号，不再被标题文本季号带偏。"""
@@ -2118,8 +2136,8 @@ def _normalize_season_info(info, detail, guard=True):
         season = _season_key(seg.get('season'))
         end = _ep_int(seg.get('end')) or 0
         if season and season > total and not (
-                guard and last and end
-                and end != COMPLETE_UNKNOWN_EP and end <= last):
+                guard and _suspected_new_season(
+                    seg.get('start'), end, last)):
             seg['season'] = season = total
             changed = True
         old = merged.get(season)
@@ -3164,8 +3182,9 @@ def _merge_inventory(context, subs, have, episodes, progress=None,
                     seasons.setdefault(sn, set()).update(es)
             # 库存季号乱标与候选同口径归一：S03E110 文件名在
             # TMDB 只有 1 季时记到 S01，与候选归一记账一致，
-            # 不另建 S03 桶；集号不超最后一季总集数疑似真新季
-            # 保留原季。TMDB 读不到原样。
+            # 不另建 S03 桶；集号重新计数疑似真新季保留原季，
+            # 绝对集数（最小集高/整包跨度大）照常归一。
+            # TMDB 读不到原样。
             if any(sn and sn >= 2 for sn in seasons):
                 _total, _counts, _last = _tmdb_total_counts(
                     _detail_for(
@@ -3177,8 +3196,8 @@ def _merge_inventory(context, subs, have, episodes, progress=None,
                     _mapped = {}
                     for _sn, _eps in seasons.items():
                         _ns = _total if _sn and _sn > _total \
-                            and _eps and (not _last
-                                          or max(_eps) > _last) \
+                            and _eps and not _suspected_new_season(
+                                min(_eps), max(_eps), _last) \
                             else _sn
                         _mapped.setdefault(_ns, set()).update(_eps)
                     seasons = _mapped
@@ -3719,6 +3738,146 @@ def _heal_season_buckets(context, subs_by_id, progress, episodes,
         except Exception:
             pass
     return notes
+
+
+
+def _display_map_over_season(context, subs_by_id, progress,
+                             episodes, complete, stopped,
+                             fetch, memo=None):
+    """卡片显示只读归一：超 TMDB 总季数的旧季桶在内存里
+    合并到最后一季，更新后不用等检查轮自愈卡片就正确；
+    不落盘、不备份，正式自愈仍在检查轮做。TMDB 读不到
+    原样显示。只查有超季桶的订阅，正常订阅零额外请求。"""
+    stores = [progress or {}, episodes or {}, complete or {}]
+    suspect = {str(k[0]) for store in stores for k in store
+               if len(k) == 3 and k[2] and k[2] >= 2}
+    suspect |= {str(k[0]) for k in (stopped or {})
+                if len(k) == 2 and k[1] and k[1] >= 2}
+    for sid_key in suspect:
+        sub = next((v for k, v in (subs_by_id or {}).items()
+                    if str(k) == sid_key), None)
+        if not sub or _is_movie_sub(sub) or fetch is None:
+            continue
+        total, _counts, _last = _tmdb_total_counts(
+            _detail_for(context, sub, fetch, memo))
+        if not total:
+            continue
+        for key in [k for k in progress
+                    if str(k[0]) == sid_key and k[2]
+                    and k[2] > total]:
+            new_key = (key[0], key[1], total)
+            progress[new_key] = max(progress.get(new_key, 0),
+                                    progress.pop(key))
+        for key in [k for k in episodes
+                    if str(k[0]) == sid_key and k[2]
+                    and k[2] > total]:
+            ent = episodes.pop(key) or {}
+            new_key = (key[0], key[1], total)
+            old = episodes.get(new_key)
+            if old is None:
+                episodes[new_key] = ent
+                continue
+            old['eps'] = set(old.get('eps') or []) \
+                | set(ent.get('eps') or [])
+            pending = dict(old.get('pending') or {})
+            for ep, ts in (ent.get('pending') or {}).items():
+                pending[ep] = max(float(ts), pending.get(ep, 0))
+            old['pending'] = pending
+            if old.get('baseline') or ent.get('baseline') \
+                    or 1 in old['eps']:
+                old['baseline'] = True
+                old['floor'] = 0
+            else:
+                old['floor'] = max(old.get('floor') or 0,
+                                   ent.get('floor') or 0)
+        for key in [k for k in complete
+                    if str(k[0]) == sid_key and k[2]
+                    and k[2] > total]:
+            ep = complete.pop(key)
+            new_key = (key[0], key[1], total)
+            if new_key not in complete \
+                    or (ep or 0) > (complete[new_key] or 0):
+                complete[new_key] = ep
+        for key in [k for k in stopped
+                    if str(k[0]) == sid_key and k[1]
+                    and k[1] > total]:
+            ent = stopped.pop(key) or {}
+            new_key = (key[0], total)
+            old = stopped.get(new_key)
+            if old is None:
+                stopped[new_key] = ent
+            else:
+                ep = max(_ep_int(old.get('ep')) or 0,
+                         _ep_int(ent.get('ep')) or 0)
+                stopped[new_key] = {**old, 'ep': ep or None}
+
+
+
+def _clear_sub_records(context, sid):
+    """清除某订阅全部转存账本（串剧/错桶一键清基线）：
+    progress/episodes/complete/quality/stopped 按 sid 清，
+    栖影/盘搜/聚影三路账本按 subscription_id 清，转存
+    待核对按 sid 清；Re0 本体候选无本地账本。清前整份
+    备份账本文件，备份失败不改账本；不删网盘/strm 文件，
+    不清追更历史。清后下次检查靠库存扫描重建真实进度。
+    返回清掉的条目数。"""
+    import json, shutil, time
+    data_dir = Path((context or {}).get('data_dir') or '.')
+    ledger_files = [data_dir / name for name in (
+        'hdhaven_ledger.json', 'pansou_ledger.json',
+        'juying_ledger.json', 'transfer_checks.json')]
+    files = [_progress_path(context), _episodes_path(context),
+             _complete_path(context), _quality_path(context),
+             _stopped_path(context)] + ledger_files
+    existing = [f for f in files if f.exists()]
+    if existing:
+        stamp = time.strftime('%Y%m%d%H%M%S')
+        backup = data_dir / ('clear_records_backup_' + stamp)
+        suffix = 1
+        while backup.exists():
+            suffix += 1
+            backup = data_dir / ('clear_records_backup_%s_%d'
+                                 % (stamp, suffix))
+        backup.mkdir(parents=True)
+        for f in existing:
+            shutil.copy2(f, backup / f.name)
+    removed = 0
+    for load, save in ((_load_progress, _save_progress),
+                       (_load_episodes, _save_episodes),
+                       (_load_complete, _save_complete),
+                       (_load_quality, _save_quality)):
+        store = load(context)
+        keys = [k for k in store if str(k[0]) == str(sid)]
+        if keys:
+            for k in keys:
+                store.pop(k, None)
+            save(context, store)
+            removed += len(keys)
+    stopped = _load_stopped(context)
+    keys = [k for k in stopped if str(k[0]) == str(sid)]
+    if keys:
+        for k in keys:
+            stopped.pop(k, None)
+        _save_stopped(context, stopped)
+        removed += len(keys)
+    for path in ledger_files:
+        try:
+            doc = json.loads(path.read_text(encoding='utf-8'))
+        except Exception:
+            continue
+        if not isinstance(doc, dict):
+            continue
+        field = 'sid' if path.name == 'transfer_checks.json' \
+            else 'subscription_id'
+        keys = [k for k, ent in doc.items()
+                if isinstance(ent, dict)
+                and str(ent.get(field)) == str(sid)]
+        if keys:
+            for k in keys:
+                doc.pop(k, None)
+            _save_json_locked(path, doc)
+            removed += len(keys)
+    return removed
 
 
 def _reactivate_stopped_early(context, subs_by_id, stopped, fetch):
@@ -9477,8 +9636,9 @@ def _list_subs(params, context, light=False):
     def _subs():
         # 接口报错/格式异常直接抛错给页面显示，不吞成「还没有订阅」
         return _rows(_page_req(params, '/api/media/subscriptions'))
-    # 轻量列表先返回账本进度秒开：不拉候选、不扫库存、不查
-    # TMDB；库存对账/下次更新/完结派生走 list_subs_patch 异步补。
+    # 轻量列表先返回账本进度秒开：不拉候选、不扫库存；仅
+    # 有超季旧桶的订阅查 TMDB 总季数做显示归一（缓存优先），
+    # 库存对账/下次更新/完结派生走 list_subs_patch 异步补。
     if not light:
         context = dict(context or {}, _snapshot_start=_snapshot_stamp(context))
     subs = _subs()
@@ -9501,13 +9661,18 @@ def _list_subs(params, context, light=False):
     else:
         subs = _guard_restore_readonly(subs, context)
     _progress0 = _load_progress(context)
-    have, pending = dict(_progress0), {}
     complete = _load_complete(context)
     stopped = _load_stopped(context)
     episodes = _load_episodes(context)
     sub_by_id = {s.get('id'): s for s in subs}
     _list_memo = {}
     _list_fetch = lambda path: _page_req(params, path, timeout=3)
+    # 显示兜底：超季旧桶只读映射归一，更新后没跑检查卡片
+    # 也不再显 S03/S06 错季（正式自愈落盘仍在检查轮）
+    _display_map_over_season(context, sub_by_id, _progress0,
+                             episodes, complete, stopped,
+                             _list_fetch, _list_memo)
+    have, pending = dict(_progress0), {}
     for c in cands:
         sid = c.get('subscription_id')
         cand = c.get('candidate') or {}
@@ -11943,42 +12108,70 @@ def handle_page_action(action, payload, context):
         if sid is not None:
             _verified_snapshot_invalidate(context, sid)
         return result
+    if action == 'clear_records':
+        sid = payload.get('id')
+        if not isinstance(sid, int) or sid <= 0:
+            raise ValueError('订阅编号无效，请刷新页面。')
+        cur = _get_sub(params, sid)
+        if not cur:
+            raise ValueError('订阅不存在，请刷新页面。')
+        lock = _acquire_run_lock(context)
+        if lock is None:
+            raise RuntimeError('后台检查正在运行，请等本轮结束再清除记录')
+        try:
+            removed = _clear_sub_records(context, sid)
+        finally:
+            if lock is not None and lock >= 0:
+                os.close(lock)
+        _verified_snapshot_invalidate(context, sid)
+        return {'id': sid, 'removed': removed,
+                'message': '已清除《%s》的转存记录（清前已备份，'
+                           '网盘文件保留），点立即检查按库存重建'
+                           % (cur.get('title') or '该剧')}
     if action == 'delete_sub':
         sid = payload.get('id')
         if not isinstance(sid, int) or sid <= 0:
             raise ValueError('订阅编号无效，请刷新页面。')
-        # 幂等：连点/重复取消时订阅已不存在，直接报已取消，不报错
-        current = _get_sub(params, sid)
-        if not current:
-            return {'id': sid, 'message': '已取消订阅'}
-        bulk_lock = None
-        if payload.get('finished_only'):
-            bulk_lock = _acquire_run_lock(context)
-            if bulk_lock is None or bulk_lock < 0:
-                raise RuntimeError('后台检查尚未结束，请核对完结状态后再操作')
+        # 取消订阅顺带清该 sid 全部账本防孤儿堆积；与检查轮
+        # 互斥，防运行中轮次把刚清的账写回。幂等：订阅已
+        # 不存在也清孤儿账，直接报已取消不报错。
+        bulk_lock = _acquire_run_lock(context)
+        if bulk_lock is None:
+            raise RuntimeError('后台检查正在运行，请等本轮结束再取消订阅')
         try:
-            if bulk_lock is not None:
-                _check_finished_cancel(params, context, current, payload)
-            _page_req(params, '/api/media/subscriptions/%d' % sid,
-                      method='DELETE')
-        except _HttpError as e:
-            if e.code != 404:
-                raise
-            return {'id': sid, 'message': '已取消订阅'}
+            current = _get_sub(params, sid)
+            if current:
+                if payload.get('finished_only'):
+                    if bulk_lock < 0:
+                        raise RuntimeError(
+                            '后台检查尚未结束，请核对完结状态后再操作')
+                    _check_finished_cancel(
+                        params, context, current, payload)
+                try:
+                    _page_req(
+                        params,
+                        '/api/media/subscriptions/%d' % sid,
+                        method='DELETE')
+                except _HttpError as e:
+                    if e.code != 404:
+                        raise
+                if _get_sub(params, sid):
+                    raise RuntimeError(
+                        '删除后仍能读到该订阅，请刷新确认。')
+            _clear_sub_records(context, sid)
+            try:
+                import json
+                path = _guard_path(context)
+                with _file_lock(path):
+                    doc = _load_guard(context)
+                    if doc['subs'].pop(str(sid), None) is not None:
+                        atomic(path, json.dumps(
+                            doc, ensure_ascii=False).encode(), 0o600)
+            except Exception:
+                pass
         finally:
-            if bulk_lock is not None:
+            if bulk_lock is not None and bulk_lock >= 0:
                 os.close(bulk_lock)
-        if _get_sub(params, sid):
-            raise RuntimeError('删除后仍能读到该订阅，请刷新确认。')
-        try:
-            import json
-            path = _guard_path(context)
-            with _file_lock(path):
-                doc = _load_guard(context)
-                if doc['subs'].pop(str(sid), None) is not None:
-                    atomic(path, json.dumps(doc, ensure_ascii=False).encode(), 0o600)
-        except Exception:
-            pass
         _verified_snapshot_invalidate(context, sid)
         return {'id': sid, 'message': '已取消订阅'}
     if action == 'check_sub':
