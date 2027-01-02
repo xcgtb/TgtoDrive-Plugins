@@ -5,7 +5,7 @@ on:
     branches: [main]
     # 全部插件 + APTV + 手动上传的正式包都只校验不打包；
     # 自动打包见 publish-plugins.yml（仅脚本清单内插件触发）
-    paths: ["ttd-hdhaven/**", "ttd-chase-desk/**", "ttd-juying/**", "ttd-wheel/**", "ttd-share-gate/**", "strm-incremental-sync/**", "tgto-aptv/**", "releases/**", "README.md", "plugins.json", "scripts/**", ".github/workflows/validate-plugins.yml", ".github/workflows/publish-plugins.yml", "ttd-pansou/**"]
+    paths: ["ttd-hdhaven/**", "ttd-chase-desk/**", "ttd-juying/**", "ttd-wheel/**", "ttd-share-gate/**", "strm-incremental-sync/**", "tgto-aptv/**", "releases/**", "README.md", "plugins.json", "scripts/**", ".github/workflows/validate-plugins.yml", ".github/workflows/publish-plugins.yml", "ttd-pansou/**", "ttd-pt/**"]
 permissions:
   contents: read
 jobs:
@@ -28,7 +28,7 @@ jobs:
         run: |
           # 单独收集每个目录，避免不同插件的同名模块互相覆盖。
           # pytest 同时运行函数式用例和 unittest.TestCase。
-          for d in ttd-hdhaven ttd-chase-desk ttd-juying ttd-pansou ttd-wheel ttd-share-gate strm-incremental-sync scripts; do
+          for d in ttd-hdhaven ttd-chase-desk ttd-juying ttd-pansou ttd-wheel ttd-share-gate strm-incremental-sync ttd-pt scripts; do
             echo "== $d/tests =="
             python3 -m pytest -q "$d/tests"
           done

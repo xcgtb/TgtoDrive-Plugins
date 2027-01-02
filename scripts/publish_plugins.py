@@ -1,7 +1,7 @@
 import hashlib, json, os, re, subprocess, sys, zipfile, pathlib, time
 # ttd-chase-desk / ttd-hdhaven 源码只留栖影公开标识 client_id 占位（应用密钥走中转、不进包），
 # 完整包 zip 手动传 releases/，Actions 不打包，避免占位包覆盖完整包。
-PLUGINS=["ttd-juying","ttd-wheel","ttd-share-gate","strm-incremental-sync","ttd-pansou"]
+PLUGINS=["ttd-juying","ttd-wheel","ttd-share-gate","strm-incremental-sync","ttd-pansou","ttd-pt"]
 
 # 市场走 plugins.json 索引（删索引后本体缓存报错不走扫描，2026-12-30 恢复）。
 # releases 只留每插件最新 1 包，旧包自动清；

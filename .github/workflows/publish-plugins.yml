@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     # 栖影和追更仍手动打包，上传完整 ZIP 后自动更新 Release 和市场。
-    paths: ["releases/**","plugins.json","ttd-juying/**","ttd-wheel/**","ttd-share-gate/**","strm-incremental-sync/**","scripts/publish_plugins.py","scripts/validate_plugins.py","scripts/build_market_index.py",".github/workflows/publish-plugins.yml","releases/ttd-hdhaven-v*.zip","releases/ttd-chase-desk-v*.zip","ttd-pansou/**"]
+    paths: ["releases/**","plugins.json","ttd-juying/**","ttd-wheel/**","ttd-share-gate/**","strm-incremental-sync/**","scripts/publish_plugins.py","scripts/validate_plugins.py","scripts/build_market_index.py",".github/workflows/publish-plugins.yml","releases/ttd-hdhaven-v*.zip","releases/ttd-chase-desk-v*.zip","ttd-pansou/**","ttd-pt/**"]
 concurrency:
   group: publish-market-main
   cancel-in-progress: false

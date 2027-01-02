@@ -35,6 +35,7 @@ PLUGINS = [
     "ttd-share-gate",
     "strm-incremental-sync",
     "ttd-wheel",
+    "ttd-pt",
 ]
 CATEGORIES = {
     "ttd-hdhaven": "资源检索",
@@ -44,6 +45,7 @@ CATEGORIES = {
     "ttd-share-gate": "分享整理",
     "strm-incremental-sync": "同步",
     "ttd-wheel": "娱乐",
+    "ttd-pt": "资源检索",
 }
 REQUIREMENTS = {
     "strm-incremental-sync": ["requests>=2.31"],
