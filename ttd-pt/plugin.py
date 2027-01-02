@@ -1,8 +1,10 @@
 import base64, hashlib, html as _html, http.cookiejar, json, os, re, time
 import urllib.error, urllib.parse, urllib.request
-from datetime import datetime
+import ssl, tempfile
+from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
 
-VERSION = "0.1.3"
+VERSION = "0.1.4"
 DEFAULT_PT_BASE = "https://hhanclub.net"
 CATEGORY = "pt"
 FREE_TAG = "pt-free"
@@ -15,7 +17,11 @@ def _params(context):
     return (context or {}).get("params") or {}
 
 def _pt_base(params):
-    return ((params.get("pt_base") or "").strip() or DEFAULT_PT_BASE).rstrip("/")
+    base = ((params.get("pt_base") or "").strip() or DEFAULT_PT_BASE).rstrip("/")
+    url = urllib.parse.urlsplit(base)
+    if url.scheme not in ("https", "http") or not url.hostname or url.username is not None or url.query or url.fragment:
+        raise ValueError("请填写 PT 站点地址，不要包含账号、密码或查询参数")
+    return base
 
 def _qb_base(params):
     return (params.get("qb_url") or "").strip().rstrip("/")
@@ -33,13 +39,13 @@ def _strip_tags(s):
     return re.sub(r"\s+", " ", _html.unescape(s)).strip()
 
 def _size_bytes(text):
-    m = re.search(r"(\d+(?:\.\d+)?)\s*(TB|GB|MB|KB|T|G|M)(?![A-Za-z])", text or "", re.I)
+    m = re.search(r"(\d+(?:\.\d+)?)\s*([TGKM]i?B|T|G|M)(?![A-Za-z])", text or "", re.I)
     if not m:
         return "", 0
     num, unit = float(m.group(1)), m.group(2).upper()
     unit = {"T": "TB", "G": "GB", "M": "MB"}.get(unit, unit)
-    mult = {"TB": 1024 ** 4, "GB": 1024 ** 3, "MB": 1024 ** 2, "KB": 1024}[unit]
-    return "%g %s" % (num, unit), int(num * mult)
+    mult = {"TB": 1024 ** 4, "GB": 1024 ** 3, "MB": 1024 ** 2, "KB": 1024}[unit.replace("I", "")]
+    return "%g %s" % (num, unit.replace("I", "i")), int(num * mult)
 
 def _fmt_speed(n):
     n = float(n or 0)
@@ -50,79 +56,140 @@ def _fmt_speed(n):
 
 # ---------- NexusPHP 解析 ----------
 
-_FREE_RE = re.compile(
-    r"pro_free|class=[\"'][^\"']*\bfree\b|alt=[\"']Free|>\s*免费\s*<|"
-    r"免费(?:种|下载)|Free\s*leech|2X\s*Free", re.I)
+_FREE_BADGE = re.compile(
+    r"(?:pro_)?(?:free(?:2up|leech)?|twoupfree|2x\s*free)|免费(?:种|下载)?|2x免费", re.I)
 _FREE_UNTIL_RE = re.compile(
-    r"(?:免费(?:至|到期|截止|结束)?|Free\s+until|free\s+until)\s*[:：]?\s*"
-    r"(\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?)")
-_FREE_LEFT_RE = re.compile(r"剩余\s*([0-9]+\s*(?:天|时|小时|分)[0-9天时分秒\s]*)")
+    r"(?:免费(?:至|到期|截止|结束)?|free\s+until)\s*[:：]?\s*"
+    r"(\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?)", re.I)
+_FREE_LEFT_RE = re.compile(r"剩余\s*((?:\d+\s*(?:天|小时|时|分钟|分|秒)\s*)+)")
+_SITE_TZ = timezone(timedelta(hours=8))
 
-def is_free(item):
-    return bool((item or {}).get("free"))
+
+def is_free(item, now=None):
+    """无时区的站内日期按北京时间解析。相对倒计时从本次查询起算。"""
+    if not item or not item.get("free"):
+        return False
+    limit = item.get("free_until") or ""
+    if not limit:
+        return True
+    now = time.time() if now is None else now
+    if limit.startswith("剩余"):
+        seconds = {"天": 86400, "小时": 3600, "时": 3600, "分钟": 60, "分": 60, "秒": 1}
+        duration = sum(int(n) * seconds[u] for n, u in
+                       re.findall(r"(\d+)\s*(天|小时|时|分钟|分|秒)", limit))
+        return now < item.get("checked_at", now) + duration
+    fmt = ("%Y-%m-%d", "%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S")[limit.count(":")]
+    try:
+        end = datetime.strptime(limit.replace("/", "-"), fmt).replace(tzinfo=_SITE_TZ)
+        return now < end.timestamp()
+    except ValueError:
+        return False
+
+
+class _Listing(HTMLParser):
+    """保留嵌套标题表外层的大小和做种列。只配对同一行同一 ID 的详情与下载。"""
+    def __init__(self):
+        super().__init__()
+        self.rows = []
+        self.stack = []
+        self.anchor = None
+
+    def handle_starttag(self, tag, attributes):
+        attrs = dict(attributes)
+        if tag == "tr":
+            self.stack.append({"ids": set(), "titles": {}, "cells": [], "badges": []})
+        if not self.stack:
+            return
+        row = self.stack[-1]
+        if tag == "td":
+            row["cells"].append([])
+        if tag == "a":
+            link = (attrs.get("href") or "").split("#", 1)[0]
+            path, _, query = link.partition("?")
+            kind = path.rsplit("/", 1)[-1].lower()
+            tid = urllib.parse.parse_qs(query).get("id", [""])[0]
+            if tid.isdecimal():
+                if kind == "download.php":
+                    row["ids"].add(tid)
+                if kind == "details.php":
+                    self.anchor = (tid, attrs.get("title") or "", [])
+        if self.anchor is None and tag in ("img", "span", "font", "b", "strong", "i"):
+            row["badges"].extend((attrs.get("class") or "").split())
+            row["badges"].extend((attrs.get("alt") or "", attrs.get("title") or ""))
+
+    def handle_data(self, data):
+        if not self.stack or not data.strip():
+            return
+        row = self.stack[-1]
+        if row["cells"]:
+            row["cells"][-1].append(data.strip())
+        if self.anchor is not None:
+            self.anchor[2].append(data)
+        elif re.match(r"^(?:免费|剩余|free|2x)", data.strip(), re.I):
+            row["badges"].append(data.strip())
+
+    def handle_endtag(self, tag):
+        if not self.stack:
+            return
+        row = self.stack[-1]
+        if tag == "a" and self.anchor:
+            tid, title, text = self.anchor
+            title = " ".join((title.strip() or "".join(text)).split())
+            if title:
+                row["titles"].setdefault(tid, title)
+            self.anchor = None
+        if tag != "tr":
+            return
+        self.anchor = None
+        self.stack.pop()
+        if self.stack:
+            outer = self.stack[-1]
+            outer["ids"].update(row["ids"])
+            outer["titles"].update(row["titles"])
+            outer["badges"].extend(row["badges"])
+        if len(row["ids"]) == 1:
+            tid = next(iter(row["ids"]))
+            if tid in row["titles"]:
+                self.rows.append((tid, row["titles"][tid], row["badges"],
+                                  [" ".join(c) for c in row["cells"]]))
+
 
 def parse_nexusphp(page_html, base):
-    """解析 NexusPHP torrents.php 列表：标题/大小/做种/下载/免费/到期/id。"""
     base = (base or DEFAULT_PT_BASE).rstrip("/")
-    items, seen = [], set()
-    rows = re.findall(r"(?is)<tr[^>]*>(.*?)</tr>", page_html or "")
-    if not rows:
-        rows = [page_html or ""]
-    for row in rows:
-        dm = re.search(r"download\.php\?id=(\d+)", row)
-        if not dm:
-            continue
-        tid = dm.group(1)
-        if tid in seen:
-            continue
-        title = ""
-        tm = re.search(r"(?is)<a[^>]+href=[\"'][^\"']*details\.php\?id=%s[^\"']*[\"'][^>]*"
-                       r"(?:title=[\"']([^\"']+)[\"'])?[^>]*>(.*?)</a>" % tid, row)
-        if tm:
-            title = _strip_tags(tm.group(1) or tm.group(2))
-        if not title:
-            tm2 = re.search(r"(?is)title=[\"']([^\"']{4,})[\"']", row)
-            title = _strip_tags(tm2.group(1)) if tm2 else ""
-        if not title:
-            continue
-        seen.add(tid)
-        cells = [_strip_tags(c) for c in re.findall(r"(?is)<td[^>]*>(.*?)</td>", row)]
+    parser = _Listing()
+    parser.feed(page_html or "")
+    parser.close()
+    items = {}
+    for tid, title, badges, cells in parser.rows:
         size, size_b, size_idx = "", 0, -1
         for i, c in enumerate(cells):
             s, b = _size_bytes(c)
-            if s and re.fullmatch(r"[\d.]+\s*(?:TB|GB|MB|KB|T|G|M)", c.strip(), re.I):
+            if s and re.fullmatch(r"[\d.]+\s*(?:[TGKM]i?B|T|G|M)", c.strip(), re.I):
                 size, size_b, size_idx = s, b, i
                 break
-        if not size:
-            size, size_b = _size_bytes(_strip_tags(row))
+        if tid in items and (items[tid]["size"] or not size):
+            continue
         nums = []
         if size_idx >= 0:
             for c in cells[size_idx + 1:]:
                 m = re.fullmatch(r"(\d[\d,]*)", c.strip())
                 nums.append(int(m.group(1).replace(",", "")) if m else None)
-        seeders = next((n for n in nums if n is not None), 0)
-        rest = [n for n in nums[nums.index(seeders) + 1:] if n is not None] \
-            if seeders in nums else []
-        leechers = rest[0] if rest else 0
-        free = bool(_FREE_RE.search(row))
-        free_until = ""
-        if free:
-            um = _FREE_UNTIL_RE.search(_html.unescape(row)) or \
-                _FREE_UNTIL_RE.search(_strip_tags(row))
-            if um:
-                free_until = um.group(1).strip()
-            else:
-                lm = _FREE_LEFT_RE.search(_strip_tags(row))
-                if lm:
-                    free_until = "剩余" + lm.group(1).strip()
-        items.append({
+        seeders = (nums[0] or 0) if nums else 0
+        leechers = (nums[1] or 0) if len(nums) > 1 else 0
+        promotion = " ".join(badges)
+        until = _FREE_UNTIL_RE.search(promotion)
+        left = _FREE_LEFT_RE.search(promotion)
+        free = bool(until) or any(_FREE_BADGE.fullmatch(b.strip()) for b in badges)
+        free_until = (until.group(1) if until else
+                      "剩余" + left.group(1).strip() if free and left else "")
+        items[tid] = {
             "id": tid, "title": title[:500], "size": size, "size_bytes": size_b,
             "seeders": seeders, "leechers": leechers, "free": free,
             "free_until": free_until,
             "download_url": base + "/download.php?id=" + tid,
             "detail_url": base + "/details.php?id=" + tid,
-        })
-    return items
+        }
+    return list(items.values())
 
 def sort_items(items, free_first=True):
     def key(it):
@@ -135,10 +202,10 @@ def parse_userdetails(page_html):
     text = _strip_tags(page_html)
     out = {}
     for field, pats in (
-        ("uploaded", [r"上传量\s*[:：]?\s*([\d.]+\s*(?:TB|GB|MB))",
-                      r"Uploaded\s*[:：]?\s*([\d.]+\s*(?:TB|GB|MB))"]),
-        ("downloaded", [r"下载量\s*[:：]?\s*([\d.]+\s*(?:TB|GB|MB))",
-                        r"Downloaded\s*[:：]?\s*([\d.]+\s*(?:TB|GB|MB))"]),
+        ("uploaded", [r"上传量\s*[:：]?\s*([\d.]+\s*(?:[TGM]i?B))",
+                      r"Uploaded\s*[:：]?\s*([\d.]+\s*(?:[TGM]i?B))"]),
+        ("downloaded", [r"下载量\s*[:：]?\s*([\d.]+\s*(?:[TGM]i?B))",
+                        r"Downloaded\s*[:：]?\s*([\d.]+\s*(?:[TGM]i?B))"]),
         ("ratio", [r"分享率\s*[:：]?\s*([\d.]+|∞|Inf)",
                    r"Ratio\s*[:：]?\s*([\d.]+|∞|Inf)"]),
         ("bonus", [r"(?:憨豆|魔力值?|Bonus)\s*[:：]?\s*([\d,]+\.?\d*)"]),
@@ -177,14 +244,16 @@ def _bdecode(data, i=0):
 def torrent_info(data):
     """返回 (种子名, infohash)；解析不了返回 ('', '')。"""
     try:
-        meta, _ = _bdecode(data)
-        info = meta.get(b"info") or {}
-        name = info.get(b"name.utf-8") or info.get(b"name") or b""
-        if isinstance(name, bytes):
-            name = name.decode("utf-8", "replace")
-        idx = data.find(b"4:info")
-        _, end = _bdecode(data, idx + 6)
-        return name, hashlib.sha1(data[idx + 6:end]).hexdigest()
+        if not data.startswith(b"d"):
+            return "", ""
+        pos = 1
+        while data[pos:pos + 1] != b"e":
+            key, start = _bdecode(data, pos)
+            value, pos = _bdecode(data, start)
+            if key == b"info":
+                name = value.get(b"name.utf-8") or value.get(b"name") or b""
+                return name.decode("utf-8", "replace"), hashlib.sha1(data[start:pos]).hexdigest()
+        return "", ""
     except Exception:
         return "", ""
 
@@ -197,17 +266,28 @@ def torrent_name_matches(torrent_name, expected_title):
     if not name_n or not (expected_title or "").strip():
         return False
     title = expected_title.strip()
-    cjk = re.findall(r"[\u4e00-\u9fff]{2,}", title)
-    for chunk in cjk:
-        if chunk in torrent_name or _norm(chunk) in name_n:
-            return True
-    tokens = [t.lower() for t in re.findall(r"[A-Za-z][A-Za-z0-9]{2,}|\d{4}", title)
-              if t.lower() not in ("the", "and", "1080p", "2160p", "720p",
-                                   "bluray", "web", "dl", "hdtv", "remux")]
-    if not tokens:
-        return bool(cjk) and False
-    hit = sum(1 for t in tokens if t in name_n)
-    return hit >= max(1, (len(tokens) + 1) // 2)
+    for pattern in (r"(?<!\d)((?:19|20)\d{2})(?!\d|[pi]\b)",
+                    r"(?<![a-z])s(\d{1,2})(?!\d)", r"s\d{1,2}e(\d{1,4})(?!\d)"):
+        a, b = (re.search(pattern, s, re.I) for s in (title, torrent_name))
+        if a and b and int(a[1]) != int(b[1]):
+            return False
+    # 年份、分辨率、编码和集号本身不能作为片名证据。
+    strip = r"\b(?:s\d{1,2}(?:e\d+)?|e\d+|(?:19|20)\d{2}|\d{3,4}[pi]|[48]k|web(?:[ .-]?dl)?|hdtv|blu[ .-]?ray|remux|hdr\d*|hevc|[hx]26[45]|aac|dts|atmos|dv|ddp\d*)\b"
+    cleaned = re.sub(strip, " ", title.replace("_", " "), flags=re.I)
+    chunks = re.findall(r"[\u4e00-\u9fff][\u4e00-\u9fff\d]*", cleaned)
+    chunks = [c for c in chunks if c not in {"电影", "剧集", "电视剧", "动漫", "高清", "中字", "国语", "国粤双语", "简繁字幕"}]
+    if chunks and re.search(re.escape(_norm(chunks[0])) + r"(?!\d)",
+                            _norm(re.sub(strip, " ", torrent_name.replace("_", " "), flags=re.I))):
+        return True
+    tokens = re.findall(r"[a-z][a-z0-9]*", cleaned.lower())
+    if chunks and not re.search(r"[a-z]{2}", " ".join(tokens)):
+        return False
+    words = set(re.findall(r"[a-z][a-z0-9]*", torrent_name.lower()))
+    if tokens and tokens[0] == "the" and len(tokens) > 1:
+        tokens.pop(0)
+    if tokens and all(word in words for word in tokens[:3]):
+        return True
+    return not tokens and not chunks and _norm(title) == name_n
 
 # ---------- qBittorrent WebUI API ----------
 
@@ -257,8 +337,8 @@ class QB:
                  "password": self.params.get("qb_password") or ""}).encode()
             out = self._req("/api/v2/auth/login", data=body, headers={
                 "Content-Type": "application/x-www-form-urlencoded"})
-            # qB 5.x 登录成功返回 204 空响应，旧版返回 Ok.；只有 Fails. 才算失败
-            if b"Fails" in out:
+            # qB 5.x 登录成功返回 204 空响应，旧版返回 Ok.
+            if out.strip().lower() not in (b"", b"ok.", b"ok"):
                 raise ValueError("qB 登录失败，核对用户名/密码")
         self._logged = True
 
@@ -278,6 +358,12 @@ class QB:
 
     def torrents(self):
         return self.get_json("/api/v2/torrents/info")
+
+    def contains(self, infohash):
+        rows = self.get_json("/api/v2/torrents/info?hashes=" + infohash)
+        if not isinstance(rows, list):
+            raise ValueError("qB 任务列表格式异常")
+        return any(t.get("hash", "").lower() == infohash.lower() for t in rows)
 
     def set_listen_port(self, port):
         self.login()
@@ -312,18 +398,26 @@ def guard_port(params, qb=None):
     target = params.get("listen_port_guard", 51413)
     try:
         target = int(target)
-    except Exception:
-        target = 51413
+    except (TypeError, ValueError):
+        target = 0
     qb = qb or _qb(params)
     current = (qb.preferences() or {}).get("listen_port")
     fix = port_guard_decision(current, target)
     if fix is not None:
         qb.set_listen_port(fix)
+        actual = (qb.preferences() or {}).get("listen_port")
+        if str(actual) != str(fix):
+            return {"current": actual, "target": target, "fixed": False,
+                    "message": "端口尚未确认改回 %s，请检查 qB 设置" % fix}
         return {"current": current, "target": target, "fixed": True,
                 "message": "做种端口 %s 偏离，已改回 %s" % (current, fix)}
-    return {"current": current, "target": target, "fixed": False,
-            "message": "做种端口 %s 正常" % current if target > 0
-                       else "端口守卫已关闭"}
+    if not 0 < target <= 65535:
+        message = "端口守卫已关闭" if not target else "端口守卫配置无效"
+    elif str(current) != str(target):
+        message = "无法确认 qB 监听端口"
+    else:
+        message = "做种端口 %s 正常" % current
+    return {"current": current, "target": target, "fixed": False, "message": message}
 
 # ---------- PT 请求 / 账号密码登录 ----------
 
@@ -335,7 +429,9 @@ def _pt_configured(params, context=None):
 
 def _cached_cookie(params, context=None):
     state = _load_state(context)
-    if state.get("pt_cookie_base") == _pt_base(params):
+    user = (params.get("pt_username") or "").strip()
+    if (user and state.get("pt_cookie_user") == user
+            and state.get("pt_cookie_base") == _pt_base(params)):
         return (state.get("pt_cookie_cache") or "").strip()
     return ""
 
@@ -346,19 +442,23 @@ def _pt_cookie(params, context=None):
 def _pt_get(params, path, timeout=20, context=None):
     cookie = _pt_cookie(params, context)
     headers = {"User-Agent": UA}
-    if cookie:
-        headers["Cookie"] = cookie
     req = urllib.request.Request(_pt_base(params) + path, headers=headers)
-    last = None
-    for attempt in range(3):
+    if cookie:
+        req.add_unredirected_header("Cookie", cookie)
+    # 下载链接可能计入站点记录，只发送一次。只对临时网络故障重试。
+    attempts = 1 if path.startswith("/download.php") else 3
+    deadline = time.monotonic() + timeout
+    for attempt in range(attempts):
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with urllib.request.urlopen(req, timeout=max(0.1, deadline - time.monotonic())) as r:
                 return r.read(), r.headers.get_content_type()
-        except Exception as e:
-            last = e
-            if attempt < 2:
-                time.sleep(0.6)
-    raise last
+        except OSError as e:
+            if (isinstance(e, urllib.error.HTTPError) and e.code not in (502, 503, 504)
+                    or isinstance(getattr(e, "reason", e), ssl.SSLCertVerificationError)
+                    or attempt + 1 == attempts or deadline - time.monotonic() <= 1):
+                raise
+            time.sleep(0.6)
+
 
 def parse_login_form(page_html):
     """解析 NexusPHP login.php：是否要图形验证码 + imagehash。"""
@@ -385,6 +485,7 @@ def _pt_login(params, context=None, imagestring="", imagehash=""):
     base = _pt_base(params)
     jar = http.cookiejar.CookieJar()
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    supplied_hash = bool(imagehash)
     if not imagehash:
         req = urllib.request.Request(base + "/login.php",
                                      headers={"User-Agent": UA})
@@ -399,40 +500,50 @@ def _pt_login(params, context=None, imagestring="", imagehash=""):
     req = urllib.request.Request(base + "/takelogin.php", data=body, headers={
         "User-Agent": UA, "Referer": base + "/login.php",
         "Content-Type": "application/x-www-form-urlencoded"})
+    if supplied_hash:
+        challenge = _load_state(context).get("captcha_session") or {}
+        if (challenge.get("base") == base and challenge.get("user") == user
+                and challenge.get("hash") == imagehash and challenge.get("cookie")):
+            if time.time() >= challenge["expires"]:
+                raise ValueError("验证码已过期，请重新获取")
+            req.add_unredirected_header("Cookie", challenge["cookie"])
     with opener.open(req, timeout=20) as r:
         page = r.read().decode("utf-8", "replace")
-    cookie = "; ".join("%s=%s" % (c.name, c.value) for c in jar)
-    if "c_secure_uid" not in cookie:
+    if not any(c.name == "c_secure_uid" and c.value for c in jar):
         if "imagestring" in page or "验证码" in page:
             raise ValueError("验证码不对或已过期，重新获取验证码再登录")
         raise ValueError("PT 登录失败，核对用户名/密码（开了两步验证的站请改用 Cookie）")
     try:
-        req = urllib.request.Request(base + "/index.php",
-                                     headers={"User-Agent": UA, "Cookie": cookie})
-        with urllib.request.urlopen(req, timeout=15) as r:
+        req = urllib.request.Request(base + "/index.php", headers={"User-Agent": UA})
+        with opener.open(req, timeout=15) as r:
             home = r.read().decode("utf-8", "replace")
         if _is_login_page(home):
             raise ValueError("PT 登录未生效（站点没认登录态），重新获取验证码再登录")
     except ValueError:
         raise
     except Exception:
-        pass  # 网络抖动时不误判，搜索时还会再验
+        raise ValueError("站点未能确认登录状态，请稍后重新登录") from None
+    req = urllib.request.Request(base + "/torrents.php")
+    jar.add_cookie_header(req)
+    cookie = req.get_header("Cookie") or ""
+    if "c_secure_uid=" not in cookie:
+        raise ValueError("站点未返回有效的登录状态，请重新登录")
     state = _load_state(context)
+    state.pop("captcha_session", None)
     state["pt_cookie_cache"] = cookie
     state["pt_cookie_base"] = base
+    state["pt_cookie_user"] = user
     state["pt_login_at"] = datetime.now().isoformat(timespec="seconds")
     _save_state(context, state)
-    try:
-        os.chmod(_state_path(context), 0o600)
-    except Exception:
-        pass
     return cookie
 
-def _pt_captcha(params):
+def _pt_captcha(params, context=None):
     """取登录验证码图（base64 data URI）给侧边栏显示，不落盘。"""
     base = _pt_base(params)
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
     req = urllib.request.Request(base + "/login.php", headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=20) as r:
+    with opener.open(req, timeout=20) as r:
         form = parse_login_form(r.read().decode("utf-8", "replace"))
     if not form["need_captcha"]:
         return {"need_captcha": False, "imagehash": "", "image": ""}
@@ -440,8 +551,20 @@ def _pt_captcha(params):
            + urllib.parse.quote(form["imagehash"]) + "&secret=")
     req = urllib.request.Request(url, headers={"User-Agent": UA,
                                                "Referer": base + "/login.php"})
-    with urllib.request.urlopen(req, timeout=20) as r:
+    with opener.open(req, timeout=20) as r:
         raw, ctype = r.read(), r.headers.get_content_type() or "image/png"
+    if not ctype.startswith("image/") or not raw:
+        raise ValueError("站点未返回验证码图片，请检查站点地址或改用 Cookie")
+    # 部分站点将验证码绑定到登录页会话，仅在同站、同账号、同图登录时复用。
+    target = urllib.request.Request(base + "/takelogin.php")
+    jar.add_cookie_header(target)
+    state = _load_state(context)
+    state["captcha_session"] = {
+        "base": base, "user": (params.get("pt_username") or "").strip(),
+        "hash": form["imagehash"], "expires": time.time() + 300,
+        "cookie": target.get_header("Cookie") or "",
+    }
+    _save_state(context, state)
     return {"need_captcha": True, "imagehash": form["imagehash"],
             "image": "data:%s;base64,%s" % (ctype, base64.b64encode(raw).decode())}
 
@@ -467,12 +590,17 @@ def pt_search(params, kw, context=None):
         if _is_login_page(page):
             raise ValueError("PT 登录态失效，打开侧边栏「PT资源」重新登录")
     items = parse_nexusphp(page, _pt_base(params))
+    now = time.time()
+    for item in items:
+        item["checked_at"] = now
+        item["free"] = is_free(item, now)
     return sort_items(items, _truthy(params.get("free_first"), True))
 
 def _remark(it):
     bits = ["PT"]
-    bits.append("免费" + (("至 " + it["free_until"]) if it.get("free_until") else "")
-                if it.get("free") else "非免费")
+    limit = it.get("free_until") or ""
+    bits.append(("免费" + ((" · " if limit.startswith("剩余") else "至 ") + limit
+                          if limit else "")) if it.get("free") else "非免费")
     if it.get("seeders") is not None:
         bits.append("做种 %s" % it["seeders"])
     return " · ".join(bits)
@@ -493,19 +621,37 @@ def _load_state(context):
         return {}
 
 def _save_state(context, state):
+    path = _state_path(context)
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    f = tempfile.NamedTemporaryFile(mode="w", dir=directory, encoding="utf-8", delete=False)
     try:
-        with open(_state_path(context), "w", encoding="utf-8") as f:
+        with f:
             json.dump(state, f, ensure_ascii=False)
-    except Exception:
-        pass
+        os.replace(f.name, path)
+    finally:
+        if os.path.exists(f.name):
+            os.unlink(f.name)
+
+
+def _tags(t):
+    return {tag.strip() for tag in (t.get("tags") or "").split(",")}
+
+
+def _seeding(t):
+    return t.get("state") in ("uploading", "stalledUP", "forcedUP")
+
 
 def _pending_completed(torrents, state):
-    marked = set(state.get("uploaded") or [])
+    marked = {h.lower() for h in state.get("uploaded") or []}
     out = []
     for t in torrents or []:
-        if float(t.get("progress") or 0) >= 1.0 and \
-                (t.get("hash") or "") not in marked and \
-                UPLOADED_TAG not in (t.get("tags") or ""):
+        tags = _tags(t)
+        key = (t.get("hash") or "").lower()
+        if t.get("category") != CATEGORY and not tags.intersection({CATEGORY, FREE_TAG}):
+            continue
+        if key and key not in marked and UPLOADED_TAG not in tags and float(t.get("progress") or 0) >= 1:
+            marked.add(key)
             out.append({"hash": t.get("hash") or "", "name": t.get("name") or "",
                         "size": t.get("size") or 0,
                         "save_path": t.get("save_path") or "",
@@ -533,7 +679,10 @@ def run(params, context):
     state["port_guard"] = guard
     if params.get("target_115_dir"):
         state["target_115_dir"] = params["target_115_dir"]
-    _save_state(context, state)
+    try:
+        _save_state(context, state)
+    except OSError:
+        return "PT资源：无法保存待秒传清单，请检查数据目录权限和剩余空间"
     return ("PT资源：%s；种子 %d 个，已完成待秒传 %d 个（待上传确认，"
             "不自动上传、不删本地）。" % (guard["message"], len(torrents), len(pending)))
 
@@ -561,7 +710,6 @@ def _status(params, context=None):
     return {
         "version": VERSION,
         "qb_configured": bool(_qb_base(params)),
-        "qb_url": _qb_base(params),
         "qb_password_saved": bool((params.get("qb_password") or "").strip()),
         "pt_base": _pt_base(params),
         "cookie_saved": bool((params.get("pt_cookie") or "").strip()),
@@ -587,20 +735,17 @@ def _panel(params, context):
             "torrent_count": len(torrents),
             "dl_speed": _fmt_speed(sum(t.get("dlspeed") or 0 for t in torrents)),
             "up_speed": _fmt_speed(sum(t.get("upspeed") or 0 for t in torrents)),
-            "seeding_count": sum(1 for t in torrents if (t.get("state") or "")
-                                 in ("uploading", "stalledUP", "forcedUP", "queuedUP")),
-            "free_seed_count": sum(1 for t in torrents
-                                   if FREE_TAG in (t.get("tags") or "")
-                                   and float(t.get("progress") or 0) >= 1.0),
+            "seeding_count": sum(1 for t in torrents if _seeding(t)),
+            "free_seed_count": sum(1 for t in torrents if _seeding(t) and FREE_TAG in _tags(t)),
             "listen_port": prefs.get("listen_port"),
-            "port_ok": port_guard_decision(prefs.get("listen_port"), target) is None,
+            "port_ok": str(prefs.get("listen_port")) == str(target),
             "pending_upload": _pending_completed(torrents, _load_state(context)),
         })
     except Exception as e:
         out["qb_error"] = str(e)[:200]
-    if not _pt_configured(params, context):
+    if not (out["status"]["cookie_saved"] or out["status"]["cookie_cached"]):
         out["account"] = {"configured": False,
-                          "message": "未登录：填 PT 用户名/密码后侧边栏输验证码登录"}
+                          "message": "请在下方登录，或在设置中填写 PT Cookie"}
     else:
         try:
             raw, _ = _pt_get(params, "/userdetails.php", timeout=8, context=context)
@@ -619,20 +764,27 @@ def _add(params, payload, context):
     if not tid.isdigit() or not title:
         return {"error": "种子信息不完整，重新搜索再加入"}
     only_free = _truthy(params.get("only_free"), True)
-    free = bool(payload.get("free"))
-    if only_free:
-        # 不信前端传的免费标记：回站内核实该 id 当前是否免费
+    if payload.get("pt_base") and payload["pt_base"] != _pt_base(params):
+        return {"error": "PT 站点已切换，请重新搜索"}
+    hit = None
+    if only_free or _truthy(payload.get("free"), False):
+        # 使用原搜索词和本次实例的登录缓存，不从长标题截取第一段反查。
+        kw = (payload.get("kw") or "").strip()[:120] or re.split(r"[\s\[\(]", title)[0] or title
         try:
-            kw = re.split(r"[\s\[\(]", title)[0] or title
-            found = {it["id"]: it for it in pt_search(params, kw)}
+            hit = next((it for it in pt_search(params, kw, context) if it["id"] == tid), None)
         except Exception as e:
             return {"error": "无法核实免费状态，未加入：%s" % str(e)[:140]}
-        hit = found.get(tid)
         if hit is None:
-            return {"error": "站内未核实到该种子（可能已下架/免费结束），未加入"}
-        free = bool(hit.get("free"))
-        if not free:
-            return {"error": "只下免费已开启：该种子非免费，未加入"}
+            return {"error": "站内未核实到该种子，请重新搜索"}
+        if not is_free(hit):
+            return {"error": "该种子非免费或优惠到期，未加入，请重新搜索"}
+        if _norm(hit["title"]) != _norm(title):
+            return {"error": "站内种子标题已变化，请重新搜索确认"}
+    try:
+        qb = _qb(params)
+        qb.login()
+    except Exception as e:
+        return {"error": "qB 未就绪，未下载种子：" + str(e)[:140]}
     try:
         data, _ = _pt_get(params, "/download.php?id=" + tid, timeout=30, context=context)
     except Exception as e:
@@ -643,17 +795,28 @@ def _add(params, payload, context):
     if not torrent_name_matches(name, title):
         return {"error": "种子名与目标不符（防 ID 错位），未加入：%s" % name[:120]}
     try:
-        qb = _qb(params)
-        for t in qb.torrents():
-            if (t.get("hash") or "").lower() == infohash.lower():
-                return {"ok": True, "already": True,
-                        "message": "qB 里已有该种子，不重复加：%s" % name[:100]}
-        fields = build_qb_add_fields(params, free=free)
+        if qb.contains(infohash):
+            return {"ok": True, "already": True, "message": "qB 已有该种子，不重复加入"}
+    except Exception:
+        return {"error": "qB 任务查重失败，未提交，请检查 qB 连接"}
+    free = is_free(hit)
+    if hit and not free:
+        return {"error": "免费时间已过，未加入"}
+    fields = build_qb_add_fields(params, free=free)
+    try:
         resp = qb.add_torrent_file(data, tid + ".torrent", fields)
-    except Exception as e:
-        return {"error": "加入 qB 失败：%s" % str(e)[:160]}
-    if resp and "Ok" not in resp and "Fails" in resp:
-        return {"error": "qB 返回：%s" % resp[:120]}
+    except Exception:
+        resp = ""
+    if (resp or "").strip().lower() not in ("ok", "ok."):
+        if (resp or "").strip().lower() in ("fails", "fails."):
+            return {"error": "qB 拒绝加入，请检查种子、分类和下载路径"}
+        # 响应丢失或代理返回了网页，只读回查，不重发写请求。
+        try:
+            confirmed = qb.contains(infohash)
+        except Exception:
+            confirmed = False
+        if not confirmed:
+            return {"error": "未确认加入结果，请先在 qB 查看任务，避免重复提交", "uncertain": True}
     return {"ok": True, "hash": infohash,
             "message": "已加入 qB（分类 %s%s）：%s"
                        % (CATEGORY, "，免费种" if free else "", name[:100])}
@@ -663,9 +826,11 @@ def handle_page_action(action, payload, context):
     params = _params(context)
     if action == "status":
         return _status(params, context)
+    if action in ("captcha", "login") and (params.get("pt_cookie") or "").strip():
+        return {"error": "手填 Cookie 优先，如需账号登录请先在设置中清空 Cookie"}
     if action == "captcha":
         try:
-            return _pt_captcha(params)
+            return _pt_captcha(params, context)
         except Exception as e:
             return {"error": "取验证码失败：%s" % str(e)[:140]}
     if action == "login":

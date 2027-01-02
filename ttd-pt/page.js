@@ -8,7 +8,7 @@
   function call(action, payload) {
     function run() {
       return TTD.call(action, payload).catch(function (e) {
-        if (/正在运行|409/.test(e.message || '')) {
+        if (['panel', 'search', 'status'].includes(action) && /正在运行|409/.test(e.message || '')) {
           return new Promise(function (res) { setTimeout(res, 1600); })
             .then(function () { return TTD.call(action, payload); });
         }
@@ -19,48 +19,57 @@
     return chain;
   }
   function esc(s) { var d = document.createElement('div'); d.textContent = s == null ? '' : s; return d.innerHTML; }
+  function get(id) { return root.querySelector('#pt-' + id); }
+  var refresh = get('refresh'), login = get('login'), account = get('account');
   function renderNote(st) {
     if (!st || typeof st.cookie_saved !== 'boolean') return;
-    note.textContent = 'PT账号：' + (st.pt_login_saved ? '已保存 ✓' : '未填') +
-      ' · 登录态：' + (st.cookie_cached ? '已缓存 ✓' : '未登录') +
-      ' · Cookie：' + (st.cookie_saved ? '已保存 ✓' : '未填') +
-      ' · qB 密码：' + (st.qb_password_saved ? '已保存 ✓' : '未填') +
-      ' · RSS：' + (st.rss_saved ? '已保存 ✓' : '未填') +
-      ' · 站点：' + (st.pt_base || '') +
-      ' · 只下免费：' + (st.only_free ? '开' : '关') +
-      '（在右上角设置改，密钥不回显）';
+    get('policy').textContent = st.only_free ? '只下免费' : '允许非免费';
+    get('session').textContent = st.cookie_saved ? '使用手填 Cookie' :
+      st.cookie_cached ? '已缓存登录' : st.pt_login_saved ? '账号已保存' : '未配置';
+    login.hidden = st.cookie_saved;
+    note.textContent = [st.pt_base, 'qB 密码' + (st.qb_password_saved ? '已保存' : '未填'),
+      'RSS ' + (st.rss_saved ? '已保存' : '未填')].filter(Boolean).join(' · ');
+  }
+  function stats(rows) {
+    return '<div class="pt-grid">' + rows.map(function (r) {
+      return '<div><small>' + r[0] + '</small><strong>' + esc(r[1] == null ? '—' : r[1]) + '</strong></div>';
+    }).join('') + '</div>';
   }
   function renderPanel(p) {
     renderNote(p.status);
-    var lines = [];
-    if (p.qb_error) lines.push('qB：<b>' + esc(p.qb_error) + '</b>');
-    else lines.push('qB <b>' + esc(p.qb_version || '') + '</b> · 种子 <b>' + p.torrent_count +
-      '</b> · 做种 <b>' + p.seeding_count + '</b> · 免费种做种 <b>' + p.free_seed_count +
-      '</b><br>下载 <b>' + esc(p.dl_speed) + '</b> · 上传 <b>' + esc(p.up_speed) +
-      '</b> · 端口 <b>' + esc(p.listen_port) + (p.port_ok ? ' ✓' : '（偏离守卫，心跳会改回）') + '</b>');
-    var a = p.account || {};
-    if (!a.configured) lines.push('考核：' + esc(a.message || '未登录'));
-    else if (a.message) lines.push('考核：' + esc(a.message));
-    else lines.push('考核：上传 <b>' + esc(a.uploaded || '-') + '</b> · 下载 <b>' +
-      esc(a.downloaded || '-') + '</b> · 分享率 <b>' + esc(a.ratio || '-') +
-      '</b> · 憨豆 <b>' + esc(a.bonus || '-') + '</b>');
-    var pend = p.pending_upload || [];
-    lines.push('已完成待秒传：<b>' + pend.length + '</b> 个（待上传确认，不自动上传、不删本地）');
-    pend.slice(0, 10).forEach(function (t) { lines.push('· ' + esc(t.name)); });
-    panel.innerHTML = lines.join('<br>');
+    var a = p.account || {}, pend = p.pending_upload || [];
+    if (p.qb_error) panel.textContent = p.qb_error;
+    else {
+      var port = Number(p.status.listen_port_guard) === 0 ? '守卫关闭' :
+        p.listen_port == null ? '未知' : p.port_ok ? '正常' : '偏离设置';
+      panel.innerHTML = stats([['正在做种', p.seeding_count], ['免费标签做种', p.free_seed_count],
+        ['下载速度', p.dl_speed], ['上传速度', p.up_speed]]) +
+        '<p>qB ' + esc(p.qb_version) + ' · 共 ' + esc(p.torrent_count) + ' 个任务 · 端口 ' +
+        esc(p.listen_port) + ' ' + port + '</p>' +
+        '<details><summary>PT 待秒传 · ' + pend.length + ' 个</summary>' +
+        '<p>仅列出已完成的 PT 任务，需手动上传。不会自动删种。</p>' +
+        '<ol>' + pend.map(function (t) { return '<li>' + esc(t.name) + '</li>'; }).join('') + '</ol></details>';
+    }
+    if (a.message) account.textContent = a.message;
+    else account.innerHTML = stats([['分享率', a.ratio], ['上传量', a.uploaded], ['下载量', a.downloaded], ['魔力 / 憨豆', a.bonus]]);
+    if (!p.status.cookie_saved && !p.status.cookie_cached) login.open = true;
   }
-  function refreshPanel() {
-    return call('panel', {}).then(renderPanel).catch(function (e) {
-      panel.textContent = '面板读取失败：' + e.message;
-    });
+  async function refreshPanel() {
+    if (refresh.disabled) return;
+    refresh.disabled = true;
+    try { renderPanel(await call('panel', {})); }
+    catch (e) { panel.textContent = '面板读取失败：' + e.message; }
+    finally { refresh.disabled = false; }
   }
-  root.querySelector('#pt-refresh').addEventListener('click', refreshPanel);
+  refresh.addEventListener('click', refreshPanel);
   var capImg = root.querySelector('#pt-captcha-img'),
       capIn = root.querySelector('#pt-captcha'),
       capGo = root.querySelector('#pt-captcha-go'),
       loginGo = root.querySelector('#pt-login-go'),
       loginState = root.querySelector('#pt-login-state'), imagehash = '';
   capGo.addEventListener('click', async function () {
+    if (capGo.disabled || loginGo.disabled) return;
+    imagehash = ''; capIn.value = ''; capImg.hidden = capIn.hidden = loginGo.hidden = true;
     capGo.disabled = true; loginState.textContent = '取验证码中…';
     try {
       var r = await call('captcha', {});
@@ -77,65 +86,108 @@
     capGo.disabled = false;
   });
   loginGo.addEventListener('click', async function () {
-    loginGo.disabled = true; loginState.textContent = '登录中…';
+    if (loginGo.disabled || loginGo.hidden) return;
+    if (imagehash && !capIn.value.trim()) { capIn.focus(); return; }
+    capGo.disabled = loginGo.disabled = true; loginState.textContent = '登录中…';
     try {
       var r = await call('login', { imagestring: capIn.value.trim(), imagehash: imagehash });
-      if (r.error) { loginState.textContent = r.error + '（验证码可能已过期，重新获取）'; }
+      if (r.error) { loginState.textContent = r.error; }
       else {
+        login.open = false;
+        capIn.value = ''; capImg.hidden = capIn.hidden = loginGo.hidden = true;
         loginState.textContent = r.message; renderNote(r); refreshPanel();
         TTD.notify(r.message, 'success');
       }
     } catch (e) { loginState.textContent = '登录失败：' + e.message; }
-    loginGo.disabled = false;
+    capGo.disabled = loginGo.disabled = false;
+  });
+  capIn.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && !e.isComposing) loginGo.click();
   });
   refreshPanel();
-  var searching = false, doneIds = {};
+  var searching = false, result = null, states = new Map();
+  var free = get('free'), active = get('active'), sort = get('sort'), tools = get('tools');
+  function pressed(button) { return button.getAttribute('aria-pressed') === 'true'; }
+  [free, active].forEach(function (b) {
+    b.addEventListener('click', function () {
+      b.setAttribute('aria-pressed', String(!pressed(b)));
+      renderResults();
+    });
+  });
+  sort.addEventListener('change', renderResults);
+  function renderResults() {
+    if (!result) return;
+    var query = result;
+    var all = query.items || [];
+    var items = all.filter(function (it) {
+      return (!pressed(free) || it.free) && (!pressed(active) || it.seeders > 0);
+    });
+    if (sort.value === 'small') {
+      items.sort(function (a,b) { return (a.size_bytes || Infinity) - (b.size_bytes || Infinity); });
+    } else if (sort.value) {
+      items.sort(function (a,b) { return (b[sort.value] || 0) - (a[sort.value] || 0); });
+    }
+    status.textContent = '「' + query.kw + '」显示 ' + items.length + ' / ' + all.length +
+      ' 条 · 免费 ' + all.filter(function (i) { return i.free; }).length + ' 条';
+    empty.hidden = items.length > 0;
+    empty.textContent = all.length ? '没有符合筛选条件的资源' : '没搜到，换个关键词试试。';
+    tools.hidden = !all.length;
+    list.innerHTML = '';
+    items.forEach(function (it) {
+      var key = query.pt_base + '#' + it.id;
+      var el = document.createElement('div'); el.className = 'pt-item';
+      var until = it.free_until || '';
+      var badge = it.free ? '免费' + (until ? (/^剩余/.test(until) ? ' · ' : '至 ') + until : '') : '非免费';
+      var tags = ['<span class="pt-tag ' + (it.free ? 'free' : 'paid') + '">' + esc(badge) + '</span>'];
+      if (it.size) tags.push('<span class="pt-tag">' + esc(it.size) + '</span>');
+      tags.push('<span class="pt-tag">做种 ' + esc(it.seeders) + '</span>');
+      tags.push('<span class="pt-tag">下载中 ' + esc(it.leechers) + '</span>');
+      el.innerHTML = '<div><h3>' + esc(it.title) + '</h3><div class="pt-tags">' + tags.join('') +
+        '</div></div><button type="button" class="primary"></button>';
+      var btn = el.querySelector('button');
+      function update() {
+        var state = states.get(key) || (query.only_free && !it.free ? '仅限免费' : '');
+        btn.disabled = !!state;
+        btn.textContent = state || '加入 qB';
+      }
+      btn.addEventListener('click', async function () {
+        if (btn.disabled || states.has(key) || query !== result) return;
+        states.set(key, '加入中…'); update();
+        try {
+          var rr = await call('add', { id: it.id, title: it.title, free: !!it.free, kw: query.kw, pt_base: query.pt_base });
+          if (rr.ok) {
+            states.set(key, rr.already ? '已有任务' : '已加入');
+            refreshPanel();
+          } else if (rr.uncertain || !rr.error) states.set(key, '请核对 qB');
+          else states.delete(key);
+          TTD.notify(rr.error || rr.message || '未确认加入结果，请检查 qB', rr.ok ? 'success' : 'error');
+        } catch (e) {
+          if (/正在运行|409/.test(e.message || '')) states.delete(key);
+          else states.set(key, '请核对 qB');
+          TTD.notify(e.message || '加入结果未知，请核对 qB', 'error');
+        } finally {
+          if (list.contains(el)) update();
+          else renderResults();
+        }
+      });
+      update();
+      list.appendChild(el);
+    });
+  }
   async function search() {
     if (searching) return;
     var q = kw.value.trim();
     if (!q) { status.textContent = '先输入关键词'; kw.focus(); return; }
-    searching = true; go.disabled = true; go.textContent = '搜索中…';
-    status.textContent = '搜索中…';
+    searching = go.disabled = true;
+    result = null; list.innerHTML = ''; empty.hidden = tools.hidden = true;
+    go.textContent = '搜索中…'; status.textContent = '正在检索站点…';
     try {
       var r = await call('search', { kw: q });
-      renderNote(r);
-      if (r.error) { status.textContent = r.error; list.innerHTML = ''; empty.hidden = true; }
-      else {
-        var items = r.items || [];
-        status.textContent = '「' + q + '」共 ' + items.length + ' 条，免费 ' +
-          items.filter(function (i) { return i.free; }).length + ' 条';
-        empty.hidden = items.length > 0;
-        list.innerHTML = '';
-        items.forEach(function (it) {
-          var el = document.createElement('div'); el.className = 'pt-item';
-          var tags = ['<span class="pt-tag ' + (it.free ? 'free' : 'paid') + '">' +
-            (it.free ? '免费' + (it.free_until ? '至 ' + esc(it.free_until) : '') : '非免费') + '</span>'];
-          if (it.size) tags.push('<span class="pt-tag">' + esc(it.size) + '</span>');
-          tags.push('<span class="pt-tag">做种 ' + esc(it.seeders) + '</span>');
-          el.innerHTML = '<div class="pt-title" title="' + esc(it.title) + '">' + esc(it.title) +
-            '</div><div class="pt-tags">' + tags.join('') +
-            '</div><div class="pt-btns"><button type="button" class="primary">加入 qB</button></div>';
-          var btn = el.querySelector('button');
-          if (doneIds[it.id]) { btn.textContent = '已加入'; btn.disabled = true; btn.classList.add('done'); }
-          btn.addEventListener('click', async function () {
-            if (btn.disabled) return;
-            btn.disabled = true; btn.textContent = '加入中…';
-            try {
-              var rr = await call('add', { id: it.id, title: it.title, free: !!it.free });
-              TTD.notify(rr.error || rr.message || '已加入 qB', rr.error ? 'error' : 'success');
-              if (rr.error) { btn.textContent = '加入 qB'; btn.disabled = false; }
-              else { doneIds[it.id] = 1; btn.textContent = '已加入'; btn.classList.add('done'); refreshPanel(); }
-            } catch (e) {
-              TTD.notify(e.message, 'error');
-              btn.textContent = '加入 qB'; btn.disabled = false;
-            }
-          });
-          list.appendChild(el);
-        });
-      }
+      if (r.error) status.textContent = r.error;
+      else { result = r; renderNote(r); renderResults(); }
     } catch (e) { status.textContent = '搜索失败：' + e.message; }
-    searching = false; go.disabled = false; go.textContent = '搜索';
+    finally { searching = go.disabled = false; go.textContent = '搜索'; }
   }
   go.addEventListener('click', search);
-  kw.addEventListener('keydown', function (e) { if (e.key === 'Enter') search(); });
+  kw.addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.isComposing) search(); });
 })();

@@ -5,7 +5,8 @@ import plugin
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 def test_version():
-    assert plugin.VERSION == "0.1.3"
+    import json
+    assert plugin.VERSION == json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))["version"]
 
 def test_page_serializes_calls_no_concurrent_status():
     js = (ROOT / "page.js").read_text()
