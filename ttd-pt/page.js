@@ -20,14 +20,13 @@
   }
   function esc(s) { var d = document.createElement('div'); d.textContent = s == null ? '' : s; return d.innerHTML; }
   function get(id) { return root.querySelector('#pt-' + id); }
+  var sessionState = '';
   var refresh = get('refresh'), login = get('login'), account = get('account');
   function renderNote(st) {
     if (!st || typeof st.cookie_saved !== 'boolean') return;
     get('policy').textContent = st.only_free ? '只下免费' : '允许非免费';
-    get('session').textContent = st.cookie_saved ? '使用手填 Cookie' :
-      st.cookie_cached ? '已缓存登录' : st.pt_login_saved ? '账号已保存' : '未配置';
     login.hidden = st.cookie_saved;
-    note.textContent = [st.pt_base, 'qB 密码' + (st.qb_password_saved ? '已保存' : '未填'),
+    note.textContent = [st.pt_base, st.cookie_saved ? '手填 Cookie' : '', 'qB 密码' + (st.qb_password_saved ? '已保存' : '未填'),
       'RSS ' + (st.rss_saved ? '已保存' : '未填')].filter(Boolean).join(' · ');
   }
   function stats(rows) {
@@ -38,12 +37,20 @@
   function renderPanel(p) {
     renderNote(p.status);
     var a = p.account || {}, pend = p.pending_upload || [];
+    var labels = {active: '已登录', expired: '需登录', unknown: '待确认',
+      missing: p.status.pt_login_saved ? '待登录' : '未配置'};
+    sessionState = a.session;
+    get('session').textContent = labels[sessionState] || '待确认';
+    var counts = p.task_counts || {};
+    var summary = Object.keys(counts).filter(function (k) { return k !== '做种'; })
+      .map(function (k) { return esc(k) + ' ' + esc(counts[k]); }).join(' · ');
     if (p.qb_error) panel.textContent = p.qb_error;
     else {
       var port = Number(p.status.listen_port_guard) === 0 ? '守卫关闭' :
         p.listen_port == null ? '未知' : p.port_ok ? '正常' : '偏离设置';
-      panel.innerHTML = stats([['正在做种', p.seeding_count], ['免费标签做种', p.free_seed_count],
+      panel.innerHTML = stats([['正在做种', p.seeding_count], ['其中免费标签', p.free_seed_count],
         ['下载速度', p.dl_speed], ['上传速度', p.up_speed]]) +
+        (summary ? '<p>' + summary + '</p>' : '') +
         '<p>qB ' + esc(p.qb_version) + ' · 共 ' + esc(p.torrent_count) + ' 个任务 · 端口 ' +
         esc(p.listen_port) + ' ' + port + '</p>' +
         '<details><summary>PT 待秒传 · ' + pend.length + ' 个</summary>' +
@@ -52,13 +59,18 @@
     }
     if (a.message) account.textContent = a.message;
     else account.innerHTML = stats([['分享率', a.ratio], ['上传量', a.uploaded], ['下载量', a.downloaded], ['魔力 / 憨豆', a.bonus]]);
-    if (!p.status.cookie_saved && !p.status.cookie_cached) login.open = true;
+    if (!p.status.cookie_saved && ['expired', 'missing'].includes(a.session)) login.open = true;
   }
   async function refreshPanel() {
     if (refresh.disabled) return;
     refresh.disabled = true;
     try { renderPanel(await call('panel', {})); }
-    catch (e) { panel.textContent = '面板读取失败：' + e.message; }
+    catch (e) {
+      panel.textContent = '面板读取失败：' + e.message;
+      get('session').textContent = '待确认';
+      account.textContent = '请稍后刷新状态';
+      sessionState = 'unknown';
+    }
     finally { refresh.disabled = false; }
   }
   refresh.addEventListener('click', refreshPanel);
@@ -95,7 +107,7 @@
       else {
         login.open = false;
         capIn.value = ''; capImg.hidden = capIn.hidden = loginGo.hidden = true;
-        loginState.textContent = r.message; renderNote(r); refreshPanel();
+        loginState.textContent = r.message; renderNote(r); get('session').textContent = '正在核实'; refreshPanel();
         TTD.notify(r.message, 'success');
       }
     } catch (e) { loginState.textContent = '登录失败：' + e.message; }
@@ -184,7 +196,10 @@
     try {
       var r = await call('search', { kw: q });
       if (r.error) status.textContent = r.error;
-      else { result = r; renderNote(r); renderResults(); }
+      else {
+        result = r; renderNote(r); renderResults();
+        if (r.cookie_cached && ['expired', 'missing'].includes(sessionState)) refreshPanel();
+      }
     } catch (e) { status.textContent = '搜索失败：' + e.message; }
     finally { searching = go.disabled = false; go.textContent = '搜索'; }
   }

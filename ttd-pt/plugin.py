@@ -4,7 +4,7 @@ import ssl, tempfile
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 
-VERSION = "0.1.4"
+VERSION = "0.1.5"
 DEFAULT_PT_BASE = "https://hhanclub.net"
 CATEGORY = "pt"
 FREE_TAG = "pt-free"
@@ -198,24 +198,122 @@ def sort_items(items, free_first=True):
     return sorted(items, key=key)
 
 def parse_userdetails(page_html):
-    """解析 userdetails.php 的上传/下载/分享率/憨豆（魔力），解析不到返回 {}。"""
+    """读取账号统计，不把站点的总流量或每秒速率当作用户数据。"""
     text = _strip_tags(page_html)
+    number = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
+    volume = rf"{number}\s*(?:[PETGMK]i?)?B(?![a-z]|/s)"
+    fields = {
+        "uploaded": (r"上[传傳](?:量|流量)?|Uploaded|Upload", volume),
+        "downloaded": (r"下[载載](?:量|流量)?|Downloaded|Download", volume),
+        "ratio": (r"分享率|共享率|(?:Share\s+)?Ratio", rf"{number}|∞|Inf(?:inity)?|无限|無限"),
+        "bonus": (r"憨豆|魔力值?|(?:Seed\s*)?Bonus(?:\s+Points)?|积分|積分", number),
+    }
     out = {}
-    for field, pats in (
-        ("uploaded", [r"上传量\s*[:：]?\s*([\d.]+\s*(?:[TGM]i?B))",
-                      r"Uploaded\s*[:：]?\s*([\d.]+\s*(?:[TGM]i?B))"]),
-        ("downloaded", [r"下载量\s*[:：]?\s*([\d.]+\s*(?:[TGM]i?B))",
-                        r"Downloaded\s*[:：]?\s*([\d.]+\s*(?:[TGM]i?B))"]),
-        ("ratio", [r"分享率\s*[:：]?\s*([\d.]+|∞|Inf)",
-                   r"Ratio\s*[:：]?\s*([\d.]+|∞|Inf)"]),
-        ("bonus", [r"(?:憨豆|魔力值?|Bonus)\s*[:：]?\s*([\d,]+\.?\d*)"]),
-    ):
-        for pat in pats:
-            m = re.search(pat, text, re.I)
-            if m:
-                out[field] = m.group(1).strip()
-                break
+    for key, (label, value) in fields.items():
+        m = re.search(rf"(?:^|\s)(?:{label})\s*[:：]?\s*(?:\[[^\]]{{0,24}}\]\s*[:：]?\s*)?"
+                      rf"({value})(?![\d.,])", text, re.I)
+        if m:
+            out[key] = m[1]
     return out
+
+
+class _AccountHeader(HTMLParser):
+    """只用当前用户区域的个人链接，忽略首页新闻、种子列表等其他用户。"""
+    regions = {"info_block", "userinfo", "user_info", "user-info", "userbar", "user-info-block"}
+    labels = {"color_uploaded": "上传量", "color_downloaded": "下载量", "color_ratio": "分享率"}
+
+    def __init__(self):
+        super().__init__()
+        self.scope = []
+        self.parts = []
+        self.ids = set()
+        self.logged_in = False
+        self.login_form = False
+        self.skip = False
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag in ("style", "script"):
+            self.skip = True
+        if tag in ("table", "div", "section", "header", "nav", "ul", "td", "span"):
+            region = (a.get("id") or "").lower()
+            classes = (a.get("class") or "").lower().split()
+            if self.scope or region in self.regions or self.regions.intersection(classes):
+                self.scope.append(tag)
+        if tag == "form" and "takelogin.php" in (a.get("action") or "").lower():
+            self.login_form = True
+        if (tag == "input" and (a.get("type") or "").lower() == "password"
+                and (a.get("name") or "").lower() == "password"):
+            self.login_form = True
+        if tag == "a":
+            path, _, query = (a.get("href") or "").partition("?")
+            target = path.rsplit("/", 1)[-1].lower()
+            if target == "logout.php":
+                self.logged_in = True
+            if (self.scope and target == "userdetails.php" and not path.startswith("//")
+                    and ":" not in path):
+                uid = urllib.parse.parse_qs(query).get("id", [""])[0]
+                if re.fullmatch(r"[1-9][0-9]{0,18}", uid):
+                    self.ids.add(uid)
+        if self.scope:
+            for token in (a.get("class") or "").lower().split():
+                label = self.labels.get(token)
+                if label:
+                    self.parts.append(label)
+
+    def handle_data(self, data):
+        if self.scope and not self.skip:
+            self.parts.append(data)
+
+    def handle_endtag(self, tag):
+        if tag in ("style", "script"):
+            self.skip = False
+        if self.scope and self.scope[-1] == tag:
+            self.scope.pop()
+
+
+def _account_summary(params, context, status):
+    if not (status["cookie_saved"] or status["cookie_cached"]):
+        return {"configured": False, "session": "missing",
+                "message": "请在下方登录，或在设置中填写 PT Cookie"}
+    expired = {"configured": True, "session": "expired",
+               "message": ("站点要求登录，请在设置中更新手填 Cookie" if status["cookie_saved"]
+                           else "站点要求重新登录，请在下方获取验证码")}
+    try:
+        raw, _ = _pt_get(params, "/index.php", timeout=8, context=context)
+    except urllib.error.HTTPError as e:
+        if e.code == 401:
+            return expired
+        return {"configured": True, "session": "unknown",
+                "message": "站点返回 HTTP %d，暂时无法确认登录状态" % e.code}
+    except OSError:
+        return {"configured": True, "session": "unknown",
+                "message": "暂时无法连接站点，请稍后刷新状态"}
+
+    page = raw.decode("utf-8", "replace")
+    header = _AccountHeader()
+    header.feed(page)
+    header.close()
+    if header.login_form and not header.logged_in:
+        return expired
+    stats = parse_userdetails(_html.escape(" ".join(header.parts)))
+    if not header.logged_in and not (stats and (header.ids or len(stats) >= 2)):
+        return {"configured": True, "session": "unknown",
+                "message": "未识别到账号栏，暂时无法确认登录状态"}
+    # 首页统计齐全时不再发请求。只使用已确认账号栏中的唯一数字 ID 拼接本站路径。
+    if len(stats) < 4 and len(header.ids) == 1:
+        try:
+            uid = next(iter(header.ids))
+            raw, _ = _pt_get(params, "/userdetails.php?id=" + uid, timeout=5, context=context)
+            detail = raw.decode("utf-8", "replace")
+            if not _is_login_page(detail):
+                stats = {**parse_userdetails(detail), **stats}
+        except OSError:
+            pass  # 详情请求失败不抹掉首页已确认的数据。
+    if not stats:
+        stats["message"] = "站点未显示可识别的账号统计，可尝试搜索资源"
+    return {"configured": True, "session": "active", **stats}
+
 
 # ---------- 种子文件校验（防 ID 错位） ----------
 
@@ -638,6 +736,28 @@ def _tags(t):
     return {tag.strip() for tag in (t.get("tags") or "").split(",")}
 
 
+def _task_counts(torrents):
+    counts = {}
+    for t in torrents:
+        state = t.get("state") or ""
+        if _seeding(t):
+            label = "做种"
+        elif state.startswith(("paused", "stopped")):
+            label = "已暂停"
+        elif state.startswith("queued"):
+            label = "排队"
+        elif state.startswith("checking"):
+            label = "校验"
+        elif state in ("downloading", "forcedDL", "metaDL", "forcedMetaDL", "stalledDL"):
+            label = "下载任务"
+        elif state in ("error", "missingFiles"):
+            label = "异常"
+        else:
+            label = "其他"
+        counts[label] = counts.get(label, 0) + 1
+    return counts
+
+
 def _seeding(t):
     return t.get("state") in ("uploading", "stalledUP", "forcedUP")
 
@@ -731,11 +851,13 @@ def _panel(params, context):
         torrents = qb.torrents()
         prefs = qb.preferences() or {}
         target = params.get("listen_port_guard", 51413)
+        counts = _task_counts(torrents)
         out.update({
             "torrent_count": len(torrents),
+            "task_counts": counts,
             "dl_speed": _fmt_speed(sum(t.get("dlspeed") or 0 for t in torrents)),
             "up_speed": _fmt_speed(sum(t.get("upspeed") or 0 for t in torrents)),
-            "seeding_count": sum(1 for t in torrents if _seeding(t)),
+            "seeding_count": counts.get("做种", 0),
             "free_seed_count": sum(1 for t in torrents if _seeding(t) and FREE_TAG in _tags(t)),
             "listen_port": prefs.get("listen_port"),
             "port_ok": str(prefs.get("listen_port")) == str(target),
@@ -743,19 +865,11 @@ def _panel(params, context):
         })
     except Exception as e:
         out["qb_error"] = str(e)[:200]
-    if not (out["status"]["cookie_saved"] or out["status"]["cookie_cached"]):
-        out["account"] = {"configured": False,
-                          "message": "请在下方登录，或在设置中填写 PT Cookie"}
-    else:
-        try:
-            raw, _ = _pt_get(params, "/userdetails.php", timeout=8, context=context)
-            acct = parse_userdetails(raw.decode("utf-8", "replace"))
-            out["account"] = ({"configured": True, **acct} if acct else
-                              {"configured": True,
-                               "message": "账号数据解析不到，登录可能失效，侧边栏重新登录"})
-        except Exception as e:
-            out["account"] = {"configured": True,
-                              "message": "账号数据读取失败：%s" % str(e)[:120]}
+    try:
+        out["account"] = _account_summary(params, context, out["status"])
+    except Exception:
+        out["account"] = {"configured": True, "session": "unknown",
+                          "message": "账号页格式暂未识别，请稍后刷新状态"}
     return out
 
 def _add(params, payload, context):

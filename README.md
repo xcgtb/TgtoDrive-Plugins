@@ -9,7 +9,7 @@ TgtoDrive（TTD）插件合集，作者 β（电视直播原仓库 xcgtb/tgto-ap
 | [聚影 Juying](ttd-juying/) | v1.2.31 | 聚影资源站适配（作者 β）：影视探索搜聚影 115/光鸭/123/磁力/ED2K 资源（分页拉全、来源按开关，磁力离线目标可选 115/光鸭/123、ED2K 离线目标可选 115/光鸭）并转存，机器人 /juying 先 TMDB 匹配再搜片点选（匹配不到按片名搜），含自动心跳签到；安装可留空 Key，装完实用工具填 Key。 | [ttd-juying-v1.2.31.zip](releases/ttd-juying-v1.2.31.zip) |
 | [随机选片转盘](ttd-wheel/) | v0.7.14 | 最近入库抽 8 部上海报转盘，停哪部看哪部，只读不转存、无需令牌。 | [ttd-wheel-v0.7.14.zip](releases/ttd-wheel-v0.7.14.zip) |
 | [盘搜 PanSou](ttd-pansou/) | v0.2.31 | 盘搜资源接入影视探索+侧边栏搜索（作者 β）：来源只由右上角设置开关决定（关掉隐藏、打开弹出），检索115/123/光鸭/磁力/ED2K并转存，服务地址自动读本体配置，令牌只在实用工具配、侧栏标注已保存/未填。 | [ttd-pansou-v0.2.31.zip](releases/ttd-pansou-v0.2.31.zip) |
-| [PT资源](ttd-pt/) | v0.1.4 | PT 站（NexusPHP）资源接入影视探索+侧边栏（作者 β）：搜免费种看免费到期、只下免费默认开，一键加入 qB 做种，账号密码登录免复制Cookie、端口守卫与已完成待秒传清单（不自动上传、不删种）。 | [ttd-pt-v0.1.4.zip](releases/ttd-pt-v0.1.4.zip) |
+| [PT资源](ttd-pt/) | v0.1.5 | PT 站（NexusPHP）资源接入影视探索+侧边栏（作者 β）：搜免费种看免费到期、只下免费默认开，一键加入 qB 做种，账号密码登录免复制Cookie、端口守卫与已完成待秒传清单（不自动上传、不删种）。 | [ttd-pt-v0.1.5.zip](releases/ttd-pt-v0.1.5.zip) |
 | [完整性守门分享](ttd-share-gate/) | v0.3.52 | 115 剧集按季/整部集齐才生成免转存分享 strm 并清理空壳，只认自有分享集齐、第三方全集也生成自有换旧引用，已集齐但新版画质明显更好时整季/整部洗版替换，自动心跳防重复放行。 | [ttd-share-gate-v0.3.52.zip](releases/ttd-share-gate-v0.3.52.zip) |
 | [STRM 增量同步触发](strm-incremental-sync/) | v1.2.22 | 一键/定时/mdc webhook 触发全部手动增量组，任务冲突自动等待重试。 | [strm-incremental-sync-v1.2.22.zip](releases/strm-incremental-sync-v1.2.22.zip) |
 | [APTV 电视直播](tgto-aptv/) | v1.3.2 | 电视直播虚拟库，31 分组 1939 频道，支持搜索与订阅更新，播放时自动刷新令牌。 | 虚拟库订阅，见下 |
