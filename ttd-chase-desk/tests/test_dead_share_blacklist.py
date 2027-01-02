@@ -57,6 +57,32 @@ class Helpers(unittest.TestCase):
         exc = self.http_error(b'not json')
         self.assertEqual('not json', plugin._http_error_text(exc))
 
+    def test_ambiguous_dead_links_are_not_blocked(self):
+        for text in ('网络超时，无法确认分享已取消', '提取码错误或分享已失效',
+                     '令牌已过期', '无法确定分享已取消', '分享已取消或需要密码'):
+            self.assertFalse(plugin._is_dead_share_error(text), text)
+        self.assertEqual(plugin._issue_reason('令牌已过期'), '授权或权限异常')
+        self.assertEqual(plugin._http_error_text(self.http_error(b'<html>502</html>')), '')
+        self.assertEqual(plugin._http_error_text(self.http_error(b'x' * 17000)), '')
+
+    def test_overlap_recheck_inventory_and_wash(self):
+        with tempfile.TemporaryDirectory() as td:
+            ctx = {'data_dir': td}
+            checks = plugin._TransferChecks(ctx)
+            info = {'season': 2, 'end': 8, 'siblings': [5, 7, 8]}
+            checks.hold(17, '115', info, '', '测试', '栖影')
+            self.assertTrue(checks.blocked(17, '115', {'season': 2, 'start': 4, 'end': 5}))
+            self.assertTrue(checks.blocked(17, '115', {'season': 2, 'end': plugin.COMPLETE_UNKNOWN_EP}))
+            self.assertFalse(checks.blocked(17, '115', {'season': 2, 'end': 6}))
+            self.assertFalse(checks.blocked(17, '115', {'season': 3, 'end': 7}))
+            self.assertFalse(checks.blocked(17, '123', info))
+            self.assertFalse(checks.blocked(18, '115', info))
+            self.assertTrue(plugin._TransferChecks(ctx, {(17, '115', 2): {5, 7}}).rows)
+            landed = {(17, '115', 2): {5, 7, 8}}
+            self.assertFalse(plugin._TransferChecks(ctx, landed).rows)
+            checks.hold(17, '115', info, '', '测试', '盘搜', wash=True)
+            self.assertTrue(plugin._TransferChecks(ctx, landed).rows)
+
     def test_dead_markers_vs_temporary(self):
         for text in ('分享已取消', '分享已失效', '链接不存在'):
             self.assertTrue(plugin._is_dead_share_error(text), text)
@@ -110,14 +136,15 @@ class ChaseDeadLink(unittest.TestCase):
                     raise urllib.error.HTTPError(
                         url, 502, 'Bad Gateway', {},
                         io.BytesIO(json.dumps(
-                            {'message': transfer_error}).encode()))
+                            transfer_error if isinstance(transfer_error, dict)
+                            else {'message': transfer_error}).encode()))
                 return FakeResp(json.dumps(
                     {'message': '已转存'}).encode())
             if url.endswith('/subscriptions'):
                 return FakeResp(json.dumps({'data': [sub()]}).encode())
             return FakeResp(json.dumps({'success': True}).encode())
 
-        p = {'token': 't', 'hdhaven_enabled': False}
+        p = {'token': 't', 'hdhaven_enabled': False, 'manual_force': True}
         with mock.patch.object(urllib.request, 'urlopen', fake_urlopen):
             msg = plugin.chase_fix(p, {'data_dir': td})
         return msg, transfers
@@ -155,6 +182,49 @@ class ChaseDeadLink(unittest.TestCase):
             self.assertEqual(1, len(transfers), msg)
             self.assertIn('good1', transfers[0]['share_url'])
             self.assertNotIn('dead1', str(transfers))
+
+    def test_nested_cancellation_no_credentials(self):
+        with tempfile.TemporaryDirectory() as td:
+            ctx = {'data_dir': td}
+            row = pansou_row('https://115.com/s/dead1', '嫁金钗 S01E20 2160p')
+            error = {'message': '转存失败', 'data': {
+                'message': '分享已取消 https://115.com/s/dead1 提取码 QA_SENTINEL'}}
+            msg, transfers = self.run_chase([row], td, error)
+            self.assertIn('分享已取消', msg)
+            self.assertEqual(len(transfers), 1)
+            plugin._record_history(ctx, msg)
+            for name in ('chase_dead_links.json', 'chase_history.json', 'resource_issues.json'):
+                text = Path(td, name).read_text(encoding='utf8')
+                self.assertNotIn('QA_SENTINEL', text)
+                self.assertNotIn('dead1', text)
+            self.assertEqual(self.run_chase([row], td, error)[1], [])
+
+    def test_unknown_502_pauses_same_episode_until_verified(self):
+        with tempfile.TemporaryDirectory() as td:
+            ctx = {'data_dir': td}
+            rows = [pansou_row('https://115.com/s/dead1', '嫁金钗 S01E20 2160p'),
+                    pansou_row('https://115.com/s/second', '嫁金钗 S01E20 1080p')]
+            msg, transfers = self.run_chase(rows, td, 'Bad Gateway')
+            self.assertEqual(len(transfers), 1)
+            self.assertFalse(plugin._load_dead_links(ctx))
+            for i in range(2):
+                stats = plugin._run_stats(msg)
+                self.assertEqual(stats['transferred'], 0)
+                self.assertIn('待核对', stats['summary'])
+                msg, transfers = self.run_chase(rows, td)
+                self.assertEqual(transfers, [])
+            with mock.patch.object(plugin, '_page_req', return_value={'data': []}):
+                page = plugin._history_page({}, ctx, {'view': 'ledger'})
+            self.assertEqual(len(page['transfer_checks']), 1)
+            key = page['transfer_checks'][0]['id']
+            payload = {'id': key}
+            with self.assertRaises(ValueError):
+                plugin.handle_page_action('release_transfer_check', payload, ctx)
+            payload['confirmed_failed'] = True
+            plugin.handle_page_action('release_transfer_check', payload, ctx)
+            with self.assertRaises(ValueError):
+                plugin.handle_page_action('release_transfer_check', payload, ctx)
+            self.assertEqual(len(self.run_chase(rows, td)[1]), 1)
 
     def test_temporary_failure_not_blacklisted(self):
         rows = [pansou_row('https://115.com/s/dead1',

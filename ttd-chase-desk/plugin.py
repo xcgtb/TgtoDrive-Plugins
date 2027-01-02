@@ -1,6 +1,6 @@
 """多路检索，自动补集追新并转存到所选网盘。"""
 
-__version__ = "2.1.4"
+__version__ = "2.1.5"
 import contextlib
 import fcntl
 import logging
@@ -4097,28 +4097,41 @@ def _err_text(err):
     return str(err or '')
 
 
-def _http_error_text(exc):
-    """解析本体 HTTP 错误响应体原话（message/error/detail，含嵌套
-    data）；解析不到返回空，调用方退回状态码。不外带响应里的
-    链接/提取码类长文本：只取短消息字段。"""
+def _error_detail(doc, depth=0):
+    """优先采用具体内层回执，不把整个响应或请求参数拼入日志。"""
+    if depth > 4:
+        return ''
+    if isinstance(doc, str):
+        return ' '.join(doc.split())
+    if not isinstance(doc, dict):
+        return ''
+    for key in ('data', 'error', 'detail', 'message'):
+        msg = _error_detail(doc.get(key), depth + 1)
+        if msg and msg.lower() not in ('error', 'failed', '转存失败', '请求失败'):
+            return msg
+    return ''
+
+
+def _http_error_text(exc, transfer=False):
     import json
     try:
-        raw = exc.read().decode('utf-8', 'replace')
+        raw = exc.read(16385)
+        if len(raw) > 16384:
+            return ''
+        text = raw.decode('utf-8', 'replace').strip()
+        if text.startswith('<'):
+            return ''
+        if text.startswith(('{', '[', '"')):
+            text = _error_detail(json.loads(text))
     except Exception:
         return ''
-    try:
-        doc = json.loads(raw)
-    except Exception:
-        text = ' '.join(str(raw or '').split())
-        return text[:120] if text and '://' not in text else ''
-    if isinstance(doc, dict):
-        for node in (doc, doc.get('data')):
-            if isinstance(node, dict):
-                msg = str(node.get('message') or node.get('detail')
-                          or _err_text(node.get('error')) or '').strip()
-                if msg:
-                    return msg[:200]
-    return ''
+    if transfer:
+        return _transfer_reason(text)
+    if _is_dead_share_error(text):
+        return _dead_reason(text)
+    if re.search(r'<|authorization|cookie|secret|token|令牌|密钥', text, re.I):
+        return ''
+    return _display_text(text, 120)
 
 
 # 分享本身已死（转存再试多少次都一样）才拉黑；超时/队列满/限流/
@@ -4131,9 +4144,50 @@ _DEAD_SHARE_MARKERS = (
     'share not found')
 
 
-def _is_dead_share_error(exc):
+def _dead_reason(exc):
     text = str(exc or '').lower()
-    return any(k in text for k in _DEAD_SHARE_MARKERS)
+    # 先去掉回执里附带的链接，防止 URL 里的失效字样或口令改变分类。
+    text = re.sub(r'(?:https?://|magnet:|ed2k:|www\.)\S+', '', text)
+    # 只认可明确的业务结论。口令、权限或连接异常不能证明链接失效。
+    if re.search(r'或|可能|疑似|是否|无法|不能|未确认|不确定|并非|未必|不是|不代表|'
+                 r'超时|网络|令牌|权限|鉴权|未授权|提取码错误|密码错误|'
+                 r'\b(?:or|not sure|unknown|timeout|maybe|possibly)\b', text):
+        return ''
+    for marker in _DEAD_SHARE_MARKERS:
+        if marker in text:
+            return marker
+    return ''
+
+
+def _is_dead_share_error(exc):
+    return bool(_dead_reason(exc))
+
+
+class _TransferUnknown(RuntimeError):
+    """请求可能已被本体接收，未获得明确结果。"""
+
+
+def _transfer_reason(exc):
+    # 只输出标准原因，禁止把上游拼接的链接、口令或请求头带入记录。
+    text = str(exc or '')
+    dead = _dead_reason(text)
+    if dead:
+        return dead
+    for label in ('队列已满', '队列忙', '离线链接不支持', '不支持', '积分不足',
+                  '余额不足', '空间不足', '容量不足', '提取码错误', '密码错误'):
+        if label in text:
+            return label
+    reason = _issue_reason(text)
+    return '' if reason == '请查看本体任务记录' else reason
+
+
+def _transfer_unknown(exc):
+    import http.client, json, urllib.error
+    return (isinstance(exc, (_TransferUnknown, TimeoutError, ConnectionError,
+                             urllib.error.URLError, json.JSONDecodeError,
+                             http.client.IncompleteRead, http.client.RemoteDisconnected))
+            or bool(re.search(r'超时|timed? ?out|bad gateway|gateway timeout|'
+                              r'连接中断|连接重置|本体接口返回 5\d\d', str(exc), re.I)))
 
 
 _DEAD_LINK_TTL = 30 * 86400  # 死链退避 30 天，过期自动放行复查
@@ -4141,6 +4195,11 @@ _DEAD_LINK_MAX = 500
 
 
 def _dead_link_key(url):
+    value = _dead_link_identity(url)
+    return 'sha256:' + hashlib.sha256(value.encode()).hexdigest() if value else ''
+
+
+def _dead_link_identity(url):
     """死链键：归一化分享链接（去提取码参数/尾斜杠，主机小写），
     同一分享换提取码写法也认得出。磁力按 infohash 归一。"""
     import urllib.parse
@@ -4190,14 +4249,25 @@ def _load_dead_links(context, now=None):
         except (TypeError, ValueError):
             continue
         if key and at and now - at < _DEAD_LINK_TTL:
-            out[str(key)] = {'at': at,
-                             'reason': str(
-                                 (ent or {}).get('reason') or '')[:80]
-                             if isinstance(ent, dict) else ''}
+            reason = _dead_reason(ent.get('reason')) if isinstance(ent, dict) else ''
+            if isinstance(ent, dict) and ent.get('reason') and not reason:
+                continue  # 老版本误判的超时、提取码等不再拦截
+            if not re.fullmatch(r'sha256:[0-9a-f]{64}', key):
+                key = _dead_link_key(key)
+            out[key] = {'at': at, 'reason': reason}
     if len(out) > _DEAD_LINK_MAX:
         out = dict(sorted(out.items(),
                           key=lambda kv: kv[1]['at'],
                           reverse=True)[:_DEAD_LINK_MAX])
+    # 旧版键是明文链接。仅在内容未被其他任务更新时迁移。
+    if doc != out:
+        path = _dead_links_path(context)
+        try:
+            with _file_lock(path):
+                if json.loads(path.read_text(encoding='utf-8')) == doc:
+                    atomic(path, json.dumps(out).encode(), 0o600)
+        except (OSError, ValueError):
+            pass
     return out
 
 
@@ -4210,10 +4280,9 @@ def _mark_dead_link(context, dead, url, reason):
     内存副本，同步更新免得同轮重复试同一条。"""
     import time
     key = _dead_link_key(url)
-    if not key:
+    if not key or not _dead_reason(reason):
         return False
-    dead[key] = {'at': int(time.time()),
-                 'reason': str(reason or '')[:80]}
+    dead[key] = {'at': int(time.time()), 'reason': _dead_reason(reason)}
     if len(dead) > _DEAD_LINK_MAX:
         for old in sorted(dead, key=lambda k: dead[k]['at'])[
                 :len(dead) - _DEAD_LINK_MAX]:
@@ -4225,6 +4294,94 @@ def _mark_dead_link(context, dead, url, reason):
     except Exception:
         pass
     return True
+
+
+def _transfer_ranges(info, text=''):
+    # (季, 起, 止)，季未知与第一季互认。未知全集覆盖本季，电影只按订阅。
+    ranges = []
+    segments = _segments_of(info, text)
+    if len(segments) == 1 and segments[0].get('end') != COMPLETE_UNKNOWN_EP:
+        season = _season_key(segments[0].get('season'))
+        for ep in sorted(_candidate_episodes(info, text)):
+            if ranges and ranges[-1][2] + 1 == ep:
+                ranges[-1][2] = ep
+            else:
+                ranges.append([1 if season is None else season, ep, ep])
+        if ranges:
+            return ranges
+    for seg in segments:
+        end = _ep_int(seg.get('end')) or 0
+        if end == COMPLETE_UNKNOWN_EP:
+            end = 0
+        start = (_ep_int(seg.get('start')) or end) if end else 0
+        season = _season_key(seg.get('season'))
+        ranges.append([1 if season is None else season, start, end])
+    return ranges or [[1, 0, 0]]
+
+
+class _TransferChecks:
+    """结果不明只暂停相交集数。真实库存补齐或用户核实失败后解除。"""
+    def __init__(self, context, landed=None):
+        self.path = Path((context or {}).get('data_dir') or '.') / 'transfer_checks.json'
+        self.rows = self.read()
+        if landed and self.rows:
+            for key, row in list(self.rows.items()):
+                if row.get('wash'):
+                    continue  # 原版已在库，不能用集数判定洗版结果
+                def covered(season, start, end):
+                    k = (row['sid'], row['target'], season)
+                    seen = landed.get(k, set())
+                    if season == 1:
+                        seen = seen | landed.get((*k[:2], None), set())
+                    return end >= start > 0 and end - start < len(seen) and all(
+                        e in seen for e in range(start, end + 1))
+                if all(covered(*seg) for seg in row['ranges']):
+                    self.release(key)
+
+    def read(self):
+        import json
+        try:
+            rows = json.loads(self.path.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return {}
+        if not isinstance(rows, dict):
+            raise ValueError('转存核对记录异常，请检查后重试')
+        return rows
+
+    def release(self, key):
+        import json
+        with _file_lock(self.path):
+            rows = self.read()
+            if key not in rows:
+                return False
+            rows.pop(key)
+            atomic(self.path, json.dumps(rows).encode(), 0o600)
+            self.rows.pop(key, None)
+            return True
+
+    def hold(self, sid, target, info, text, title, source, wash=False):
+        import json, time, uuid
+        item = dict(sid=sid, target=target, title=_display_text(title),
+                    source=source, at=int(time.time()), wash=bool(wash),
+                    ranges=_transfer_ranges(info, text),
+                    episode=_range_text(info, text))
+        key = uuid.uuid4().hex
+        with _file_lock(self.path):
+            rows = self.read()
+            rows[key] = self.rows[key] = item
+            atomic(self.path, json.dumps(rows).encode(), 0o600)
+
+    def blocked(self, sid, target, info, text=''):
+        ranges = None
+        for row in self.rows.values():
+            if row['sid'] != sid or row['target'] != target:
+                continue
+            ranges = ranges or _transfer_ranges(info, text)
+            for season, start, end in ranges:
+                for other, a, b in row['ranges']:
+                    if season == other and (not end or not b or start <= b and a <= end):
+                        return True
+        return False
 
 
 def _check_envelope(payload):
@@ -5640,15 +5797,33 @@ def chase_fix(params, context=None):
                 if _left <= 0:
                     raise TimeoutError('查询超时，已跳过该路')
                 _timeout = min(_timeout, max(1, _left))
+        writing = path.endswith(('/resources/transfer', '/resources/offline'))
         try:
-            return _check_envelope(
-                json.load(urllib.request.urlopen(r, timeout=_timeout)))
+            payload = json.load(urllib.request.urlopen(r, timeout=_timeout))
         except urllib.error.HTTPError as exc:
-            # 本体 502 等错误带原话（如「分享已取消」）：解析出来
-            # 显示原话，不再裸抛 HTTP Error 502 误导成服务器故障。
-            raise RuntimeError(
-                _http_error_text(exc)
-                or '本体接口返回 %d' % exc.code) from None
+            reason = _http_error_text(exc, writing)
+            if writing and (exc.code >= 500 or exc.code == 408) and (
+                    not reason or reason.startswith(('请求超时', '网络异常'))):
+                raise _TransferUnknown('本体接口返回 %d' % exc.code) from None
+            raise RuntimeError(reason or '本体接口返回 %d' % exc.code) from None
+        if writing:
+            if not isinstance(payload, dict):
+                raise _TransferUnknown('转存回执格式异常')
+            try:
+                _check_transfer_receipt(payload)
+            except RuntimeError as exc:
+                reason = _transfer_reason(_error_detail(payload)) or _transfer_reason(exc)
+                if not reason and (_transfer_unknown(exc) or
+                        re.search(r'code=5\d\d', str(exc))):
+                    raise _TransferUnknown('转存回执不明确') from None
+                raise RuntimeError(reason or '转存失败') from None
+            reason = _error_detail(payload)
+            if _is_dead_share_error(reason):
+                raise RuntimeError(_dead_reason(reason))
+            if _transfer_unknown(reason):
+                raise _TransferUnknown('转存回执不明确')
+            return payload
+        return _check_envelope(payload)
     # 先压本体护栏（停用+上限0）再检索：本体 auto 会按候选条目
     # 抢先转存整包、绕过插件集数去重和积分上限。护栏失败整轮
     # 停，不在本体可能自动转存时继续。
@@ -6115,6 +6290,7 @@ def chase_fix(params, context=None):
         except Exception:
             pass
     dead_links = _load_dead_links(context)
+    checks = _TransferChecks(context, landed)
     pool = {}  # (sid,target) -> [候选条目]，多路统一排序
     # 追更记录详细明细：每部剧每个网盘查了多少候选、最新集、跳过原因、积分
     detail = {}
@@ -6591,6 +6767,11 @@ def chase_fix(params, context=None):
     if manual:
         lines.append('手动立即追更：栖影/盘搜/聚影不受检查间隔限制，'
                      '积分/额度/暂停/去重照常')
+    for pending in checks.rows.values():
+        if pending['sid'] in subs:
+            _report(lines, pending['sid'], '%s·《%s》→%s：%s 转存待核对，请查看资源账本'
+                    % (pending['source'], pending['title'], disk_label.get(pending['target'],
+                       pending['target']), pending['episode']))
     for sid, exc in run_due_errors.items():
         _report(lines, sid, 'Re0·《%s》→本体：本体检索失败（%s）：以下为已有候选结果，'
                 '不代表本轮已检索到最新集' % (subs[sid].get('title'), exc))
@@ -6656,6 +6837,9 @@ def chase_fix(params, context=None):
             _ent_url = ent.get('url') or (
                 (ent.get('cand') or {}).get('share_url')
                 or (ent.get('cand') or {}).get('url'))
+            _txt = _candidate_text(ent.get('cand') or ent.get('row') or {})
+            if checks.blocked(sid, target, ent['info'], _txt):
+                continue
             if _dead_link_blocked(dead_links, _ent_url):
                 continue  # 本轮刚拉黑的死链不重复试，顺位试下一条
             if ent['kind'] in ('pansou', 'juying') and \
@@ -6717,6 +6901,13 @@ def chase_fix(params, context=None):
                             body)
                 _check_transfer_receipt(r)
             except Exception as exc:
+                if _transfer_unknown(exc):
+                    checks.hold(sid, target, ent['info'], _txt, subs[sid].get('title'),
+                                ent['source_label'], ent.get('wash'))
+                    fails.append('%s%s%s转存待核对，请查看资源账本'
+                                 % (ent['source_label'], wash_txt, ep_txt))
+                    continue
+                exc = _transfer_reason(exc) or '请查看本体任务记录'
                 if _is_dead_share_error(exc):
                     _mark_dead_link(context, dead_links,
                                     _ent_url, exc)
@@ -6773,8 +6964,8 @@ def chase_fix(params, context=None):
                 context, stopped, sid, subs.get(sid), ent['info'],
                 _txt_ent, episodes, target, have, fetch=req,
                 auto_stop=auto_stop)
-            msg = r.get('message', '已转存') if isinstance(r, dict) \
-                else '已转存'
+            msg = _display_text(r.get('message'), 180) if isinstance(r, dict) else ''
+            msg = msg or '已转存'
             if ent['kind'] == 'juying':
                 _pts_txt = ('%s分（实扣，报价%s分）' % (_charged, ent['pts'])
                             if _charged is not None else
@@ -6907,7 +7098,8 @@ def chase_fix(params, context=None):
                            disk_label, req, ledger, ledger_path,
                            complete, quality=quality,
                            prefetched=haven_prefetch,
-                           stopped=stopped, episodes=episodes)
+                           stopped=stopped, episodes=episodes,
+                           checks=checks, dead_links=dead_links)
     # 栖影让位兜底：栖影没转成（失败/跳过）时顺位转 Re0/盘搜候选
     for bkey in sorted(defer):
         sid, target = bkey
@@ -7025,7 +7217,8 @@ def _global_cap(params):
 
 def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                   req, ledger, ledger_path, complete=None,
-                  quality=None, prefetched=None, stopped=None, episodes=None):
+                  quality=None, prefetched=None, stopped=None, episodes=None,
+                  checks=None, dead_links=None):
     """栖影联动：按订阅 TMDB 查栖影，只追新集，积分三级上限内解锁转存。
 
     额度优化：按订阅 interval_minutes 到期才查（心跳 5 分钟只扫到期），
@@ -7058,13 +7251,18 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
     token = _hdhaven_token(params, context)
     scope = _haven_account_scope(token)
 
+    if dead_links is None:
+        dead_links = _load_dead_links(context)
+    if checks is None:
+        checks = _TransferChecks(context)
+
     def save_ledger():
         ledger_path.parent.mkdir(parents=True, exist_ok=True)
         _save_json_locked(ledger_path, ledger)
 
     def do_transfer(desc, sid, target, e, slug, url, code, reused,
                     season=None, ledger_key=None, qual=None,
-                    info=None, text='', sub=None):
+                    info=None, text='', sub=None, wash=False):
         """转存并记账；已有链接复用不解锁、不占本轮解锁名额。
         失败进待转存队列退避重试（5/15/30/60 分钟），不依赖
         候选再次出现或检查间隔到期。账本条目带当前账号 scope。"""
@@ -7075,6 +7273,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             if not isinstance(ent, dict):
                 ent = {}
                 ledger[ledger_key] = ent
+        if checks.blocked(sid, target, info, text):
+            return
         _comp_unknown = (e == COMPLETE_UNKNOWN_EP)
         _segs = _segments_of(info, text) if info is not None else []
         _eps_by_season = {}
@@ -7103,6 +7303,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                                   or _is_movie_sub(sub)),
                     'share_url': url, 'access_code': code,
                     'at': int(time.time())})
+        if wash:
+            ent['wash'] = True
         if sub and sub.get('title'):
             ent['subscription_title'] = sub['title']
         if qual and qual.get('label'):
@@ -7115,6 +7317,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         ent['share_url'] = url
         ent['access_code'] = code
         try:
+            if _dead_link_blocked(dead_links, url):
+                raise RuntimeError('分享已失效')
             if str(url).lower().startswith(('magnet:', 'ed2k:')):
                 if not _offline_target_ok(url, target):
                     raise RuntimeError(
@@ -7132,14 +7336,24 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             _check_transfer_receipt(r)
         except Exception as exc:
             ent['transferred'] = False
+            if _transfer_unknown(exc):
+                checks.hold(sid, target, info, text, ent.get('subscription_title'),
+                            '栖影', ent.get('wash'))
+                ent['transfer_state'] = 'unknown'
+                ent.pop('next_retry_at', None)
+                ent.pop('transfer_reason', None)
+                save_ledger()
+                _report(lines, sid, desc + ' 转存待核对，请查看资源账本')
+                return
+            exc = _transfer_reason(exc) or '请查看本体任务记录'
             ent['transfer_reason'] = _issue_reason(exc)
             if _is_dead_share_error(exc):
                 # 分享已死：拉黑且不再进待转存重试，免得每轮刷屏；
                 # 临时失败（超时/队列满等）仍走下面退避重试。
                 ent['transfer_state'] = 'dead'
                 ent.pop('next_retry_at', None)
-                _mark_dead_link(context, _load_dead_links(context),
-                                url, exc)
+                if not _dead_link_blocked(dead_links, url):
+                    _mark_dead_link(context, dead_links, url, exc)
                 try:
                     save_ledger()
                 except Exception:
@@ -7204,8 +7418,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             stop_txt = '；已完结，自动停止追更'
         _report(lines, sid, desc + (
             ' 已复用已解锁链接转存：%s' if reused else ' 已解锁转存：%s')
-            % (r.get('message', '已转存') if isinstance(r, dict)
-               else '已转存') + ('' if saved else '（账本保存失败）')
+            % ((_display_text(r.get('message'), 180) if isinstance(r, dict)
+                else '') or '已转存') + ('' if saved else '（账本保存失败）')
             + stop_txt)
 
     # 待转存队列先行：当前账号已解锁链接重试不受检查间隔/候选
@@ -7219,7 +7433,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         if not isinstance(_ent, dict) or not _ent.get('share_url') \
                 or _ent.get('transferred') \
                 or _ent.get('unlock_state') not in (None, 'unlocked') \
-                or _ent.get('transfer_state') in ('superseded', 'dead'):
+                or _ent.get('transfer_state') == 'superseded' \
+                or _dead_link_blocked(dead_links, _ent.get('share_url')):
             continue
         _slug = _ledger_entry_slug(_key, _ent)
         _sid, _target = _ent.get('subscription_id'), _ent.get('target')
@@ -7242,8 +7457,11 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             continue  # 未到期整轮不判不转，待转存等到期/手动
         _pend_info = {'season': _season, 'start': None,
                       'end': _ep, 'is_complete': _ep_unknown,
+                      'siblings': _ent.get('episodes') or [],
                       'segments': _ent.get('segments') or [],
                           'movie': _is_movie_sub(_sub)}
+        if checks.blocked(_sid, _target, _pend_info):
+            continue
         if _all_segments_blocked(_pend_info, '', _sub, stopped,
                                  auto_stop):
             continue  # 全部分段已完结停止，待转存不再转
@@ -7697,6 +7915,13 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 ent_key, ent, foreign, foreign_scope = \
                     _find_ledger(ledger, scope, slug) if slug \
                     else (None, None, None, '')
+                if checks.blocked(sid, target, info, _candidate_text(row)):
+                    skip_reasons.append(ep_txt + '转存待核对')
+                    continue
+                if (_dead_link_blocked(dead_links, (ent or {}).get('share_url'))
+                        or _dead_link_blocked(dead_links, row.get('share_url'))):
+                    skip_reasons.append(ep_txt + '分享已失效')
+                    continue
                 if slug in attempted_pending:
                     skip_reasons.append(ep_txt + '待转存本轮已重试')
                     continue
@@ -7798,7 +8023,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 do_transfer(desc, sid, target, e, slug, url, code, True,
                             season=season, ledger_key=ent_key,
                             qual=_quality_of(row, _wash_strategy(params, target)), info=info,
-                            text=_candidate_text(row), sub=sub)
+                            text=_candidate_text(row), sub=sub, wash=_kind_of(cand) == 'wash')
                 continue
             # 发请求前预留本轮名额与子预算，并落账解锁尝试：
             # 转存失败/进程中断也不丢计数，结果不明下轮先核对。
@@ -7910,7 +8135,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             do_transfer(desc, sid, target, e, slug, url, code, False,
                         season=season, ledger_key=ledger_key,
                         qual=_quality_of(row, _wash_strategy(params, target)), info=info,
-                        text=_candidate_text(row), sub=sub)
+                        text=_candidate_text(row), sub=sub, wash=_kind_of(cand) == 'wash')
     save_state()
     used = state.get('quota_used', 0)
     if used >= budget:
@@ -9044,7 +9269,7 @@ def _history_source_lines(msg):
     import re
     header = re.compile(r'^(Re0|栖影|盘搜|聚影|顺位兜底)·《(.+?)》\s*→\s*(.+?)：(.*)$')
     success = re.compile(r'^(Re0|栖影|盘搜|聚影)已(?:洗版)?(?:转存|离线提交到)')
-    failure = re.compile(r'^(Re0|栖影|盘搜|聚影)([^；：]{0,128}?)转存失败')
+    failure = re.compile(r'^(Re0|栖影|盘搜|聚影)([^；：]{0,128}?)转存(?:失败|待核对)')
     emitted = {}
     for line in msg.splitlines():
         line = line.strip()
@@ -9191,6 +9416,9 @@ def _run_stats(message):
             row['points'] = 0
             row['result'] = ('本体已转' if '本体本轮已转存' in tail
                              else '本体处理中')
+        elif '转存待核对' in tail:
+            row['result'] = '待核对'
+            row['reason'] = '请核实本体任务后查看资源账本'
         elif '失败' in tail:
             row['result'] = '失败'
             if '查询失败' in tail or '检索失败' in tail:
@@ -9277,6 +9505,8 @@ def _run_stats(message):
                      if r['result'].startswith(('转存', '洗版'))]
         summary = '%s%s · %d分' % (
             who, '、'.join(dict.fromkeys(r['result'] for r in done_rows)), spent)
+    elif any(r['result'] == '待核对' for r in rows):
+        summary = '%s转存待核对 · 请查看资源账本' % who
     elif any(r['result'] in ('本体已转', '本体处理中') for r in rows):
         summary = '%s%s · 0分' % (who, next(
             r['result'] for r in rows
@@ -9424,8 +9654,9 @@ def _issue_reason(message):
     for keys, reason in (
         (('超时', 'timeout', 'timed out'), '请求超时，请核对任务状态'),
         (('401', '403', 'unauthorized', '未授权', '权限', '鉴权'), '授权或权限异常'),
-        (('失效', '过期', '不存在', '已取消'), '资源失效或已取消'),
+        (('令牌', 'token', '登录过期', '授权或权限异常'), '授权或权限异常'),
         (('提取码', '密码'), '提取码异常'),
+        (('队列已满', '队列忙'), '转存队列繁忙'),
         (('空间不足', '容量不足'), '网盘空间不足'),
         (('积分不足', '余额不足'), '积分不足'),
         (('额度', 'quota'), '额度不足'),
@@ -9434,6 +9665,8 @@ def _issue_reason(message):
     ):
         if any(k in text for k in keys):
             return reason
+    if _is_dead_share_error(text) or text == '资源失效或已取消':
+        return '资源失效或已取消'
     return _limit_kind(text) or '请查看本体任务记录'
 
 
@@ -9610,7 +9843,8 @@ def _ledger_status(ent):
         return '解锁待核对'
     if unlock == 'failed':
         return '解锁失败'
-    return {'failed': '转存失败', 'superseded': '已替代'}.get(
+    return {'failed': '转存失败', 'superseded': '已替代',
+            'dead': '分享已失效', 'unknown': '转存待核对'}.get(
         ent.get('transfer_state'), '待转存')
 
 
@@ -9921,6 +10155,11 @@ def _history_page(params, context, payload):
                 rows.append(dict(row, cursor='%s:%d' % (key, counts[key])))
             result = _history_slice(rows, cursor, 160)
             result['resource_ledger'] = result.pop('items')
+            if not cursor:
+                result['transfer_checks'] = [
+                    dict(id=k, **{field: row[field] for field in
+                         ('source', 'sid', 'episode', 'title', 'target', 'at')})
+                    for k, row in _TransferChecks(context).rows.items()]
         result['body_history_unavailable'] = history['body_history_unavailable']
         return result
     _expire_stale_history(context)
@@ -11026,6 +11265,14 @@ def _check_finished_cancel(params, context, sub, payload):
 def handle_page_action(action, payload, context):
     params = _merged_params((context or {}).get('params'), context)
     payload = payload or {}
+    if action == 'release_transfer_check':
+        key = payload.get('id')
+        if not isinstance(key, str) or not re.fullmatch('[0-9a-f]{32}', key) \
+                or payload.get('confirmed_failed') is not True:
+            raise ValueError('请先核实本体任务确实没有转存')
+        if not _TransferChecks(context).release(key):
+            raise ValueError('记录已更新，请刷新资源账本')
+        return {'message': '已解除暂停，下次检查时重新判断'}
     if action == 'pending_add':
         return _pending_add(payload, context)
     if action in ('list_subs', 'list_subs_patch'):

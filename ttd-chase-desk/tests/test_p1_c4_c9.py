@@ -295,6 +295,43 @@ class TestC5PendingRetry(HavenCase):
     def seed_pending(self):
         self.ledger_path.write_text(json.dumps(PENDING))
 
+    def test_dead_pending_is_not_reused_from_search(self):
+        self.seed_pending()
+        class Cancelled(HavenHarness):
+            def req(self, path, method='GET', data=None):
+                if path.endswith('/transfer') and 'slugx' in data['share_url']:
+                    self.transfer_calls.append(data)
+                    raise RuntimeError('分享已取消')
+                return super().req(path, method, data)
+        self.write_state()
+        first = Cancelled({101: []})
+        self.run_haven(first, {1: sub()})
+        self.assertEqual(len(first.transfer_calls), 1)
+        self.assertEqual(plugin._ledger_status(self.ledger_entry('slugx')), '分享已失效')
+        self.write_state()
+        again = Cancelled({101: [haven_row('slugx', 2, 5, resolution=['2160p']),
+                                 haven_row('slugy', 2, 5, resolution=['1080p'])]})
+        msg = self.run_haven(again, {1: sub()})
+        self.assertEqual(len(again.transfer_calls), 1, msg)
+        self.assertIn('slugy', again.transfer_calls[0]['share_url'])
+        self.assertEqual([x[0] for x in again.unlock_calls], ['slugy'])
+
+    def test_pending_timeout_blocks_another_unlock(self):
+        self.seed_pending()
+        class Timeout(HavenHarness):
+            def req(self, path, method='GET', data=None):
+                if path.endswith('/transfer'):
+                    self.transfer_calls.append(data)
+                    raise TimeoutError('timeout')
+                return super().req(path, method, data)
+        for count in (1, 0):
+            self.write_state()
+            h = Timeout({101: [haven_row('slugy', 2, 5)]})
+            msg = self.run_haven(h, {1: sub()}, params_extra={'manual_force': True})
+            self.assertEqual(len(h.transfer_calls), count, msg)
+            self.assertEqual(h.unlock_calls, [])
+            self.assertEqual(plugin._ledger_status(self.ledger_entry('slugx')), '转存待核对')
+
     def test_retry_bypasses_interval_and_candidate_gone(self):
         self.seed_pending()
         self.write_state(last_check={'1': int(time.time())})

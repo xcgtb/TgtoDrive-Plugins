@@ -777,16 +777,30 @@ function resourceLedgerHtml(h) {
         '" aria-pressed="' + (ledgerSource === name) + '">' + name +
         '<small>' + count + '</small></button>';
     }).join('') + '</div>';
+  let checkCount = 0;
+  for (const check of h.transfer_checks || []) {
+    if ((histSub && String(histSub.id) !== String(check.sid)) ||
+        (ledgerSource !== '全部' && check.source !== ledgerSource)) continue;
+    checkCount++;
+    html += '<article class="cd-entry cd-verify"><div class="cd-credit"><b>' +
+      esc(check.title || '订阅 #' + check.sid) + ' · ' + esc(check.episode) +
+      '</b><span class="warn">转存待核对</span></div><div>' +
+      esc([check.source, DISKS[check.target] || check.target, fmtTime(check.at)].join(' · ')) +
+      '</div><div class="cd-entry-hint">未收到明确结果，已暂停同集转存。请先核对本体任务和网盘。</div>' +
+      '<button type="button" class="cd-chip" data-release-check="' + esc(check.id) +
+      '">确认未转存，允许重试</button></article>';
+  }
   if (h.body_history_unavailable && ['全部', 'Re0'].includes(ledgerSource)) {
     html += '<p class="cd-ledger-note">本体历史暂时读取不完整，Re0 记录可能缺失。</p>';
   }
   if (!selected.length) {
+    if (checkCount) return html;
     return html + '<div class="cd-empty">暂无' +
       (ledgerSource === '全部' ? '资源' : esc(ledgerSource)) + '记录</div>';
   }
   html += '<div class="cd-entries">' + selected.slice(0, ledgerLimit).map((row) => {
     const good = ['已转存', '已提交离线'].includes(row.status);
-    const tone = good ? 'good' : /失败|限流|冷静|待核对/.test(row.status) ? 'warn' : '';
+    const tone = good ? 'good' : /失败|限流|冷静|待核对|失效/.test(row.status) ? 'warn' : '';
     const m = row.meta || {};
     const specs = [row.episode, row.quality || m.resolution, m.size].filter(Boolean);
     const route = [m.purpose, row.method, DISKS[row.target] || row.target].filter(Boolean);
@@ -844,8 +858,9 @@ function historyOutcome(it) {
   const interrupted = it.status === 'failed' && /已中断|超过5分钟/.test(it.message || '');
   const timeout = (st.timeout_titles || []).includes(title);
   const failed = rows.filter((r) => r.result === '失败');
-  const pending = rows.some((r) => r.result === '本体处理中') ||
-    entries.some((e) => !e.transferred);
+  const verify = rows.some((r) => r.result === '待核对');
+  const pending = verify || rows.some((r) => r.result === '本体处理中') ||
+    entries.some((e) => !e.transferred && !['分享已失效', '已替代'].includes(e.state));
   const running = it.status === 'running';
   const error = !!(failed.length || details.some((d) => d.status === '转存失败') ||
     bodies.some((b) => ['failed', 'partial'].includes(b.status)) ||
@@ -857,7 +872,7 @@ function historyOutcome(it) {
   const parts = [];
   let label, episode = '', hint = '';
   const issue = interrupted ? '检查中断' : timeout ? '部分来源超时' :
-    error ? '部分失败' : pending ? '等待确认' : '';
+    error ? '部分失败' : verify ? '转存待核对' : pending ? '等待确认' : '';
   if (done) {
     const all = (pred) => transfers.length && transfers.every(pred);
     label = all((r) => r.offline) ? '已提交离线' : all((r) => /^洗版/.test(r.result)) ? '已洗版' :
@@ -894,7 +909,7 @@ function historyOutcome(it) {
     if (failure?.operation) label = failure.operation + '失败';
     if (failure?.episode) episode = failure.episode;
     parts.push(failure?.source, failure?.target, failure?.reason || (interrupted ? '请重新检查' :
-      timeout ? '本轮未查全' : pending ? entries[0]?.state || '等待转存结果' : '展开查看详情'));
+      timeout ? '本轮未查全' : verify ? '请查看资源账本' : pending ? entries[0]?.state || '等待转存结果' : '展开查看详情'));
   } else if (rows.length || bodies.length || !it.changed) {
     const sources = unique(rows.map((r) => r.source));
     const count = rows.length ? rows.reduce((n, r) => n + (r.candidates || 0), 0) :
@@ -1131,6 +1146,36 @@ function renderHistory(h) {
       }
     }).catch(() => { if (slot.isConnected) slot.textContent = '账本读取失败，请点击刷新重试。'; });
   }
+  root.querySelectorAll('[data-release-check]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.releaseCheck;
+      const check = (h.transfer_checks || []).find((v) => v.id === id);
+      if (!check) return;
+      modal('允许下次检查重试', '<p>《' + esc(check.title) + '》' + esc(check.episode) +
+        ' · ' + esc(DISKS[check.target] || check.target) +
+        '</p><p>仅在确认任务已失败且网盘没有收到资源时继续。仍在处理或已成功时，请取消，避免重复转存或扣分。</p>',
+        '<button type="button" class="cd-btn" id="retry-no">取消</button>' +
+        '<button type="button" class="cd-btn danger" id="retry-yes">确认未转存</button>');
+      $('#retry-no').addEventListener('click', closeModal);
+      $('#retry-yes').addEventListener('click', async (ev) => {
+        const ok = ev.currentTarget;
+        if (ok.disabled) return;
+        ok.disabled = true;
+        activeOps++;
+        try {
+          const result = await call('release_transfer_check', {id, confirmed_failed: true});
+          mutationSeq++;
+          closeModal();
+          h.transfer_checks = h.transfer_checks.filter((v) => v.id !== id);
+          if (tab === 'history' && historyData === h) renderHistory(h);
+          TTD.notify(result.message, 'success');
+        } catch (e) {
+          ok.disabled = false;
+          TTD.notify(e.message || '请刷新账本后核对', 'error');
+        } finally { activeOps--; }
+      });
+    });
+  });
   root.querySelectorAll('[data-resource-key]').forEach((el) => {
     el.addEventListener('toggle', () => {
       if (el.open) ledgerExpanded.add(el.dataset.resourceKey);

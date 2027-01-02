@@ -330,6 +330,8 @@ html{scroll-padding-bottom:132px}
 .cd-ledger-nav [aria-pressed=true]{background:var(--cd-primary-soft);color:var(--cd-primary);font-weight:700}
 .cd-entries{display:grid;gap:10px}
 .cd-entry{padding:13px 15px;background:var(--cd-surface);border:1px solid var(--cd-line);border-radius:16px;min-width:0;color:var(--ttd-sub);font-size:13px;overflow-wrap:anywhere}
+.cd-entry.cd-verify{margin-block:10px}
+.cd-verify .cd-chip{margin-top:10px}
 .cd-entry header,.cd-entry-title{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
 .cd-entry header span{font-weight:650;color:var(--cd-primary)}
 .cd-entry time{font-size:12px;font-variant-numeric:tabular-nums}

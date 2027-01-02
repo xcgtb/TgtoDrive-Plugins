@@ -23,6 +23,19 @@ console.log(JSON.stringify(expandHistByTitle([item]).map(historyOutcome)));
 
 
 class TestHistory(unittest.TestCase):
+    def test_pending_receipt_is_not_a_success_or_quiet_round(self):
+        msg = ("Re0·《甲》→115 网盘：候选1条；盘搜S01E20转存待核对，请查看资源账本\n"
+               "盘搜·《甲》→115 网盘：候选2条；盘搜S01E20转存待核对，请查看资源账本")
+        stats = plugin._run_stats(msg)
+        self.assertEqual(stats["transferred"], 0)
+        self.assertEqual([r["source"] for r in stats["rows"]
+                          if r["result"] == "待核对"], ["盘搜"])
+        [result] = view({"kind": "chase", "stats": stats})
+        self.assertTrue(result["attention"])
+        self.assertFalse(result["done"])
+        self.assertFalse(result["quiet"])
+        self.assertEqual(result["label"], "转存待核对")
+
     def test_shared_receipt_preserves_all_actions_without_double_count(self):
         result = ("聚影已转存S01E02（补缺口第2集），2分（实扣，报价3分）：成功；"
                   "盘搜已离线提交到115S01E08，0分：已提交")
