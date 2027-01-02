@@ -1,124 +1,127 @@
 {
-    "author": "\u03b2",
-    "description": "PT \u7ad9\uff08NexusPHP\uff09\u8d44\u6e90\u63a5\u5165\u5f71\u89c6\u63a2\u7d22\u548c\u4fa7\u8fb9\u680f\uff1a\u641c\u514d\u8d39\u79cd\u3001\u52a0\u5165 qBittorrent \u505a\u79cd\uff0c\u7aef\u53e3\u5b88\u536b\u4e0e\u5b8c\u6210\u5f85\u79d2\u4f20\u6e05\u5355\u3002",
-    "entry": "plugin.py",
-    "heartbeat": {
-        "cron": "3-59/10 * * * *"
+  "author": "β",
+  "description": "PT 站（NexusPHP）资源接入影视探索和侧边栏：搜免费种、加入 qBittorrent 做种，端口守卫与完成待秒传清单。",
+  "entry": "plugin.py",
+  "heartbeat": {
+    "cron": "3-59/10 * * * *"
+  },
+  "id": "ttd-pt",
+  "inputs": [
+    {
+      "default": "",
+      "help": "如 http://192.168.1.10:18080，留空则面板/加种不可用。",
+      "label": "qB 地址",
+      "name": "qb_url",
+      "required": false,
+      "type": "text"
     },
-    "id": "ttd-pt",
-    "inputs": [
-        {
-            "default": "",
-            "help": "\u5982 http://192.168.1.10:18080\uff0c\u7559\u7a7a\u5219\u9762\u677f/\u52a0\u79cd\u4e0d\u53ef\u7528\u3002",
-            "label": "qB \u5730\u5740",
-            "name": "qb_url",
-            "required": false,
-            "type": "text"
-        },
-        {
-            "default": "",
-            "help": "qB \u5f00\u4e86\u514d\u5bc6/\u672c\u5730\u7ed5\u8fc7\u53ef\u7559\u7a7a\u3002",
-            "label": "qB \u7528\u6237\u540d",
-            "name": "qb_username",
-            "required": false,
-            "type": "text"
-        },
-        {
-            "default": "",
-            "help": "\u6709\u63a9\u7801=\u5df2\u4fdd\u5b58\uff0c\u7a7a=\u672a\u586b\u3002",
-            "label": "qB \u5bc6\u7801",
-            "name": "qb_password",
-            "required": false,
-            "type": "password"
-        },
-        {
-            "default": "https://hhanclub.net",
-            "help": "NexusPHP \u7ad9\u70b9\uff0c\u53ef\u6539\u6210\u81ea\u5df1\u7684\u7ad9\u3002",
-            "label": "PT \u7ad9\u70b9\u5730\u5740",
-            "name": "pt_base",
-            "required": false,
-            "type": "text"
-        },
-        {
-            "default": "",
-            "help": "\u6d4f\u89c8\u5668\u767b\u5f55\u540e\u590d\u5236\u6574\u6bb5 Cookie\uff1b\u6709\u63a9\u7801=\u5df2\u4fdd\u5b58\u3002",
-            "label": "PT Cookie",
-            "name": "pt_cookie",
-            "required": false,
-            "type": "password"
-        },
-        {
-            "default": "",
-            "help": "\u53ef\u9009\uff0c\u542b passkey \u4e0d\u8981\u5916\u53d1\uff1b\u6709\u63a9\u7801=\u5df2\u4fdd\u5b58\u3002",
-            "label": "PT RSS \u94fe\u63a5",
-            "name": "pt_rss",
-            "required": false,
-            "type": "password"
-        },
-        {
-            "default": "",
-            "help": "\u4e0b\u8f7d\u5b8c\u6210\u540e\u5f85\u79d2\u4f20\u5230\u7684 115 \u76ee\u5f55\u540d\uff08\u672c\u9636\u6bb5\u53ea\u8bb0\u5f55\u3001\u4e0d\u81ea\u52a8\u4e0a\u4f20\uff09\u3002",
-            "label": "115 \u76ee\u6807\u76ee\u5f55\u540d",
-            "name": "target_115_dir",
-            "required": false,
-            "type": "text"
-        },
-        {
-            "default": "",
-            "help": "qB \u4fdd\u5b58\u8def\u5f84\uff0c\u7559\u7a7a\u7528 qB \u9ed8\u8ba4\u3002",
-            "label": "\u672c\u5730\u4e0b\u8f7d\u76ee\u5f55",
-            "name": "local_download_dir",
-            "required": false,
-            "type": "text"
-        },
-        {
-            "default": true,
-            "help": "\u641c\u7d22\u7ed3\u679c\u514d\u8d39\u79cd\u6392\u524d\u9762\u3002",
-            "label": "\u514d\u8d39\u79cd\u4f18\u5148",
-            "name": "free_first",
-            "type": "switch"
-        },
-        {
-            "default": true,
-            "help": "\u5f00\u542f\u65f6\u975e\u514d\u8d39\u79cd\u62d2\u7edd\u52a0\u5165 qB\u3002",
-            "label": "\u53ea\u4e0b\u514d\u8d39",
-            "name": "only_free",
-            "type": "switch"
-        },
-        {
-            "default": 51413,
-            "help": "qB \u76d1\u542c\u7aef\u53e3\u504f\u79bb\u6b64\u503c\u65f6\u81ea\u52a8\u6539\u56de\uff1b0=\u5173\u95ed\u5b88\u536b\u3002",
-            "label": "\u505a\u79cd\u7aef\u53e3\u5b88\u536b",
-            "name": "listen_port_guard",
-            "type": "number"
-        }
-    ],
-    "media_sources": [
-        {
-            "icon": "\ud83d\udce5",
-            "id": "pt",
-            "label": "PT",
-            "resolve": false,
-            "search": true
-        }
-    ],
-    "name": "PT\u8d44\u6e90",
-    "schema_version": 1,
-    "sidebar": {
-        "actions": [
-            "status",
-            "search",
-            "add",
-            "panel"
-        ],
-        "group": "\u5f71\u89c6\u53d1\u73b0",
-        "icon": "\ud83d\udce5",
-        "label": "PT\u8d44\u6e90",
-        "order": 14,
-        "page_css": "page.css",
-        "page_html": "page.html",
-        "page_js": "page.js"
+    {
+      "default": "",
+      "help": "qB 开了免密/本地绕过可留空。",
+      "label": "qB 用户名",
+      "name": "qb_username",
+      "required": false,
+      "type": "text"
     },
-    "timeout": 60,
-    "version": "0.1.0"
+    {
+      "default": "",
+      "help": "有掩码=已保存，空=未填。",
+      "label": "qB 密码",
+      "name": "qb_password",
+      "required": false,
+      "type": "password"
+    },
+    {
+      "default": "https://hhanclub.net",
+      "help": "NexusPHP 站点，可改成自己的站。",
+      "label": "PT 站点地址",
+      "name": "pt_base",
+      "required": false,
+      "type": "text"
+    },
+    {
+      "default": "",
+      "help": "浏览器登录后复制整段 Cookie；有掩码=已保存。",
+      "label": "PT Cookie",
+      "name": "pt_cookie",
+      "required": false,
+      "type": "password"
+    },
+    {
+      "default": "",
+      "help": "可选，含 passkey 不要外发；有掩码=已保存。",
+      "label": "PT RSS 链接",
+      "name": "pt_rss",
+      "required": false,
+      "type": "password"
+    },
+    {
+      "default": "",
+      "help": "下载完成后待秒传到的 115 目录名（本阶段只记录、不自动上传）。",
+      "label": "115 目标目录名",
+      "name": "target_115_dir",
+      "required": false,
+      "type": "text"
+    },
+    {
+      "default": "",
+      "help": "qB 保存路径，留空用 qB 默认。",
+      "label": "本地下载目录",
+      "name": "local_download_dir",
+      "required": false,
+      "type": "text"
+    },
+    {
+      "default": true,
+      "help": "搜索结果免费种排前面。",
+      "label": "免费种优先",
+      "name": "free_first",
+      "type": "switch"
+    },
+    {
+      "default": true,
+      "help": "开启时非免费种拒绝加入 qB。",
+      "label": "只下免费",
+      "name": "only_free",
+      "type": "switch"
+    },
+    {
+      "default": 51413,
+      "help": "qB 监听端口偏离此值时自动改回；0=关闭守卫。",
+      "label": "做种端口守卫",
+      "name": "listen_port_guard",
+      "type": "number"
+    }
+  ],
+  "media_sources": [
+    {
+      "icon": "plugin://icons/sidebar.svg",
+      "id": "pt",
+      "label": "PT",
+      "resolve": false,
+      "search": true
+    }
+  ],
+  "name": "PT资源",
+  "schema_version": 1,
+  "sidebar": {
+    "actions": [
+      "status",
+      "search",
+      "add",
+      "panel"
+    ],
+    "group": "影视发现",
+    "icon": "plugin://icons/sidebar.svg",
+    "label": "PT资源",
+    "order": 17,
+    "page_css": "page.css",
+    "page_html": "page.html",
+    "page_js": "page.js",
+    "assets": [
+      "icons/sidebar.svg"
+    ]
+  },
+  "timeout": 60,
+  "version": "0.1.0"
 }
