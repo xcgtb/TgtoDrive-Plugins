@@ -1,6 +1,6 @@
 """多路检索，自动补集追新并转存到所选网盘。"""
 
-__version__ = "2.1.8"
+__version__ = "2.1.9"
 import contextlib
 import fcntl
 import logging
@@ -435,23 +435,14 @@ def _sharer_mode(pref):
     return 'exclusive' if str(pref.get('sharer') or '').strip() else 'global'
 
 
-def _sharer_of(row):
-    row = row or {}
-    name = str(row.get('sharer') or '').strip()
-    if name:
-        return name
-    raw = row.get('raw') or {}
-    user = raw.get('user') if isinstance(raw, dict) else None
-    if isinstance(user, dict):
-        return str(user.get('nickname') or '').strip()
-    return ''
-
-
 def _sharer_match(row, pref):
     sharer = str((pref or {}).get('sharer') or '').strip()
     if not sharer:
         return True
-    return sharer in _sharer_of(row)
+    import unicodedata
+    # 区分大小写与内部空格，避免同名片段或相近昵称冒充绑定者。
+    return (unicodedata.normalize('NFC', sharer)
+            == unicodedata.normalize('NFC', _resource_sharer(row, limit=None)))
 
 
 def _sharer_rank(row, pref):
@@ -2048,7 +2039,7 @@ def _derive_stopped(context, subs_by_id, cands, stopped,
         cand = c.get('candidate') or {}
         info = _normalize_candidate(
             context, sub, _movie_info(_cand_episode(c), sub),
-            fetch, guard=False)
+            fetch)
         target = (cand.get('target_provider')
                   or c.get('target_provider')
                   or cand.get('provider') or c.get('provider')
@@ -2102,10 +2093,14 @@ def _suspected_new_season(start, end, last):
     终点不超过 TMDB 单季总集数也不是新季重排，必须归一；
     只有起始集小、跨度小的 S03E01-10 这类才疑似真新季。"""
     end = _ep_int(end) or 0
-    if not last or not end or end == COMPLETE_UNKNOWN_EP \
-            or end > last:
+    if not end or end == COMPLETE_UNKNOWN_EP:
         return False
     start = _ep_int(start) or end
+    # TMDB 末季的集数可能滞后，低集号不能仅因超过末季集数就并季。
+    if end <= 30:
+        return True
+    if last and end > last:
+        return False
     if start > 30:
         return False
     if end - start >= 30 and end > 60:
@@ -2113,7 +2108,13 @@ def _suspected_new_season(start, end, last):
     return True
 
 
-def _normalize_season_info(info, detail, guard=True):
+def _range_season(season, start, end, total, last):
+    if not total or not season or season <= total:
+        return season
+    return season if _suspected_new_season(start, end, last) else total
+
+
+def _normalize_season_info(info, detail):
     """季号乱标归一化：候选季号超过 TMDB 总季数时归到最后一
     季，集号绝对保留（S03E110 -> S01E110，TMDB 只有 1 季）。
     护栏：集号重新计数疑似 TMDB 还没收录的真新季才跳过
@@ -2135,10 +2136,9 @@ def _normalize_season_info(info, detail, guard=True):
         seg = dict(seg)
         season = _season_key(seg.get('season'))
         end = _ep_int(seg.get('end')) or 0
-        if season and season > total and not (
-                guard and _suspected_new_season(
-                    seg.get('start'), end, last)):
-            seg['season'] = season = total
+        mapped = _range_season(season, seg.get('start'), end, total, last)
+        if mapped != season:
+            seg['season'] = season = mapped
             changed = True
         old = merged.get(season)
         if old is None:
@@ -2160,6 +2160,8 @@ def _normalize_season_info(info, detail, guard=True):
         return info
     new_segs = [merged[k] for k in sorted(
         merged, key=lambda x: (x is None, x or 0))]
+    # 保留原始段。待核对的转存需在 TMDB 缓存命中和未命中时均能匹配。
+    info['_original_segments'] = segs
     primary = max(new_segs, key=lambda x: (
         -1 if x['season'] is None else x['season'], x['end'] or 0))
     info.update({'season': primary['season'],
@@ -2186,12 +2188,8 @@ def _detail_for(context, sub, fetch, memo=None):
     return detail
 
 
-def _normalize_candidate(context, sub, info, fetch, memo=None,
-                         guard=True):
-    """候选入池前季号归一化一处入口：四路候选与已转回执重放
-    共用。季号不超过 1 不可能超总季数，不查 TMDB；电影不归一；
-    TMDB 读不到原样。guard=False 用于已转存记账重放（已发生的
-    转存按账本自愈口径无条件并入最后一季，防旧季桶每轮重建）。"""
+def _normalize_candidate(context, sub, info, fetch, memo=None):
+    """新候选与已转回执使用相同的季号保护。"""
     if not info or info.get('movie') or _is_movie_sub(sub) \
             or fetch is None:
         return info
@@ -2201,34 +2199,31 @@ def _normalize_candidate(context, sub, info, fetch, memo=None,
     if not any(season and season >= 2 for season in seasons):
         return info
     return _normalize_season_info(
-        info, _detail_for(context, sub, fetch, memo), guard=guard)
+        info, _detail_for(context, sub, fetch, memo))
 
 
-def _map_ledger_season(context, sub, season, fetch, memo=None):
-    """账本季号映射：超过 TMDB 总季数的旧季桶并入最后一季
-    （与存量自愈同口径，无条件）；读不到 TMDB 原样。"""
+def _map_ledger_season(context, sub, season, fetch, memo=None, entry=None):
     season = _season_key(season)
     if not sub or not season or season < 2 or fetch is None:
         return season
-    total, _counts, _last = _tmdb_total_counts(
-        _detail_for(context, sub, fetch, memo))
-    return total if total and season > total else season
+    total, _, last = _tmdb_total_counts(_detail_for(context, sub, fetch, memo))
+    entry = entry or {}
+    eps = entry.get('episodes') or []
+    end = _ep_int(entry.get('end') or entry.get('episode')) or 0
+    start = _ep_int(entry.get('start'))
+    if eps:
+        numbers = [e for e in map(_ep_int, eps) if e]
+        if numbers:
+            start, end = min(numbers), max(numbers)
+    return _range_season(season, start, end, total, last)
 
 
-def _map_ledger_seasons(context, sub, by_season, fetch, memo=None):
-    """账本 {季: 集数集合} 按 _map_ledger_season 合并映射，
-    集数集合并集不丢集。"""
-    by_season = by_season or {}
-    if not sub or fetch is None or not any(
-            season and season >= 2 for season in by_season):
-        return by_season
-    total, _counts, _last = _tmdb_total_counts(
-        _detail_for(context, sub, fetch, memo))
-    if not total:
-        return by_season
+def _map_ledger_seasons(context, sub, by_season, fetch, memo=None, entry=None):
+    """按实际覆盖的集号判断，旧账本只有 episode 时与主段一致。"""
     out = {}
-    for season, eps in by_season.items():
-        mapped = total if season and season > total else season
+    for season, eps in (by_season or {}).items():
+        meta = {'episodes': eps} if eps else entry
+        mapped = _map_ledger_season(context, sub, season, fetch, memo, meta)
         out.setdefault(mapped, set()).update(eps or set())
     return out
 
@@ -3195,10 +3190,8 @@ def _merge_inventory(context, subs, have, episodes, progress=None,
                 if _total:
                     _mapped = {}
                     for _sn, _eps in seasons.items():
-                        _ns = _total if _sn and _sn > _total \
-                            and _eps and not _suspected_new_season(
-                                min(_eps), max(_eps), _last) \
-                            else _sn
+                        _ns = (_range_season(_sn, min(_eps), max(_eps), _total, _last)
+                               if _eps else _sn)
                         _mapped.setdefault(_ns, set()).update(_eps)
                     seasons = _mapped
             for season, eps in seasons.items():
@@ -3474,6 +3467,8 @@ def _tmdb_detail(context, sub, fetch):
             and time.time() - (ent.get('at') or 0) < _cache_ttl:
         _TMDB_MEMO[(str(path), key)] = (time.time(), ent['detail'])
         return ent['detail']
+    if (context or {}).get('_tmdb_cache_only'):
+        return {}
     try:
         payload = fetch('/api/media/details/tmdb/tv/%d' % tmdb)
         detail = (payload.get('data') if isinstance(payload, dict)
@@ -3580,41 +3575,48 @@ def _derive_stopped_tmdb(context, subs_by_id, stopped, episodes,
     return changed
 
 
-def _heal_season_buckets(context, subs_by_id, progress, episodes,
-                         complete, quality, stopped, fetch,
-                         memo=None):
-    """存量自愈：账本里季号超过 TMDB 总季数的旧季桶合并到
-    最后一季（进度取大、集数集合并、完结取已知终点大者、
-    画质取高、停止取大），合并前整份备份账本文件，备份失败
-    不改账本。TMDB 读不到不合并。返回提示行列表。
-    只治季号乱标；疑似串剧的账不在这里猜，见 _ledger_identity。"""
-    stores = [progress or {}, episodes or {}, complete or {},
-              quality or {}]
-    suspect = set()
-    for store in stores:
-        for key in store:
-            if len(key) == 3 and key[2] and key[2] >= 2:
-                suspect.add(str(key[0]))
-    for key in (stopped or {}):
-        if len(key) == 2 and key[1] and key[1] >= 2:
-            suspect.add(str(key[0]))
+def _season_moves(context, subs, progress, episodes, complete, quality, stopped,
+                  fetch, memo):
+    """先算完整迁移计划，避免改写 progress 后又拿新值判定其它账本。"""
+    if fetch is None:
+        return {}
+    by_id = {str(k): v for k, v in subs.items()}
+    keys = set(progress) | set(episodes) | set(complete) | set(quality)
+    memo = {} if memo is None else memo
     plans = {}
-    for sid_key in suspect:
-        sub = next((v for k, v in (subs_by_id or {}).items()
-                    if str(k) == sid_key), None)
-        if not sub or _is_movie_sub(sub) or fetch is None:
+    for key in keys:
+        sid, target, season = key
+        sub = by_id.get(str(sid))
+        if not season or season < 2 or not sub or _is_movie_sub(sub):
             continue
-        total, _counts, _last = _tmdb_total_counts(
-            _detail_for(context, sub, fetch, memo))
-        if not total:
+        total, _, last = _tmdb_total_counts(_detail_for(context, sub, fetch, memo))
+        if not total or season <= total:
             continue
-        over = any(len(k) == 3 and str(k[0]) == sid_key
-                   and k[2] and k[2] > total
-                   for store in stores for k in store) or any(
-            len(k) == 2 and str(k[0]) == sid_key
-            and k[1] and k[1] > total for k in (stopped or {}))
-        if over:
-            plans[sid_key] = (sub, total)
+        eps = set((episodes.get(key) or {}).get('eps') or [])
+        eps.update(x for x in map(_ep_int, (
+            progress.get(key), complete.get(key), (quality.get(key) or {}).get('episode')))
+                   if x and x != COMPLETE_UNKNOWN_EP)
+        if not eps or _range_season(season, min(eps), max(eps), total, last) == season:
+            continue
+        plans.setdefault(str(sid), (sub, total, set()))[2].add(key)
+    # 停止状态没有网盘维度，同季多盘必须一致且不能与小集号证据冲突。
+    for key, state in stopped.items():
+        sid, season = key
+        if str(sid) not in plans or not season:
+            continue
+        sub, total, move = plans[str(sid)]
+        affected = {k for k in keys if str(k[0]) == str(sid) and k[2] == season}
+        ep = _ep_int((state or {}).get('ep'))
+        if affected and affected <= move and (not ep or ep > 30):
+            move.add(key)
+    return plans
+
+
+def _heal_season_buckets(context, subs_by_id, progress, episodes,
+                         complete, quality, stopped, fetch, memo=None, *, display=False):
+    """确认绝对集号后合并；页面只改内存，检查轮先备份再落盘。"""
+    plans = _season_moves(context, subs_by_id, progress, episodes, complete,
+                          quality, stopped, fetch, memo)
     if not plans:
         return []
     data_dir = Path((context or {}).get('data_dir') or '.')
@@ -3622,7 +3624,7 @@ def _heal_season_buckets(context, subs_by_id, progress, episodes,
              _complete_path(context), _quality_path(context),
              _stopped_path(context)]
     existing = [f for f in files if f.exists()]
-    if existing:
+    if existing and not display:
         import shutil, time
         stamp = time.strftime('%Y%m%d%H%M%S')
         backup = data_dir / ('season_heal_backup_' + stamp)
@@ -3638,16 +3640,14 @@ def _heal_season_buckets(context, subs_by_id, progress, episodes,
         except Exception:
             return ['季号账本自愈已暂停：合并前备份失败，未改账本']
     notes = []
-    for sid_key, (sub, total) in sorted(plans.items()):
+    for sid_key, (sub, total, move) in sorted(plans.items()):
         for key in [k for k in progress
-                    if str(k[0]) == sid_key and k[2]
-                    and k[2] > total]:
+                    if k in move]:
             new_key = (key[0], key[1], total)
             progress[new_key] = max(progress.get(new_key, 0),
                                     progress.pop(key))
         for key in [k for k in episodes
-                    if str(k[0]) == sid_key and k[2]
-                    and k[2] > total]:
+                    if k in move]:
             ent = episodes.pop(key) or {}
             new_key = (key[0], key[1], total)
             old = episodes.get(new_key)
@@ -3670,16 +3670,14 @@ def _heal_season_buckets(context, subs_by_id, progress, episodes,
                 old['floor'] = max(old.get('floor') or 0,
                                    ent.get('floor') or 0)
         for key in [k for k in complete
-                    if str(k[0]) == sid_key and k[2]
-                    and k[2] > total]:
+                    if k in move]:
             ep = complete.pop(key)
             new_key = (key[0], key[1], total)
             if new_key not in complete \
                     or (ep or 0) > (complete[new_key] or 0):
                 complete[new_key] = ep
         for key in [k for k in quality
-                    if str(k[0]) == sid_key and k[2]
-                    and k[2] > total]:
+                    if k in move]:
             ent = quality.pop(key) or {}
             new_key = (key[0], key[1], total)
             old = quality.get(new_key)
@@ -3709,8 +3707,7 @@ def _heal_season_buckets(context, subs_by_id, progress, episodes,
             merged['eps'] = per_ep
             quality[new_key] = merged
         for key in [k for k in stopped
-                    if str(k[0]) == sid_key and k[1]
-                    and k[1] > total]:
+                    if k in move]:
             ent = stopped.pop(key) or {}
             new_key = (key[0], total)
             old = stopped.get(new_key)
@@ -3725,9 +3722,11 @@ def _heal_season_buckets(context, subs_by_id, progress, episodes,
                                            ent.get('at')) if x]
                               or [old.get('at')])}
         notes.append(
-            '《%s》季号账本已自愈：超过 TMDB 总季数的旧季桶已合并'
+            '《%s》季号账本已自愈：已确认的绝对集号已合并'
             '到 S%02d（集数/进度/画质不丢，合并前已备份）'
             % (sub.get('title'), total))
+    if display:
+        return notes
     for save, store in ((_save_progress, progress),
                         (_save_episodes, episodes),
                         (_save_complete, complete),
@@ -3741,91 +3740,24 @@ def _heal_season_buckets(context, subs_by_id, progress, episodes,
 
 
 
-def _display_map_over_season(context, subs_by_id, progress,
-                             episodes, complete, stopped,
-                             fetch, memo=None):
-    """卡片显示只读归一：超 TMDB 总季数的旧季桶在内存里
-    合并到最后一季，更新后不用等检查轮自愈卡片就正确；
-    不落盘、不备份，正式自愈仍在检查轮做。TMDB 读不到
-    原样显示。只查有超季桶的订阅，正常订阅零额外请求。"""
-    stores = [progress or {}, episodes or {}, complete or {}]
-    suspect = {str(k[0]) for store in stores for k in store
-               if len(k) == 3 and k[2] and k[2] >= 2}
-    suspect |= {str(k[0]) for k in (stopped or {})
-                if len(k) == 2 and k[1] and k[1] >= 2}
-    for sid_key in suspect:
-        sub = next((v for k, v in (subs_by_id or {}).items()
-                    if str(k) == sid_key), None)
-        if not sub or _is_movie_sub(sub) or fetch is None:
-            continue
-        total, _counts, _last = _tmdb_total_counts(
-            _detail_for(context, sub, fetch, memo))
-        if not total:
-            continue
-        for key in [k for k in progress
-                    if str(k[0]) == sid_key and k[2]
-                    and k[2] > total]:
-            new_key = (key[0], key[1], total)
-            progress[new_key] = max(progress.get(new_key, 0),
-                                    progress.pop(key))
-        for key in [k for k in episodes
-                    if str(k[0]) == sid_key and k[2]
-                    and k[2] > total]:
-            ent = episodes.pop(key) or {}
-            new_key = (key[0], key[1], total)
-            old = episodes.get(new_key)
-            if old is None:
-                episodes[new_key] = ent
-                continue
-            old['eps'] = set(old.get('eps') or []) \
-                | set(ent.get('eps') or [])
-            pending = dict(old.get('pending') or {})
-            for ep, ts in (ent.get('pending') or {}).items():
-                pending[ep] = max(float(ts), pending.get(ep, 0))
-            old['pending'] = pending
-            if old.get('baseline') or ent.get('baseline') \
-                    or 1 in old['eps']:
-                old['baseline'] = True
-                old['floor'] = 0
-            else:
-                old['floor'] = max(old.get('floor') or 0,
-                                   ent.get('floor') or 0)
-        for key in [k for k in complete
-                    if str(k[0]) == sid_key and k[2]
-                    and k[2] > total]:
-            ep = complete.pop(key)
-            new_key = (key[0], key[1], total)
-            if new_key not in complete \
-                    or (ep or 0) > (complete[new_key] or 0):
-                complete[new_key] = ep
-        for key in [k for k in stopped
-                    if str(k[0]) == sid_key and k[1]
-                    and k[1] > total]:
-            ent = stopped.pop(key) or {}
-            new_key = (key[0], total)
-            old = stopped.get(new_key)
-            if old is None:
-                stopped[new_key] = ent
-            else:
-                ep = max(_ep_int(old.get('ep')) or 0,
-                         _ep_int(ent.get('ep')) or 0)
-                stopped[new_key] = {**old, 'ep': ep or None}
+def _display_map_over_season(context, subs_by_id, progress, episodes,
+                             complete, stopped, fetch, memo=None):
+    """与任务使用相同的合并规则，只更新页面局部数据。"""
+    _heal_season_buckets(context, subs_by_id, progress, episodes,
+                         complete, {}, stopped, fetch, memo, display=True)
 
 
-
-def _clear_sub_records(context, sid):
-    """清除某订阅全部转存账本（串剧/错桶一键清基线）：
-    progress/episodes/complete/quality/stopped 按 sid 清，
-    栖影/盘搜/聚影三路账本按 subscription_id 清，转存
-    待核对按 sid 清；Re0 本体候选无本地账本。清前整份
-    备份账本文件，备份失败不改账本；不删网盘/strm 文件，
-    不清追更历史。清后下次检查靠库存扫描重建真实进度。
-    返回清掉的条目数。"""
+def _clear_sub_records(context, sid, *, cancelled=False):
+    """纠错只清可重建记录，保留不确定的转存和未完成的栖影解锁。
+    仅在确认取消订阅后清理该订阅的在途记录。始终先备份再改写。
+    """
     import json, shutil, time
     data_dir = Path((context or {}).get('data_dir') or '.')
     ledger_files = [data_dir / name for name in (
         'hdhaven_ledger.json', 'pansou_ledger.json',
-        'juying_ledger.json', 'transfer_checks.json')]
+        'juying_ledger.json')]
+    if cancelled:
+        ledger_files.append(data_dir / 'transfer_checks.json')
     files = [_progress_path(context), _episodes_path(context),
              _complete_path(context), _quality_path(context),
              _stopped_path(context)] + ledger_files
@@ -3871,7 +3803,9 @@ def _clear_sub_records(context, sid):
             else 'subscription_id'
         keys = [k for k, ent in doc.items()
                 if isinstance(ent, dict)
-                and str(ent.get(field)) == str(sid)]
+                and str(ent.get(field)) == str(sid)
+                and (cancelled or path.name != 'hdhaven_ledger.json'
+                     or ent.get('transferred') is True)]
         if keys:
             for k in keys:
                 doc.pop(k, None)
@@ -4837,11 +4771,31 @@ def _transfer_ranges(info, text=''):
     return ranges or [[1, 0, 0]]
 
 
+def _original_ranges(info, text):
+    original = (info or {}).get('_original_segments')
+    if not original:
+        return []
+    return _transfer_ranges(dict(info, segments=original), text)
+
+
 class _TransferChecks:
     """结果不明只暂停相交集数。真实库存补齐或用户核实失败后解除。"""
-    def __init__(self, context, landed=None):
+    def __init__(self, context, landed=None, subs=None, fetch=None, memo=None):
         self.path = Path((context or {}).get('data_dir') or '.') / 'transfer_checks.json'
         self.rows = self.read()
+        self.mapped = {}
+        # 旧版待核对只存当时的季号。运行时用本轮 TMDB 补一个映射，
+        # 不覆写原始记录，也不把待核对当成已转存。
+        if subs and fetch:
+            for key, row in self.rows.items():
+                sub = subs.get(row['sid'])
+                ranges = row.get('original') or row['ranges']
+                if not sub or not any(sn >= 2 for sn, _, _ in ranges):
+                    continue
+                total, _, last = _tmdb_total_counts(_detail_for(context, sub, fetch, memo))
+                if total:
+                    self.mapped[key] = [[_range_season(sn, a, b, total, last), a, b]
+                                        for sn, a, b in ranges]
         if landed and self.rows:
             for key, row in list(self.rows.items()):
                 if row.get('wash'):
@@ -4853,7 +4807,7 @@ class _TransferChecks:
                         seen = seen | landed.get((*k[:2], None), set())
                     return end >= start > 0 and end - start < len(seen) and all(
                         e in seen for e in range(start, end + 1))
-                if all(covered(*seg) for seg in row['ranges']):
+                if all(covered(*seg) for seg in self.mapped.get(key, row['ranges'])):
                     self.release(key)
 
     def read(self):
@@ -4877,11 +4831,13 @@ class _TransferChecks:
             self.rows.pop(key, None)
             return True
 
-    def hold(self, sid, target, info, text, title, source, wash=False):
+    def hold(self, sid, target, info, text, title, source, wash=False, *, url='', slug=''):
         import json, time, uuid
         item = dict(sid=sid, target=target, title=_display_text(title),
                     source=source, at=int(time.time()), wash=bool(wash),
-                    ranges=_transfer_ranges(info, text),
+                    ranges=_transfer_ranges(info, text), original=_original_ranges(info, text),
+                    link_key=_dead_link_key(url),
+                    haven_key=hashlib.sha256(str(slug).encode()).hexdigest() if slug else '',
                     episode=_range_text(info, text))
         key = uuid.uuid4().hex
         with _file_lock(self.path):
@@ -4889,14 +4845,20 @@ class _TransferChecks:
             rows[key] = self.rows[key] = item
             atomic(self.path, json.dumps(rows).encode(), 0o600)
 
-    def blocked(self, sid, target, info, text=''):
+    def blocked(self, sid, target, info, text='', *, url='', slug=''):
         ranges = None
-        for row in self.rows.values():
+        for key, row in self.rows.items():
             if row['sid'] != sid or row['target'] != target:
                 continue
-            ranges = ranges or _transfer_ranges(info, text)
+            if url and row.get('link_key') and row['link_key'] == _dead_link_key(url):
+                return True
+            if slug and row.get('haven_key') == hashlib.sha256(str(slug).encode()).hexdigest():
+                return True
+            if ranges is None:
+                ranges = _transfer_ranges(info, text) + _original_ranges(info, text)
+            pending = row['ranges'] + (row.get('original') or []) + self.mapped.get(key, [])
             for season, start, end in ranges:
-                for other, a, b in row['ranges']:
+                for other, a, b in pending:
                     if season == other and (not end or not b or start <= b and a <= end):
                         return True
         return False
@@ -6814,7 +6776,7 @@ def chase_fix(params, context=None):
             info = _normalize_candidate(
                 context, _sub_c,
                 _movie_info(_cand_episode(c), _sub_c), req,
-                _detail_memo, guard=False)
+                _detail_memo)
             _tgt_c = cand_target(c, _sub_c)
             _txt_c = _candidate_text(c.get('candidate') or {})
             if _all_segments_blocked(info, _txt_c, _sub_c,
@@ -6859,18 +6821,18 @@ def chase_fix(params, context=None):
                 continue
             _ent_season_l = _map_ledger_season(
                 context, _sub_l, ent.get('season'), req,
-                _detail_memo)
+                _detail_memo, ent)
             _lep = _ep_int(ent.get('episode')) or 0
             for _lseason, _leps in _map_ledger_seasons(
                     context, _sub_l, _ledger_eps_by_season(ent),
-                    req, _detail_memo).items():
+                    req, _detail_memo, ent).items():
                 key = _have_key(ent.get('subscription_id'),
                                 ent.get('target'), _lseason)
                 _seg_complete = any(
                     isinstance(sg, dict)
                     and _map_ledger_season(
                         context, _sub_l, sg.get('season'), req,
-                        _detail_memo) == _lseason
+                        _detail_memo, sg) == _lseason
                     and sg.get('is_complete')
                     for sg in ent.get('segments') or [])
                 if _seg_complete or (
@@ -6915,12 +6877,12 @@ def chase_fix(params, context=None):
                 continue
             _ent_season_p = _map_ledger_season(
                 context, _sub_p, ent.get('season'), req,
-                _detail_memo)
+                _detail_memo, ent)
             _pep = _ep_int(ent.get('episode')) or 0
             for _pseason, _peps in _map_ledger_seasons(
                     context, _sub_p,
                     _ledger_eps_by_season(ent), req,
-                    _detail_memo).items():
+                    _detail_memo, ent).items():
                 key = _have_key(ent.get('subscription_id'),
                                 ent.get('target'), _pseason)
                 if _peps:
@@ -6957,12 +6919,12 @@ def chase_fix(params, context=None):
                 continue
             _ent_season_j = _map_ledger_season(
                 context, _sub_j, ent.get('season'), req,
-                _detail_memo)
+                _detail_memo, ent)
             _jep = _ep_int(ent.get('episode')) or 0
             for _jseason, _jeps in _map_ledger_seasons(
                     context, _sub_j,
                     _ledger_eps_by_season(ent), req,
-                    _detail_memo).items():
+                    _detail_memo, ent).items():
                 key = _have_key(ent.get('subscription_id'),
                                 ent.get('target'), _jseason)
                 if _jeps:
@@ -7004,7 +6966,7 @@ def chase_fix(params, context=None):
         except Exception:
             pass
     dead_links = _load_dead_links(context)
-    checks = _TransferChecks(context, landed)
+    checks = _TransferChecks(context, landed, subs, req, _detail_memo)
     pool = {}  # (sid,target) -> [候选条目]，多路统一排序
     # 追更记录详细明细：每部剧每个网盘查了多少候选、最新集、跳过原因、积分
     detail = {}
@@ -7576,7 +7538,7 @@ def chase_fix(params, context=None):
                 (ent.get('cand') or {}).get('share_url')
                 or (ent.get('cand') or {}).get('url'))
             _txt = _candidate_text(ent.get('cand') or ent.get('row') or {})
-            if checks.blocked(sid, target, ent['info'], _txt):
+            if checks.blocked(sid, target, ent['info'], _txt, url=_ent_url):
                 continue
             if _dead_link_blocked(dead_links, _ent_url):
                 continue  # 本轮刚拉黑的死链不重复试，顺位试下一条
@@ -7641,7 +7603,7 @@ def chase_fix(params, context=None):
             except Exception as exc:
                 if _transfer_unknown(exc):
                     checks.hold(sid, target, ent['info'], _txt, subs[sid].get('title'),
-                                ent['source_label'], ent.get('wash'))
+                                ent['source_label'], ent.get('wash'), url=_ent_url)
                     fails.append('%s%s%s转存待核对，请查看资源账本'
                                  % (ent['source_label'], wash_txt, ep_txt))
                     continue
@@ -7992,7 +7954,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
     if dead_links is None:
         dead_links = _load_dead_links(context)
     if checks is None:
-        checks = _TransferChecks(context)
+        checks = _TransferChecks(context, subs=subs, fetch=req, memo={})
 
     def save_ledger():
         ledger_path.parent.mkdir(parents=True, exist_ok=True)
@@ -8011,7 +7973,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             if not isinstance(ent, dict):
                 ent = {}
                 ledger[ledger_key] = ent
-        if checks.blocked(sid, target, info, text):
+        if checks.blocked(sid, target, info, text, url=url, slug=slug):
             return
         _comp_unknown = (e == COMPLETE_UNKNOWN_EP)
         _segs = _segments_of(info, text) if info is not None else []
@@ -8076,7 +8038,7 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
             ent['transferred'] = False
             if _transfer_unknown(exc):
                 checks.hold(sid, target, info, text, ent.get('subscription_title'),
-                            '栖影', ent.get('wash'))
+                            '栖影', ent.get('wash'), url=url, slug=slug)
                 ent['transfer_state'] = 'unknown'
                 ent.pop('next_retry_at', None)
                 ent.pop('transfer_reason', None)
@@ -8203,7 +8165,8 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         if not _replay_pend:
             _report(lines, _sid, _desc + ' 跳过：' + _note_pend)
             continue
-        if checks.blocked(_sid, _target, _pend_info):
+        if checks.blocked(_sid, _target, _pend_info,
+                          url=_ent.get('share_url'), slug=_slug):
             continue
         if _all_segments_blocked(_pend_info, '', _sub, stopped,
                                  auto_stop):
@@ -8221,6 +8184,10 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
         if _target not in ('115', '123', 'guangya') or _target not in [
                 r['target_provider'] for r in rules_of(_sub)]:
             _report(lines, _sid, _desc + ' 跳过：目标网盘规则已停用，链接保留')
+            continue
+        current_rule = next(r for r in rules_of(_sub) if r['target_provider'] == _target)
+        if _sharer_blocked(_ent, {**_pref_dict(_sub), **_pref_dict(current_rule)}):
+            _report(lines, _sid, _desc + ' 跳过：待转存分享者不符合独占设置，链接保留')
             continue
         if _all_segments_blocked(_pend_info, '', _sub, stopped,
                                  False):
@@ -8663,7 +8630,11 @@ def hdhaven_chase(params, context, subs, have, rules_of, disk_label,
                 ent_key, ent, foreign, foreign_scope = \
                     _find_ledger(ledger, scope, slug) if slug \
                     else (None, None, None, '')
-                if checks.blocked(sid, target, info, _candidate_text(row)):
+                if (ent and ent.get('share_url') and _sharer_blocked(ent, pref)):
+                    skip_reasons.append(ep_txt + '旧链接分享者不符合独占设置')
+                    continue
+                if checks.blocked(sid, target, info, _candidate_text(row),
+                                  url=(ent or {}).get('share_url') or row.get('share_url'), slug=slug):
                     skip_reasons.append(ep_txt + '转存待核对')
                     continue
                 if (_dead_link_blocked(dead_links, (ent or {}).get('share_url'))
@@ -9637,10 +9608,18 @@ def _list_subs(params, context, light=False):
         # 接口报错/格式异常直接抛错给页面显示，不吞成「还没有订阅」
         return _rows(_page_req(params, '/api/media/subscriptions'))
     # 轻量列表先返回账本进度秒开：不拉候选、不扫库存；仅
-    # 有超季旧桶的订阅查 TMDB 总季数做显示归一（缓存优先），
+    # 用本地有效 TMDB 缓存做显示归一，冷缓存等待后台补丁，
     # 库存对账/下次更新/完结派生走 list_subs_patch 异步补。
     if not light:
         context = dict(context or {}, _snapshot_start=_snapshot_stamp(context))
+    if light:
+        try:
+            cached = json.loads((Path((context or {}).get('data_dir') or '.') /
+                                 'chase_tmdb.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            cached = {}
+        context = dict(context or {}, _tmdb_cache_only=True,
+                       _tmdb_batch={'cache': cached, 'misses': set(), 'updates': {}})
     subs = _subs()
     cands = [] if light else _candidates_for_subs(params, subs)
     # 护栏维护收敛：轻量列表（打开页面/迁移）全量压护栏，
@@ -9685,7 +9664,7 @@ def _list_subs(params, context, light=False):
                 context, sub_by_id.get(sid) or {},
                 _movie_info(_cand_episode(c),
                             sub_by_id.get(sid) or {}),
-                _list_fetch, _list_memo, guard=False)
+                _list_fetch, _list_memo)
             _txt_l = _candidate_text(cand)
             if _all_segments_blocked(info, _txt_l,
                                      sub_by_id.get(sid) or {},
@@ -9715,19 +9694,19 @@ def _list_subs(params, context, light=False):
                     continue
                 _ent_season_l = _map_ledger_season(
                     context, _sub_l, ent.get('season'),
-                    _list_fetch, _list_memo)
+                    _list_fetch, _list_memo, ent)
                 _lep = _ep_int(ent.get('episode')) or 0
                 for _lseason, _leps in _map_ledger_seasons(
                         context, _sub_l,
                         _ledger_eps_by_season(ent), _list_fetch,
-                        _list_memo).items():
+                        _list_memo, ent).items():
                     key = _have_key(ent.get('subscription_id'),
                                     ent.get('target'), _lseason)
                     _seg_complete = any(
                         isinstance(sg, dict)
                         and _map_ledger_season(
                             context, _sub_l, sg.get('season'),
-                            _list_fetch, _list_memo) == _lseason
+                            _list_fetch, _list_memo, sg) == _lseason
                         and sg.get('is_complete')
                         for sg in ent.get('segments') or [])
                     if _seg_complete or (
@@ -10521,7 +10500,7 @@ def _public_resource_meta(meta):
     return {k: v for k, v in result.items() if v is not None and v != ''}
 
 
-def _resource_sharer(row):
+def _resource_sharer(row, limit=48):
     """只提取公开昵称，避免把用户对象、分享链接或提取码拼进账本。"""
     if not isinstance(row, dict):
         return ''
@@ -10534,7 +10513,7 @@ def _resource_sharer(row):
                 val = val.get('nickname') or val.get('display_name') or val.get('name')
             if not isinstance(val, str) or val.lstrip().startswith(('{', '[')):
                 continue
-            name = _display_text(val, 48)
+            name = _display_text(val, limit)
             if name:
                 return name
     return ''
@@ -12110,23 +12089,23 @@ def handle_page_action(action, payload, context):
         return result
     if action == 'clear_records':
         sid = payload.get('id')
-        if not isinstance(sid, int) or sid <= 0:
+        if type(sid) is not int or sid <= 0:
             raise ValueError('订阅编号无效，请刷新页面。')
-        cur = _get_sub(params, sid)
-        if not cur:
-            raise ValueError('订阅不存在，请刷新页面。')
         lock = _acquire_run_lock(context)
         if lock is None:
             raise RuntimeError('后台检查正在运行，请等本轮结束再清除记录')
+        if lock < 0:
+            raise RuntimeError('无法锁定追更账本，请检查数据目录权限')
         try:
+            cur = _get_sub(params, sid)
+            if not cur:
+                raise ValueError('订阅不存在，请刷新页面。')
             removed = _clear_sub_records(context, sid)
+            _verified_snapshot_invalidate(context, sid)
         finally:
-            if lock is not None and lock >= 0:
-                os.close(lock)
-        _verified_snapshot_invalidate(context, sid)
+            os.close(lock)
         return {'id': sid, 'removed': removed,
-                'message': '已清除《%s》的转存记录（清前已备份，'
-                           '网盘文件保留），点立即检查按库存重建'
+                'message': '已清除《%s》的本地转存记录，待核对及未完成任务已保留'
                            % (cur.get('title') or '该剧')}
     if action == 'delete_sub':
         sid = payload.get('id')
@@ -12158,7 +12137,7 @@ def handle_page_action(action, payload, context):
                 if _get_sub(params, sid):
                     raise RuntimeError(
                         '删除后仍能读到该订阅，请刷新确认。')
-            _clear_sub_records(context, sid)
+            _clear_sub_records(context, sid, cancelled=True)
             try:
                 import json
                 path = _guard_path(context)

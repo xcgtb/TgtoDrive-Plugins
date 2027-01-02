@@ -156,7 +156,7 @@ class ClearRecords(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             ctx = self._seed(td)
             removed = M._clear_sub_records(ctx, 1)
-            self.assertGreaterEqual(removed, 9)
+            self.assertEqual(removed, 8)
             self.assertEqual(M._load_progress(ctx),
                              {(2, "115", 1): 5})
             self.assertEqual(set(M._load_episodes(ctx)),
@@ -168,10 +168,11 @@ class ClearRecords(unittest.TestCase):
             self.assertEqual(set(M._load_stopped(ctx)), {(2, 1)})
             for name in ("hdhaven_ledger.json",
                          "pansou_ledger.json",
-                         "juying_ledger.json",
-                         "transfer_checks.json"):
+                         "juying_ledger.json"):
                 doc = json.loads((Path(td) / name).read_text())
                 self.assertEqual(set(doc), {"b"}, name)
+            checks = json.loads((Path(td) / "transfer_checks.json").read_text())
+            self.assertEqual(set(checks), {"a", "b"})
             backups = list(Path(td).glob(
                 "clear_records_backup_*"))
             self.assertEqual(len(backups), 1)
@@ -194,6 +195,9 @@ class ClearRecords(unittest.TestCase):
             doc = json.loads(
                 (Path(td) / "hdhaven_ledger.json").read_text())
             self.assertEqual(set(doc), {"b"})
+
+            checks = json.loads((Path(td) / "transfer_checks.json").read_text())
+            self.assertEqual(set(checks), {"b"})
 
     def test_clear_action(self):
         with tempfile.TemporaryDirectory() as td:

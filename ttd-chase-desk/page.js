@@ -2079,21 +2079,23 @@ function confirmClear(id) {
   const x = (data.subs || []).find((v) => v.id === id);
   if (!x) return;
   modal('清除转存记录', '<p>清除《' + esc(x.title) +
-    '》的全部转存账本（进度/集数/完结/画质/各来源记录，清前自动备份）。' +
-    '网盘和 strm 文件保留，订阅不取消；串剧、季号错乱时用这个，' +
-    '清完点「立即检查」按真实库存重建。</p>',
+    '》的本地进度、集数、完结、画质和已转存记录，清除前会自动备份。</p>' +
+    '<p>保留订阅、网盘文件、STRM、待核对记录和栖影未完成的解锁与转存。' +
+    '下次检查会重新核对库存，未入库的资源可能再次转存。</p>',
     '<button type="button" class="cd-btn" id="clr-cancel">取消</button>' +
     '<button type="button" class="cd-btn danger" id="clr-ok">确认清除记录</button>');
   $('#clr-cancel').addEventListener('click', closeModal);
   $('#clr-ok').addEventListener('click', async (ev) => {
-    if (ev.currentTarget.disabled) return;
-    ev.currentTarget.disabled = true;
+    const button = ev.currentTarget;
+    if (button.disabled) return;
+    button.disabled = true;
     activeOps++;
     let cleared = false;
     try {
       const r = await call('clear_records', { id: id });
       closeModal();
       mutationSeq++;
+      historyData = null;
       // 本地旧卡进度同步清零，防轻量刷新弱合并把错季进度带回
       x.targets = (x.targets || []).map((t) => (
         { provider: t.provider, have_ep: 0, have_season: null,
@@ -2104,7 +2106,10 @@ function confirmClear(id) {
       cleared = true;
       TTD.notify(r.message, 'success');
     } catch (e) { TTD.notify(e.message || '清除失败', 'error'); }
-    finally { activeOps--; }
+    finally {
+      activeOps--;
+      if (!cleared) button.disabled = false;
+    }
     if (cleared) refreshSubs({ force: true });
   });
 }
